@@ -2,9 +2,9 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately to **security@pagella.dev** (PGP key
-to be published with the first stable release). Do not open a public issue
-for a vulnerability before a fix is available.
+Report security issues privately through GitHub Security Advisories:
+<https://github.com/ntars/pagella/security/advisories/new>. Do not open a
+public issue for a vulnerability before a fix is available.
 
 Include:
 

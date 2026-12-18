@@ -1,120 +1,300 @@
-# Pagella
+<div align="center">
 
-[![CI](https://github.com/ntars/pagella/actions/workflows/ci.yml/badge.svg)](https://github.com/ntars/pagella/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/pagella.svg)](https://crates.io/crates/pagella)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![MSRV](https://img.shields.io/badge/MSRV-1.85-blue.svg)](#requirements)
+  <h1>Pagella</h1>
 
-**One binary, no Python, no cloud: a document engine that reads, understands,
-typesets, and writes documents — CJK-first.**
+  [![CI](https://github.com/ntars/pagella/actions/workflows/ci.yml/badge.svg)](https://github.com/ntars/pagella/actions/workflows/ci.yml)
+  [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
+  [![MSRV](https://img.shields.io/badge/MSRV-1.85-blue?style=flat-square)](#compatibility)
 
-```sh
-pagella render in.pdf -o out/ --dpi 150
-pagella convert in.docx -o out.pdf
-pagella bench --suite smoke --json
+  **Repository Description**: A CJK-first document engine in one binary: PDF/OFD/DOCX/EPUB read, typeset, write, rasterize | 单二进制中文优先文档引擎：PDF/OFD/DOCX/EPUB 读取、排版、写入与栅格化
+
+  **Topics**: `cjk` · `cli` · `document-engine` · `docx` · `epub` · `mit-license` · `ocr` · `ofd` · `pdf` · `rust` · `typesetting`
+
+  A single-binary, MIT-licensed Rust document engine for PDF, OFD, DOCX and EPUB — CJK-first typesetting, PDF writing, and local document understanding, with no Python and no cloud.
+
+  **English** | [简体中文](./README.zh-CN.md)
+
+  [Installation](#installation) · [Quick Start](#quick-start) · [Key Features](#key-features) · [Known Issues and Limitations](#known-issues-and-limitations) · [Future Roadmap](#future-roadmap) · [Contributing](#contributing)
+
+</div>
+
+## Project Introduction
+
+Documents arrive as PDF, OFD, DOCX, EPUB and scanned images. Existing open tools cover one slice each, and most pull in a Python runtime, a GPU stack, or a copyleft license; CJK layout support in modern engines is still incomplete.
+
+Pagella's approach is one Rust workspace, one document IR, one `pagella` binary and one embeddable library, all local-only and MIT-licensed:
+
+read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → typeset (clreq/math) → write (PDF/OFD edit/signing/PDF-UA) → output (raster/RIP)
+
+**Applicable Scenarios**
+
+- Building local, offline document conversion or rasterization pipelines
+- CJK typesetting and font-metric work needing reproducible benchmarks, or embedding the engine as a library
+
+**Inapplicable Scenarios**
+
+- A WYSIWYG office editor, SaaS product, or browser-based document app
+- Spreadsheet calculation, a general OCR platform, a browser engine, or untrusted production documents today
+
+### Advantages and Limitations
+
+**Advantages**
+
+| Advantage | Description | Verification Method |
+| --- | --- | --- |
+| One binary, no Python | CLI and library are native Rust with no runtime service | `cargo run -p pagella-cli -- --version` |
+| Permissive licensing | Project is MIT; dependencies are audited against an allowlist | `make deny` (`deny.toml`) |
+| Benchmark-first delivery | Every layer is gated by an executable benchmark suite | `make bench` |
+
+**Limitations**
+
+| Limitation | Scope of Impact | Temporary Workaround |
+| --- | --- | --- |
+| Engines are M0 stubs | No document conversion, rasterization, OCR, or signing yet | Use `bench` and the CLI contract; track milestones |
+| Not published to registries | No `cargo install`, prebuilt binaries, or packages yet | Build from source (see Installation) |
+| CJK typesetting and OCR not implemented (M4 / M5) | Chinese layout and scanned-document work is unavailable | None; follow the roadmap |
+
+## Core Features
+
+- **CLI contract (M0)**: running `pagella --help` or any subcommand `--help` prints usage and exits with the documented code (`0` success, `1` runtime, `2` usage, `3` validation).
+- **Benchmark harness (M0)**: running `pagella bench --suite smoke --json` executes the smoke suite and emits one `pagella.bench/v1` JSON report with machine info and metrics.
+- **Corpus tooling (M0)**: running `pagella-corpus verify|add|scan|stats` checks document hashes against `corpus/manifest.json` and scans for PII before registration.
+- **PDF rasterization and writing (planned, M1/M2)**: `pagella render` will rasterize pages; `pagella edit|merge|split|sign|validate` will write and sign PDFs.
+- **Chinese typesetting, math and OCR (planned, M4/M5)**: clreq line breaking and OMML/LaTeX math; `pagella ocr` for scanned documents.
+
+## Key Features
+
+### One-binary CLI contract
+
+- **Value**: script and CI authors get stable exit codes and help text without a Python runtime.
+- **Implementation**: `pagella-cli` parses arguments and maps errors to exit codes in `crates/pagella-cli/src/error.rs`.
+- **Differentiation**: the exit-code contract is tested as public behavior, not incidental shell output.
+- **Evidence**: `crates/pagella-cli/tests/cli.rs`; run `cargo run -p pagella-cli -- --help`.
+
+### Executable benchmark harness
+
+- **Value**: every capability must produce a machine-readable score before it can ship.
+- **Implementation**: `pagella-bench` defines the `pagella.bench/v1` schema, metrics, machine info and case results.
+- **Differentiation**: scores record suite, metric, machine and date in `bench/README.md`, so regressions are reviewable.
+- **Evidence**: `cargo run -p pagella-cli -- bench --suite smoke --json`; recorded result in [`bench/README.md`](./bench/README.md).
+
+## Design Details and Engineering Trade-offs
+
+### Rust with `forbid(unsafe_code)`
+
+- **Scenario**: parsing untrusted binary documents and shipping one static binary plus library.
+- **Approach**: Rust edition 2024, MSRV 1.85, `unsafe_code = "forbid"` workspace lint.
+- **Reason**: memory safety and cross-platform single-binary output outweigh the cost of re-implementing C/C++ document libraries.
+
+### Defer the IR freeze
+
+- **Scenario**: five format layers must share one document model.
+- **Approach**: `pagella-ir` stays pre-freeze until M3; no general kernel is designed before M1/M2 run end to end.
+- **Reason**: an early general model overfits to guesses; after M3 only optional fields may be added.
+
+### MIT-only dependency boundary
+
+- **Scenario**: the engine is meant to be embedded in commercial and closed products.
+- **Approach**: `deny.toml` allows MIT / Apache-2.0 / BSD / ISC / Unicode / Zlib style licenses and denies copyleft; MuPDF, Ghostscript and Poppler are test-only references, never linked.
+- **Reason**: a single permissive license keeps downstream adoption unambiguous.
+
+## Tech Stack and Dependency List
+
+| Category | Technology or Component | Version Constraint | Purpose |
+| --- | --- | --- | --- |
+| Runtime | Rust (edition 2024) | MSRV 1.85 | CLI and library implementation |
+| Build | Cargo, pinned `stable` toolchain | `rust-toolchain.toml` | Workspace build and release profiles |
+| Test | `cargo test`, `cargo fmt`, `cargo clippy`, `cargo-deny`, `cargo-fuzz` | CI stable toolchain | Tests, lint, license gate, fuzzing |
+| Runtime deps | `serde_json` | 1.0.157 | Benchmark and CLI JSON output |
+| Runtime deps | `sha2` | 0.10.9 | Corpus file hashing |
+| Runtime deps | `miniz_oxide` | 0.9.1 | Deflate decoding in PDF streams |
+| Runtime deps | `ttf-parser` | 0.25.1 | TrueType/OpenType font parsing and metrics |
+
+For full license texts, copyright notices and transitive dependencies, see [THIRD-PARTY.md](./THIRD-PARTY.md).
+
+## Installation
+
+Environment requirements: Rust 1.85 or newer (install via [rustup](https://rustup.rs)); macOS, Linux, or Windows. No Python, system PDF libraries, or network services are needed.
+
+There are no published binaries or registry packages yet; build from source:
+
+```bash
+git clone https://github.com/ntars/pagella.git
+cd pagella
+cargo build --release -p pagella-cli
 ```
 
-## Status
+Verify installation:
 
-**M0 skeleton (`1.0.0-alpha.1`).** The workspace, CLI contract, benchmark
-harness, and CI gates exist; the document engines are stubs. The first
-user-facing capability (`pagella render`) lands in M1.
-
-The version in `Cargo.toml` (`workspace.package.version`) is the single
-source of truth for the project version. Pre-release identifiers
-(`-alpha.N`, `-beta.N`, `-rc.N`) are used only on the pre-release channel;
-released artifacts carry pure `major.minor.patch` versions.
-
-## What Pagella will be
-
-| Layer | Capability | Milestone |
-|---|---|---|
-| Read | PDF, OFD, DOCX, EPUB, scanned documents | M1 / M3 |
-| Understand | OCR, layout, tables, formulas | M5 |
-| Typeset | clreq Chinese typesetting, math typesetting | M4 |
-| Write | PDF/OFD editing, forms, signing, PDF/UA | M2 / M6+ |
-| Output | rasterization, RIP | M1 / M6+ |
-
-Three differentiators:
-
-1. **Chinese typesetting** — clreq line-breaking prohibitions, punctuation
-   compression, CJK/Latin mixed spacing, CJK font metrics and subsetting.
-2. **Math** — OMML ⇄ LaTeX typesetting with inline breaking and multi-line
-   alignment.
-3. **PDF writing and accessibility** — PDF editing, forms, signing,
-   PDF/UA tagging, plus OFD read/write and signing.
-
-Hard boundaries: no editor UI, no SaaS, no xlsx calculation, no general OCR
-framework, no browser engine. No AGPL/GPL linking — MuPDF, Ghostscript and
-Poppler are test-only references. Everything is local: documents never leave
-the machine.
-
-## Workspace
-
-| Crate | Responsibility | Milestone |
-|---|---|---|
-| `pagella-ir` | document IR (pre-freeze until M3) | M3 freeze |
-| `pagella-pdf` | PDF parse / interpret / write | M1 / M2 |
-| `pagella-ofd` | OFD read / write | M3 read, M6+ write |
-| `pagella-docx` | DOCX reader | M3 |
-| `pagella-epub` | EPUB reader | M3 |
-| `pagella-typeset` | clreq, math, line breaking | M4 |
-| `pagella-understand` | layout / OCR / tables / formulas | M5 |
-| `pagella-write` | PDF/OFD edit, forms, signing, PDF/A, PDF/UA | M2 / M6+ |
-| `pagella-render` | rasterization, RIP, print raster | M1 / M6+ |
-| `pagella-bench` | benchmark harness, corpus manifest tooling | M0 onward |
-| `pagella-cli` | the `pagella` binary | M0 onward |
-
-## Build
-
-```sh
-cargo build --workspace
-cargo test --workspace
-cargo run -p pagella-cli -- --version
+```bash
+./target/release/pagella --version
 ```
 
-### Requirements
+Output:
 
-- Rust **1.85** MSRV; `rust-toolchain.toml` pins the current stable toolchain
-  (1.100.1 at the time of writing).
-- No Python runtime, no system PDF libraries, no network services.
-
-### Repository gates
-
-```sh
-make ci            # fmt + clippy -D warnings + test + bench smoke + cargo-deny
-make bench         # pagella bench --suite smoke --json
-make verify-corpus # verify corpus manifest hashes
-make check-wasm    # compile the workspace for wasm32-unknown-unknown
+```text
+pagella 1.0.0-alpha.1
 ```
 
-## Benchmarks
+Upgrade: `git pull && cargo build --release -p pagella-cli`. Uninstall: `cargo clean` and remove the clone. No container image is published.
 
-Every layer ships with an executable benchmark. Scores are recorded in
-[`bench/README.md`](bench/README.md) with suite, metric, score, machine and
-date. The M0 gate is the `smoke` suite:
+## Quick Start
 
-| Suite | Metric | Score | Machine | Date |
-|---|---|---|---|---|
-| `smoke` | `pass_rate` | 1.00 (5/5 cases) | Apple M5 Max · aarch64-macos | 2026-12-18 |
-| `smoke` | `duration_ms` | 2.64 ms | Apple M5 Max · aarch64-macos | 2026-12-18 |
+Run the M0 smoke benchmark and inspect the JSON report:
 
-Full score history: [`bench/README.md`](bench/README.md).
+```bash
+cargo run -p pagella-cli -- bench --suite smoke --json
+```
 
-## Documentation
+Expected output (one JSON line; fields abridged):
 
-- [`docs/architecture.md`](docs/architecture.md) — goals, boundaries, crate map
-- [`docs/adr/`](docs/adr/) — architecture decision records
-- [`corpus/README.md`](corpus/README.md) — corpus manifest and licensing rules
-- [`bench/README.md`](bench/README.md) — benchmark scores and how to run
+```text
+{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.1"}}
+```
 
-## License
+## Configuration
 
-MIT — see [`LICENSE`](LICENSE). Dependencies are restricted to
-MIT / Apache-2.0 / BSD / ISC / Unicode / Zlib compatible licenses by
-[`deny.toml`](deny.toml); copyleft dependencies are denied.
+No configuration file or environment variable is read in M0. Options are passed on the command line and parsed per subcommand.
+
+| Key | Type | Default | Required | Value Range | Function | Example |
+| --- | --- | --- | --- | --- | --- | --- |
+| `--dpi` (`render`) | number | `150` | No | positive number | Output rasterization resolution | `--dpi 300` |
+| `--page` (`render`) | integer | all pages | No | ≥ 1 | Render one 1-based page | `--page 2` |
+| `--suite` (`bench`) | string | none | Yes | registered suite name | Select benchmark suite | `--suite smoke` |
+| `--json` (`bench`) | flag | off | No | flag | Emit one-line JSON | `--json` |
+
+Configuration precedence: command-line flags, then built-in defaults. Hot reload: not applicable (no configuration file).
+
+## API
+
+The M0 public surface is the `pagella` CLI. Library crates are pre-1.0 and pre-freeze; see [docs/api.md](./docs/api.md) for the command reference and crate responsibilities.
+
+```text
+pagella <command> [options]
+```
+
+| Command | Milestone | M0 status | Purpose |
+| --- | --- | --- | --- |
+| `render` | M1 | In development | Rasterize PDF pages to images |
+| `convert` | M3 | Stub | Convert DOCX / EPUB / OFD / scanned input to PDF |
+| `ocr` | M5 | Stub | Layout analysis and OCR on scanned documents |
+| `edit` | M2 | Stub | Apply structured edits to a PDF |
+| `sign` | M2 | Stub | Apply a PAdES digital signature |
+| `validate` | M2 | Stub | Validate against a conformance profile |
+| `merge` / `split` | M2 | Stub | Merge or split PDFs |
+| `models` | M5 | Stub | Manage local OCR / layout model weights |
+| `bench` | M0 | Working | Run a benchmark suite and print metrics |
+| `serve` | M6+ | Stub | Optional localhost-only HTTP/JSON service |
+
+Exit codes:
+
+| Error Code | Meaning | Handling |
+| --- | --- | --- |
+| `0` | Success | Continue |
+| `1` | Runtime error (I/O, parse failure, unsupported input) | Inspect the message on stderr |
+| `2` | Usage error (unknown command, missing or invalid option) | Fix the invocation; see `<command> --help` |
+| `3` | Validation or benchmark gate failure | Inspect report output |
+
+Rate limiting and quota: not applicable; the CLI runs locally with no service quota.
+
+## Directory Structure
+
+```text
+pagella/
+├── crates/              # 11 workspace crates (ir, pdf, ofd, docx, epub, typeset, understand, write, render, bench, cli)
+├── docs/ bench/ corpus/ scripts/ fuzz/   # references, scores, manifests, helpers, fuzz targets
+└── .github/             # CI, nightly fuzz, release workflows, issue/PR templates
+```
+
+## Performance
+
+Test environment: Apple M5 Max, 18 logical CPUs, `aarch64-macos`; stable Rust toolchain.
+
+Test method: `cargo run -p pagella-cli -- bench --suite smoke --json`; scores recorded in [`bench/README.md`](./bench/README.md).
+
+| Metric | Value | Comparison Baseline |
+| --- | --- | --- |
+| `smoke` `pass_rate` | 1.00 (5/5 cases) | First recorded run (no prior baseline) |
+| `smoke` `duration_ms` | 2.64 ms | First recorded run (no prior baseline) |
+
+Bottleneck analysis: the smoke suite is a harness self-check only; no document-processing performance exists yet. Tuning recommendations: none at M0; document performance suites arrive in M1, M4 and M5.
+
+## Security and Privacy
+
+Data collection and storage: none. Pagella has no telemetry and no network calls at runtime; documents are read only from paths given on the command line, with the invoking user's file permissions and no elevated privileges.
+
+Transport encryption: not applicable; the CLI is local. The planned `serve` command will bind to localhost only.
+
+Known risks: engines are M0 stubs and pre-release parsers have not yet passed M1/M2 fuzz and corpus gates; do not process untrusted production documents with this build.
+
+Vulnerability reporting channel: open a private report through GitHub Security Advisories at <https://github.com/ntars/pagella/security/advisories/new>. See [SECURITY.md](./SECURITY.md) for the security policy.
+
+## Compatibility
+
+| Dimension | Supported Range | Verification Status |
+| --- | --- | --- |
+| Operating System | macOS (aarch64, x86_64), Linux (x86_64, aarch64), Windows (x86_64) | Build matrix configured in CI; runtime tests run locally on macOS aarch64 |
+| Runtime | Rust 1.85+ (MSRV), edition 2024 | `cargo test --workspace` on macOS aarch64 |
+| WebAssembly | `wasm32-unknown-unknown` | Compile check (`make check-wasm`) |
+| Browser / Database | Not applicable (no browser UI, no database) | — |
+
+Explicitly unsupported: 32-bit and big-endian targets, GPUs, encrypted PDFs with password decryption (pending), Python/Node bindings.
+
+## Known Issues and Limitations
+
+**Known Issues**
+
+| Issue Description | Scope of Impact | Temporary Workaround | Tracking Link |
+| --- | --- | --- | --- |
+| Document engines return explicit stub errors outside `bench` and `help` | All format commands | Use `bench` and CLI contract tests | [Roadmap](#future-roadmap) |
+
+**Current Limitations**
+
+The document IR is not frozen (M3); library APIs may change without notice. Corpus bytes are not redistributed; only the hash manifest, schema and source registry are committed.
+
+**Unimplemented Features**
+
+| Feature | Reason Not Implemented | Planned Status |
+| --- | --- | --- |
+| PDF rasterization (`render`) | Scheduled for M1 | In development |
+| PDF write, edit, sign, validate | Scheduled for M2 | Planned |
+| DOCX / EPUB / OFD readers and convert | Scheduled for M3; IR freezes first | Planned |
+| clreq Chinese typesetting and math | Scheduled for M4 | Planned |
+| OCR, layout, tables, formulas | Scheduled for M5 | Planned |
+| `serve`, PDF/UA, OFD write, RIP, WASM bindings | Scheduled for M6+ | Planned |
+
+## Changelog
+
+Version changes follow Semantic Versioning and the Keep a Changelog structure; for the complete record, see [CHANGELOG.md](./CHANGELOG.md). Pre-release versions (`1.0.0-alpha.N`) are tracked under `[Unreleased]`.
+
+## Future Roadmap
+
+> The following are planned items, not delivery commitments; the actual scope and timing are subject to release records.
+
+| Planned Item | Status | Target Version |
+| --- | --- | --- |
+| M1: PDF read + rasterization (`render`), pixel-diff and fuzz gates | In development | 1.0.0-alpha.2 |
+| M2: PDF write, edit, forms, PAdES signing, validation | Planned | 1.0.0-alpha.3 |
+| M3: doc-ir freeze + DOCX / EPUB / OFD read, basic `convert` | Planned | 1.0.0-beta.1 |
+| M4: clreq typesetting, CJK font metrics, OMML math | Planned | 1.0.0-beta.2 |
+| M5: OCR, layout, table and formula recognition | Planned | 1.0.0-rc.1 |
+| M6+: PDF/UA, OFD write/sign, RIP, `serve`, WASM bindings | Planned | 1.0.0 |
 
 ## Contributing
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
-Security reports: see [`SECURITY.md`](SECURITY.md).
+- Development environment setup: install Rust via rustup, then `cargo build --workspace`; run `make ci` for the full gate (`fmt`, `clippy -D warnings`, `test`, `bench`, `deny`).
+- Branching model: `main` is protected; work on a feature branch and open a pull request.
+- Commit convention: Conventional Commits (`<type>(<scope>): <subject>`).
+- PR requirements: run the full gate locally, add tests and a benchmark when a capability changes, and update `CHANGELOG.md` under `[Unreleased]`.
+- Code of conduct: see [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
+- Issue templates: see [.github/ISSUE_TEMPLATE/](./.github/ISSUE_TEMPLATE/); contribution details in [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## License
+
+Copyright © 2026 Pagella contributors. Licensed under MIT.
+
+This project is licensed under the MIT license; see [LICENSE](./LICENSE) for the full text.
+
+## THIRD-PARTY.md Compliance Statement
+
+This project uses third-party components and materials; a summary of their licenses and copyright information is in [THIRD-PARTY.md](./THIRD-PARTY.md). This chapter does not replace the THIRD-PARTY.md file.

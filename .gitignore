@@ -9,3 +9,8 @@ fuzz/artifacts
 
 # sync-client temp files
 *.baiduyun.uploading.cfg
+
+# local tooling state
+.workbuddy/
+.env
+.env.*
