@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          bash scripts/release-notes.sh "${GITHUB_REF_NAME}" > RELEASE_NOTES.md
+          test -s RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: RELEASE_NOTES.md
+
+  build:
+    needs: notes
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install aarch64 cross linker
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+      - name: Build release binary
+        run: cargo build --release -p pagella-cli --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ext=""
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then ext=".exe"; fi
+          cp "target/${{ matrix.target }}/release/pagella${ext}" "dist/pagella${ext}"
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            (cd dist && 7z a "../pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.zip" "pagella.exe")
+            sha256sum "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.zip" > "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.zip.sha256"
+          else
+            tar -czf "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" -C dist pagella
+            if command -v sha256sum > /dev/null; then
+              sha256sum "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" > "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz.sha256"
+            else
+              shasum -a 256 "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" > "pagella-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz.sha256"
+            fi
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: pagella-*
+
+  release:
+    needs: [notes, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect artifacts and SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} dist/ \;
+          cp artifacts/release-notes/RELEASE_NOTES.md RELEASE_NOTES.md
+          find artifacts -type f -name '*.sha256' -exec cat {} \; | sort -k2 > dist/SHA256SUMS
+          ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: RELEASE_NOTES.md
+          files: |
+            dist/*
+          fail_on_unmatched_files: true

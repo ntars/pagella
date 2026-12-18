@@ -1,0 +1,23 @@
+//! Pagella PDF crate — M1 parser and document model.
+//!
+//! M0 shipped a skeleton lexer; M1 adds the object model, cross-reference
+//! loading (classic tables, xref streams, object streams, incremental
+//! updates), stream filters, and the page tree. Rendering consumes this
+//! crate through `pagella-render`.
+
+#![forbid(unsafe_code)]
+
+pub mod document;
+pub mod error;
+pub mod filters;
+pub mod lexer;
+pub mod object;
+pub mod parser;
+
+pub use document::{Document, Page};
+pub use error::PdfError;
+pub use lexer::{Lexer, Token, tokenize};
+pub use object::{Dict, ObjRef, Object, Stream};
+
+/// Human-readable status of the PDF crate.
+pub const PDF_STATUS: &str = "M1 in progress: parser, page tree, filters";

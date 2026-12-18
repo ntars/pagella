@@ -1,0 +1,6 @@
+# Pin to the current stable toolchain. The exact stable version in use is
+# recorded in README.md (MSRV section); bump both together.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

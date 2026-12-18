@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pagella-ir",
+    "crates/pagella-pdf",
+    "crates/pagella-ofd",
+    "crates/pagella-docx",
+    "crates/pagella-epub",
+    "crates/pagella-typeset",
+    "crates/pagella-understand",
+    "crates/pagella-write",
+    "crates/pagella-render",
+    "crates/pagella-bench",
+    "crates/pagella-cli",
+]
+default-members = ["crates/pagella-cli"]
+
+[workspace.package]
+version = "1.0.0-alpha.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/ntars/pagella"
+homepage = "https://pagella.dev"
+authors = ["Pagella contributors"]
+
+[workspace.dependencies]
+pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.1" }
+pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.1" }
+pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.1" }
+pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.1" }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
+miniz_oxide = "0.9.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

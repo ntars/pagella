@@ -1,0 +1,62 @@
+{
+  "schema": "pagella.corpus-registry/v1",
+  "updated_at": "2026-12-18",
+  "sources": [
+    {
+      "id": "pdfjs-test-pdfs",
+      "name": "pdf.js test PDFs",
+      "repo": "https://github.com/mozilla/pdf.js",
+      "path": "test/pdfs",
+      "ref": "master",
+      "fetch": "git sparse-checkout",
+      "license": "Apache-2.0 (repository); per-file provenance varies",
+      "license_url": "https://github.com/mozilla/pdf.js/blob/master/LICENSE",
+      "redistributable": false,
+      "category": "pdf-regression",
+      "purpose": "PDF parser and renderer regression",
+      "notes": "1132 PDFs (~152 MB). Test fixtures collected from many origins; local-only until per-file provenance is cleared."
+    },
+    {
+      "id": "poi-docx",
+      "name": "Apache POI DOCX test data",
+      "repo": "https://github.com/apache/poi",
+      "path": "test-data/document",
+      "ref": "trunk",
+      "fetch": "git sparse-checkout",
+      "license": "Apache-2.0 (repository); per-file provenance varies",
+      "license_url": "https://github.com/apache/poi/blob/trunk/LICENSE",
+      "redistributable": false,
+      "category": "docx",
+      "purpose": "DOCX reader regression",
+      "notes": "130 DOCX files (~8 MB). Test fixtures collected from many origins; local-only."
+    },
+    {
+      "id": "ofdrw-ofd",
+      "name": "OFDRW OFD test resources",
+      "repo": "https://github.com/ofdrw/ofdrw",
+      "path": "*/src/test/resources",
+      "ref": "master",
+      "fetch": "git sparse-checkout",
+      "license": "MIT (repository); per-file provenance varies",
+      "license_url": "https://github.com/ofdrw/ofdrw/blob/master/LICENSE",
+      "redistributable": false,
+      "category": "ofd",
+      "purpose": "OFD reader regression",
+      "notes": "87 OFD files (~40 MB), Chinese-language fixtures; local-only pending per-file review."
+    },
+    {
+      "id": "gutenberg-epub",
+      "name": "Project Gutenberg EPUB3 samples",
+      "repo": "https://www.gutenberg.org",
+      "path": "ebooks/<id>.epub3.images",
+      "ref": "live",
+      "fetch": "https://www.gutenberg.org/ebooks/<id>.epub3.images",
+      "license": "Public domain in the US (Project Gutenberg terms apply)",
+      "license_url": "https://www.gutenberg.org/policy/license.html",
+      "redistributable": false,
+      "category": "epub",
+      "purpose": "EPUB reader regression",
+      "notes": "Public-domain texts; Gutenberg trademark/terms mean the EPUB files are local-only."
+    }
+  ]
+}

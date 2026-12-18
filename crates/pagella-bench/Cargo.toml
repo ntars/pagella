@@ -1,0 +1,23 @@
+[package]
+name = "pagella-bench"
+description = "Benchmark harness, corpus management, score output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pagella-ir.workspace = true
+pagella-pdf.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[[bin]]
+name = "pagella-corpus"
+path = "src/bin/pagella-corpus.rs"

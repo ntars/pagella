@@ -1,0 +1,39 @@
+[package]
+name = "pagella-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pagella-ir = { path = "../crates/pagella-ir" }
+pagella-pdf = { path = "../crates/pagella-pdf" }
+
+[workspace]
+
+[[bin]]
+name = "pdf_lexer"
+path = "fuzz_targets/pdf_lexer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf_page_tree"
+path = "fuzz_targets/pdf_page_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ir"
+path = "fuzz_targets/ir.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

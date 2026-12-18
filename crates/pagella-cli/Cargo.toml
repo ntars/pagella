@@ -1,0 +1,26 @@
+[package]
+name = "pagella-cli"
+description = "The pagella command-line binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pagella-bench.workspace = true
+pagella-ir.workspace = true
+pagella-pdf.workspace = true
+pagella-render.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[bin]]
+name = "pagella"
+path = "src/main.rs"

@@ -1,0 +1,11 @@
+/target
+/corpus/files
+/corpus/cache
+**/*.rs.bk
+.DS_Store
+fuzz/target
+fuzz/corpus
+fuzz/artifacts
+
+# sync-client temp files
+*.baiduyun.uploading.cfg
