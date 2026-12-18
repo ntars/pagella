@@ -18,14 +18,14 @@ pub struct CommandSpec {
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "render",
-        usage: "pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>]",
+        usage: "pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>] [--password <pw>]",
         summary: "Rasterize PDF pages to images.",
         milestone: "M1",
         options: &[
             ("-o, --output <dir>", "Output directory for page images."),
             ("--dpi <n>", "Rasterization resolution (default 150)."),
             ("--page <n>", "Render only the 1-based page number <n>."),
-            ("--password <pw>", "Password for encrypted PDFs (pending)."),
+            ("--password <pw>", "Password for encrypted PDFs."),
         ],
     },
     CommandSpec {

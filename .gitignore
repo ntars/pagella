@@ -6,6 +6,7 @@
 fuzz/target
 fuzz/corpus
 fuzz/artifacts
+fuzz/target-cov
 
 # sync-client temp files
 *.baiduyun.uploading.cfg

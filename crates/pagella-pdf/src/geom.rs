@@ -1,5 +1,7 @@
 //! Geometry and paint primitives shared by the interpreter and devices.
 
+use crate::object::Dict;
+
 use crate::fonts::Font;
 
 /// A 2D affine matrix in PDF `[a b c d e f]` order.
@@ -321,6 +323,59 @@ pub trait Device {
     fn set_graphics_state(&mut self, _fill_alpha: f64, _stroke_alpha: f64) {}
     /// Paints a shading (gradient) in the current clipping region.
     fn fill_shading(&mut self, _shading: &Shading, _transform: &Matrix) {}
+    /// Fills a path using a tiling or shading pattern.
+    fn fill_path_pattern(
+        &mut self,
+        _path: &Path,
+        _rule: FillRule,
+        _color: Color,
+        _pattern: &Pattern,
+        _transform: &Matrix,
+    ) {
+    }
+    /// Strokes a path using a tiling or shading pattern.
+    fn stroke_path_pattern(
+        &mut self,
+        _path: &Path,
+        _style: &StrokeStyle,
+        _color: Color,
+        _pattern: &Pattern,
+        _transform: &Matrix,
+    ) {
+    }
+}
+
+/// A PDF pattern (tiling pattern or shading pattern) with its pattern matrix.
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    /// Pattern matrix mapping pattern space into user space.
+    pub matrix: Matrix,
+    /// Pattern content or shading.
+    pub kind: PatternKind,
+}
+
+/// Pattern kinds usable as a fill or stroke paint.
+#[derive(Debug, Clone)]
+pub enum PatternKind {
+    /// PatternType 2: a shading painted through the pattern matrix.
+    Shading(Box<Shading>),
+    /// PatternType 1: a content stream repeated in a grid of cells.
+    Tiling {
+        /// Pattern cell bounding box `[x0, y0, x1, y1]` in pattern space.
+        bbox: [f64; 4],
+        /// Horizontal step between cells.
+        x_step: f64,
+        /// Vertical step between cells.
+        y_step: f64,
+        /// PaintType: 1 colored, 2 uncolored.
+        paint_type: u32,
+        /// TilingType.
+        tiling_type: u32,
+        /// Decoded pattern cell content stream.
+        content: Vec<u8>,
+        /// Resources dictionary for interpreting the cell content.
+        resources: Dict,
+    },
 }
 
 /// A PDF shading dictionary (axial or radial gradient).
@@ -332,8 +387,10 @@ pub struct Shading {
     pub domain: [f64; 2],
     /// Whether the gradient extends beyond each end.
     pub extend: [bool; 2],
-    /// Color function mapping parameter to components.
-    pub function: Function,
+    /// Color function mapping parameter to components (absent for mesh shadings).
+    pub function: Option<Function>,
+    /// Color space of function outputs.
+    pub color_space: ColorSpace,
 }
 
 /// Shading geometry.
@@ -357,6 +414,46 @@ pub enum ShadingKind {
         /// Radius of the ending circle.
         end_radius: f64,
     },
+    /// Type 1 function-based shading evaluated at `(x, y)`.
+    Function {
+        /// Domain `[x0, x1, y0, y1]`.
+        domain: [f64; 4],
+        /// Matrix mapping shading space to user space.
+        matrix: Matrix,
+        /// Optional bounding box clipping in shading space.
+        bbox: Option<[f64; 4]>,
+    },
+    /// Type 4–7 Gouraud-shaded triangle or patch mesh.
+    Mesh(Box<MeshShading>),
+}
+
+/// A mesh shading: pre-tessellated Gouraud triangles in shading space.
+#[derive(Debug, Clone)]
+pub struct MeshShading {
+    /// Triangles with their vertex positions and RGB colors.
+    pub triangles: Vec<MeshTriangle>,
+    /// Matrix mapping shading space to user space.
+    pub matrix: Matrix,
+    /// Optional bounding box clipping in shading space.
+    pub bbox: Option<[f64; 4]>,
+}
+
+/// One Gouraud triangle in a mesh shading.
+#[derive(Debug, Clone)]
+pub struct MeshTriangle {
+    /// Three vertices (and their colors).
+    pub vertices: [MeshVertex; 3],
+}
+
+/// A mesh vertex with position and resolved RGB color.
+#[derive(Debug, Clone, Copy)]
+pub struct MeshVertex {
+    /// Shading-space x coordinate.
+    pub x: f64,
+    /// Shading-space y coordinate.
+    pub y: f64,
+    /// Resolved RGB color components in `0..=1`.
+    pub color: [f64; 3],
 }
 
 /// A PDF color function (type 2 exponential or type 3 stitching).
@@ -384,9 +481,92 @@ pub enum Function {
         /// Encode pairs for each sub-function.
         encode: Vec<f64>,
     },
+    /// Type 4 PostScript calculator function.
+    Calculator {
+        /// Input domain pairs.
+        domain: Vec<f64>,
+        /// Output range pairs.
+        range: Vec<f64>,
+        /// Compiled calculator program.
+        program: Vec<CalcOp>,
+    },
+    /// Type 0 sampled function with multilinear interpolation.
+    Sampled {
+        /// Input domain pairs.
+        domain: Vec<f64>,
+        /// Output range pairs.
+        range: Vec<f64>,
+        /// Sample grid size per input dimension.
+        size: Vec<usize>,
+        /// Bits per sample.
+        bits: u32,
+        /// Encode pairs per input dimension.
+        encode: Vec<f64>,
+        /// Decode pairs per output component.
+        decode: Vec<f64>,
+        /// Raw big-endian packed samples.
+        samples: Vec<u8>,
+    },
+}
+
+/// One compiled token of a PostScript calculator function.
+#[derive(Debug, Clone)]
+pub enum CalcOp {
+    /// Numeric literal.
+    Number(f64),
+    /// Operator or keyword name.
+    Operator(String),
+    /// Parenthesized procedure block.
+    Block(Vec<CalcOp>),
 }
 
 impl Function {
+    /// Evaluates the function with an arbitrary input vector.
+    #[must_use]
+    pub fn eval_inputs(&self, inputs: &[f64]) -> Vec<f64> {
+        if let Self::Sampled {
+            domain,
+            range,
+            size,
+            bits,
+            encode,
+            decode,
+            samples,
+        } = self
+        {
+            return eval_sampled(domain, range, size, *bits, encode, decode, samples, inputs);
+        }
+        if let Self::Calculator { range, program, .. } = self {
+            let mut stack: Vec<CalcValue> = inputs.iter().copied().map(CalcValue::Number).collect();
+            let _ = execute_calculator(program, &mut stack);
+            let count = range.len() / 2;
+            let mut outputs = Vec::with_capacity(count);
+            let start = stack.len().saturating_sub(count);
+            for index in 0..count {
+                let value = match stack.get(start + index) {
+                    Some(CalcValue::Number(value)) => *value,
+                    _ => 0.0,
+                };
+                let low = range.get(index * 2).copied().unwrap_or(f64::NEG_INFINITY);
+                let high = range.get(index * 2 + 1).copied().unwrap_or(f64::INFINITY);
+                outputs.push(value.clamp(low, high));
+            }
+            return outputs;
+        }
+        self.eval(inputs.first().copied().unwrap_or(0.0))
+    }
+
+    /// Converts function outputs into a device color.
+    #[must_use]
+    pub fn outputs_to_color(outputs: &[f64]) -> Color {
+        let at = |index: usize| outputs.get(index).copied().unwrap_or(0.0);
+        match outputs.len() {
+            0..=2 => Color::Gray(at(0)),
+            3 => Color::Rgb(at(0), at(1), at(2)),
+            _ => Color::Cmyk(at(0), at(1), at(2), at(3)),
+        }
+    }
+
     /// Evaluates the function at `t`.
     #[must_use]
     pub fn eval(&self, t: f64) -> Vec<f64> {
@@ -459,20 +639,531 @@ impl Function {
                 };
                 functions[index].eval(encoded)
             }
+            Self::Calculator { .. } | Self::Sampled { .. } => self.eval_inputs(&[t]),
         }
     }
 
     /// Evaluates the function and converts its outputs to a color.
+    ///
+    /// This is the allocation-free path used by gradient rendering.
     #[must_use]
     pub fn color(&self, t: f64) -> Color {
-        let outputs = self.eval(t);
-        let at = |index: usize| outputs.get(index).copied().unwrap_or(0.0);
-        match outputs.len() {
-            0 => Color::Gray(0.0),
-            1 => Color::Gray(at(0)),
-            2 => Color::Gray(at(0)),
-            3 => Color::Rgb(at(0), at(1), at(2)),
-            _ => Color::Cmyk(at(0), at(1), at(2), at(3)),
+        if matches!(self, Self::Calculator { .. } | Self::Sampled { .. }) {
+            return Self::outputs_to_color(&self.eval_inputs(&[t]));
+        }
+        match self {
+            Self::Exponential {
+                domain,
+                c0,
+                c1,
+                exponent,
+            } => {
+                let span = domain[1] - domain[0];
+                let x = if span.abs() < f64::EPSILON {
+                    0.0
+                } else {
+                    ((t - domain[0]) / span).clamp(0.0, 1.0)
+                };
+                let factor = if (*exponent - 1.0).abs() < f64::EPSILON {
+                    x
+                } else {
+                    x.powf(*exponent)
+                };
+                let value = |index: usize| -> f64 {
+                    let a = c0.get(index).copied().unwrap_or(0.0);
+                    let b = c1.get(index).copied().unwrap_or(0.0);
+                    a + factor * (b - a)
+                };
+                match c0.len().max(c1.len()) {
+                    0 => Color::Gray(0.0),
+                    1 | 2 => Color::Gray(value(0)),
+                    3 => Color::Rgb(value(0), value(1), value(2)),
+                    _ => Color::Cmyk(value(0), value(1), value(2), value(3)),
+                }
+            }
+            Self::Stitching { .. } => {
+                let (index, encoded) = self.stitch(t);
+                match self {
+                    Self::Stitching { functions, .. } => functions[index].color(encoded),
+                    Self::Exponential { .. } | Self::Calculator { .. } | Self::Sampled { .. } => {
+                        unreachable!()
+                    }
+                }
+            }
+            Self::Calculator { .. } | Self::Sampled { .. } => {
+                Self::outputs_to_color(&self.eval_inputs(&[t]))
+            }
+        }
+    }
+
+    /// Maps `t` to the active sub-function index and encoded input.
+    fn stitch(&self, t: f64) -> (usize, f64) {
+        let Self::Stitching {
+            domain,
+            functions,
+            bounds,
+            encode,
+        } = self
+        else {
+            return (0, t);
+        };
+        let count = functions.len();
+        if count == 0 {
+            return (0, 0.0);
+        }
+        let t = t.clamp(domain[0], domain[1]);
+        let mut index = 0usize;
+        while index + 1 < count {
+            let bound = bounds.get(index).copied().unwrap_or(domain[1]);
+            if t > bound {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        let lower = if index == 0 {
+            domain[0]
+        } else {
+            bounds.get(index - 1).copied().unwrap_or(domain[0])
+        };
+        let upper = if index < bounds.len() {
+            bounds.get(index).copied().unwrap_or(domain[1])
+        } else {
+            domain[1]
+        };
+        let local = if (upper - lower).abs() < f64::EPSILON {
+            0.0
+        } else {
+            (t - lower) / (upper - lower)
+        };
+        let encoded = if encode.len() >= (index + 1) * 2 {
+            encode[index * 2] + local * (encode[index * 2 + 1] - encode[index * 2])
+        } else {
+            local
+        };
+        (index, encoded)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CalcValue {
+    Number(f64),
+    Bool(bool),
+    Block(Vec<CalcOp>),
+}
+
+fn execute_calculator(program: &[CalcOp], stack: &mut Vec<CalcValue>) -> Option<()> {
+    for token in program {
+        match token {
+            CalcOp::Number(value) => stack.push(CalcValue::Number(*value)),
+            CalcOp::Block(block) => stack.push(CalcValue::Block(block.clone())),
+            CalcOp::Operator(operator) => match operator.as_str() {
+                "true" => stack.push(CalcValue::Bool(true)),
+                "false" => stack.push(CalcValue::Bool(false)),
+                "pop" => {
+                    stack.pop()?;
+                }
+                "dup" => {
+                    let top = stack.last()?.clone();
+                    stack.push(top);
+                }
+                "exch" => {
+                    let len = stack.len();
+                    if len < 2 {
+                        return None;
+                    }
+                    stack.swap(len - 1, len - 2);
+                }
+                "copy" => {
+                    let count = pop_number(stack)? as usize;
+                    let len = stack.len();
+                    if count > len {
+                        return None;
+                    }
+                    let copied: Vec<CalcValue> = stack[len - count..].to_vec();
+                    stack.extend(copied);
+                }
+                "index" => {
+                    let index = pop_number(stack)? as usize;
+                    let len = stack.len();
+                    if index >= len {
+                        return None;
+                    }
+                    let value = stack[len - 1 - index].clone();
+                    stack.push(value);
+                }
+                "roll" => {
+                    let shift = pop_number(stack)? as i64;
+                    let count = pop_number(stack)? as usize;
+                    let len = stack.len();
+                    if count > len || count == 0 {
+                        return None;
+                    }
+                    let start = len - count;
+                    let slice = &mut stack[start..];
+                    let shift = shift.rem_euclid(count as i64) as usize;
+                    slice.rotate_right(shift);
+                }
+                "add" | "sub" | "mul" | "div" | "idiv" | "mod" | "exp" | "atan" | "eq" | "ne"
+                | "gt" | "ge" | "lt" | "le" | "and" | "or" | "xor" => {
+                    let b = pop_number(stack)?;
+                    let a = pop_number(stack)?;
+                    let result = match operator.as_str() {
+                        "add" => a + b,
+                        "sub" => a - b,
+                        "mul" => a * b,
+                        "div" => {
+                            if b == 0.0 {
+                                return None;
+                            }
+                            a / b
+                        }
+                        "idiv" => {
+                            if b == 0.0 {
+                                return None;
+                            }
+                            (a / b).trunc()
+                        }
+                        "mod" => {
+                            if b == 0.0 {
+                                return None;
+                            }
+                            a % b
+                        }
+                        "exp" => a.powf(b),
+                        "atan" => {
+                            let mut degrees = a.atan2(b).to_degrees();
+                            if degrees < 0.0 {
+                                degrees += 360.0;
+                            }
+                            if degrees >= 360.0 {
+                                degrees -= 360.0;
+                            }
+                            degrees
+                        }
+                        "eq" => {
+                            let value = a == b;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "ne" => {
+                            let value = a != b;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "gt" => {
+                            let value = a > b;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "ge" => {
+                            let value = a >= b;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "lt" => {
+                            let value = a < b;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "le" => {
+                            let value = a <= b;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "and" => {
+                            let value = a != 0.0 && b != 0.0;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "or" => {
+                            let value = a != 0.0 || b != 0.0;
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        "xor" => {
+                            let value = (a != 0.0) ^ (b != 0.0);
+                            stack.push(CalcValue::Bool(value));
+                            continue;
+                        }
+                        _ => return None,
+                    };
+                    stack.push(CalcValue::Number(result));
+                }
+                "not" => {
+                    let value = pop_bool(stack)?;
+                    stack.push(CalcValue::Bool(!value));
+                }
+                "abs" | "neg" | "sqrt" | "ln" | "log" | "ceiling" | "floor" | "round" | "trunc"
+                | "cvi" | "cvr" | "sin" | "cos" => {
+                    let a = pop_number(stack)?;
+                    let result = match operator.as_str() {
+                        "abs" => a.abs(),
+                        "neg" => -a,
+                        "sqrt" => a.sqrt(),
+                        "ln" => a.ln(),
+                        "log" => a.log10(),
+                        "ceiling" => a.ceil(),
+                        "floor" => a.floor(),
+                        "round" => a.round(),
+                        "trunc" | "cvi" => a.trunc(),
+                        "cvr" => a,
+                        "sin" => a.to_radians().sin(),
+                        "cos" => a.to_radians().cos(),
+                        _ => return None,
+                    };
+                    stack.push(CalcValue::Number(result));
+                }
+                "if" => {
+                    let Some(CalcValue::Block(block)) = stack.pop() else {
+                        return None;
+                    };
+                    let condition = pop_bool(stack)?;
+                    if condition {
+                        execute_calculator(&block, stack)?;
+                    }
+                }
+                "ifelse" => {
+                    let Some(CalcValue::Block(otherwise)) = stack.pop() else {
+                        return None;
+                    };
+                    let Some(CalcValue::Block(then)) = stack.pop() else {
+                        return None;
+                    };
+                    let condition = pop_bool(stack)?;
+                    if condition {
+                        execute_calculator(&then, stack)?;
+                    } else {
+                        execute_calculator(&otherwise, stack)?;
+                    }
+                }
+                _ => return None,
+            },
+        }
+    }
+    Some(())
+}
+
+fn pop_number(stack: &mut Vec<CalcValue>) -> Option<f64> {
+    match stack.pop()? {
+        CalcValue::Number(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn pop_bool(stack: &mut Vec<CalcValue>) -> Option<bool> {
+    match stack.pop()? {
+        CalcValue::Bool(value) => Some(value),
+        CalcValue::Number(value) => Some(value != 0.0),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_sampled(
+    domain: &[f64],
+    range: &[f64],
+    size: &[usize],
+    bits: u32,
+    encode: &[f64],
+    decode: &[f64],
+    samples: &[u8],
+    inputs: &[f64],
+) -> Vec<f64> {
+    let dimensions = size.len();
+    let outputs = range.len() / 2;
+    if dimensions == 0 || outputs == 0 || bits == 0 || bits > 16 || dimensions > 8 {
+        return vec![0.0; outputs];
+    }
+    let mut coords = Vec::with_capacity(dimensions);
+    for (dim, &raw_size) in size.iter().enumerate().take(dimensions) {
+        let count = raw_size.max(1);
+        let d0 = domain.get(dim * 2).copied().unwrap_or(0.0);
+        let d1 = domain.get(dim * 2 + 1).copied().unwrap_or(1.0);
+        let span = d1 - d0;
+        let input = inputs.get(dim).copied().unwrap_or(d0);
+        let t = if span.abs() < f64::EPSILON {
+            0.0
+        } else {
+            ((input - d0) / span).clamp(0.0, 1.0)
+        };
+        let e0 = encode.get(dim * 2).copied().unwrap_or(0.0);
+        let e1 = encode
+            .get(dim * 2 + 1)
+            .copied()
+            .unwrap_or((count - 1) as f64);
+        let coordinate = (e0 + t * (e1 - e0)).clamp(0.0, (count - 1) as f64);
+        coords.push(coordinate);
+    }
+    let sample_value = |flat_index: usize, component: usize| -> f64 {
+        let linear = flat_index * outputs + component;
+        let bit_pos = linear * bits as usize;
+        let byte_index = bit_pos / 8;
+        let bit_offset = bit_pos % 8;
+        let raw = if bits == 8 && bit_offset == 0 {
+            samples.get(byte_index).copied().unwrap_or(0) as u32
+        } else {
+            let mut acc = 0u32;
+            for bit in 0..bits as usize {
+                let position = bit_pos + bit;
+                let byte = samples.get(position / 8).copied().unwrap_or(0);
+                let shift = 7 - (position % 8);
+                acc = (acc << 1) | u32::from((byte >> shift) & 1);
+            }
+            acc
+        };
+        raw as f64 / ((1u32 << bits) - 1) as f64
+    };
+    let mut result = vec![0.0; outputs];
+    let corners = 1usize << dimensions;
+    for corner in 0..corners {
+        let mut weight = 1.0;
+        let mut flat = 0usize;
+        let mut stride = 1usize;
+        for (dim, &raw_size) in size.iter().enumerate().take(dimensions) {
+            let count = raw_size.max(1);
+            let coordinate = coords[dim];
+            let lower = coordinate.floor() as usize;
+            let fraction = coordinate - lower as f64;
+            let upper = (lower + 1).min(count - 1);
+            let flip = (corner >> dim) & 1 != 0;
+            let index = if flip { upper } else { lower };
+            weight *= if flip { fraction } else { 1.0 - fraction };
+            flat += index * stride;
+            stride *= count;
+        }
+        if weight == 0.0 {
+            continue;
+        }
+        for (component, slot) in result.iter_mut().enumerate().take(outputs) {
+            let normalized = sample_value(flat, component);
+            let d0 = decode
+                .get(component * 2)
+                .copied()
+                .unwrap_or_else(|| range.get(component * 2).copied().unwrap_or(0.0));
+            let d1 = decode
+                .get(component * 2 + 1)
+                .copied()
+                .unwrap_or_else(|| range.get(component * 2 + 1).copied().unwrap_or(1.0));
+            *slot += weight * (d0 + normalized * (d1 - d0));
+        }
+    }
+    for (component, slot) in result.iter_mut().enumerate().take(outputs) {
+        let low = range
+            .get(component * 2)
+            .copied()
+            .unwrap_or(f64::NEG_INFINITY);
+        let high = range
+            .get(component * 2 + 1)
+            .copied()
+            .unwrap_or(f64::INFINITY);
+        *slot = slot.clamp(low, high);
+    }
+    result
+}
+
+/// A parsed PDF color space used to map shading component values to colors.
+#[derive(Debug, Clone)]
+pub enum ColorSpace {
+    /// Single-component grayscale.
+    DeviceGray,
+    /// Three-component RGB.
+    DeviceRgb,
+    /// Four-component CMYK.
+    DeviceCmyk,
+    /// Separation color space with alternate space and tint transform.
+    Separation {
+        /// Alternate color space receiving tint transform outputs.
+        alternate: Box<ColorSpace>,
+        /// Tint transform function.
+        tint: Box<Function>,
+    },
+    /// DeviceN color space with `count` inputs and alternate space.
+    DeviceN {
+        /// Number of colorant components.
+        count: usize,
+        /// Alternate color space.
+        alternate: Box<ColorSpace>,
+        /// Tint transform function.
+        tint: Box<Function>,
+    },
+    /// Indexed color space with lookup table entries.
+    Indexed {
+        /// Base color space for table entries.
+        base: Box<ColorSpace>,
+        /// Highest valid index.
+        hival: usize,
+        /// Component values for entries `0..=hival`.
+        lookup: Vec<f64>,
+    },
+}
+
+impl ColorSpace {
+    /// Number of components used to specify a color in this color space.
+    #[must_use]
+    pub fn components(&self) -> usize {
+        match self {
+            Self::DeviceGray | Self::Indexed { .. } => 1,
+            Self::DeviceRgb => 3,
+            Self::DeviceCmyk => 4,
+            Self::Separation { .. } => 1,
+            Self::DeviceN { count, .. } => *count,
+        }
+    }
+
+    /// Converts component values in this color space to a device color.
+    #[must_use]
+    pub fn to_color(&self, components: &[f64]) -> Color {
+        match self {
+            Self::DeviceGray => Color::Gray(components.first().copied().unwrap_or(0.0)),
+            Self::DeviceRgb => Color::Rgb(
+                components.first().copied().unwrap_or(0.0),
+                components.get(1).copied().unwrap_or(0.0),
+                components.get(2).copied().unwrap_or(0.0),
+            ),
+            Self::DeviceCmyk => Color::Cmyk(
+                components.first().copied().unwrap_or(0.0),
+                components.get(1).copied().unwrap_or(0.0),
+                components.get(2).copied().unwrap_or(0.0),
+                components.get(3).copied().unwrap_or(0.0),
+            ),
+            Self::Separation { alternate, tint } => {
+                let tint_value = components.first().copied().unwrap_or(0.0);
+                let transformed = tint.eval_inputs(&[tint_value]);
+                alternate.to_color(&transformed)
+            }
+            Self::DeviceN {
+                count,
+                alternate,
+                tint,
+            } => {
+                let mut inputs = vec![0.0; *count];
+                for (slot, value) in inputs.iter_mut().zip(components.iter()) {
+                    *slot = *value;
+                }
+                let transformed = tint.eval_inputs(&inputs);
+                alternate.to_color(&transformed)
+            }
+            Self::Indexed {
+                base,
+                hival,
+                lookup,
+            } => {
+                let base_count = match base.as_ref() {
+                    Self::DeviceRgb | Self::DeviceN { count: 3, .. } => 3,
+                    Self::DeviceCmyk | Self::DeviceN { count: 4, .. } => 4,
+                    _ => 1,
+                };
+                let index = components
+                    .first()
+                    .copied()
+                    .unwrap_or(0.0)
+                    .round()
+                    .clamp(0.0, *hival as f64) as usize;
+                let start = index * base_count;
+                let values = lookup.get(start..start + base_count).unwrap_or(&[]);
+                base.to_color(values)
+            }
         }
     }
 }
@@ -481,18 +1172,54 @@ impl Shading {
     /// Returns the color at parameter `t`, honoring the extend flags.
     #[must_use]
     pub fn color_at(&self, t: f64) -> Option<Color> {
+        let function = self.function.as_ref()?;
         if t < self.domain[0] {
             if !self.extend[0] {
                 return None;
             }
-            return Some(self.function.color(self.domain[0]));
+            let outputs = function.eval(self.domain[0]);
+            return Some(self.color_space.to_color(&outputs));
         }
         if t > self.domain[1] {
             if !self.extend[1] {
                 return None;
             }
-            return Some(self.function.color(self.domain[1]));
+            let outputs = function.eval(self.domain[1]);
+            return Some(self.color_space.to_color(&outputs));
         }
-        Some(self.function.color(t))
+        let outputs = function.eval(t);
+        Some(self.color_space.to_color(&outputs))
+    }
+}
+
+#[cfg(test)]
+mod calculator_tests {
+    use super::*;
+
+    #[test]
+    fn postscript_atan_returns_full_circle() {
+        let function = Function::Calculator {
+            domain: Vec::new(),
+            range: vec![0.0, 360.0],
+            program: vec![
+                CalcOp::Number(-1.0),
+                CalcOp::Number(-1.0),
+                CalcOp::Operator("atan".to_string()),
+            ],
+        };
+        let outputs = function.eval_inputs(&[]);
+        assert!((outputs[0] - 225.0).abs() < 1e-9, "{outputs:?}");
+
+        let vertical = Function::Calculator {
+            domain: Vec::new(),
+            range: vec![0.0, 360.0],
+            program: vec![
+                CalcOp::Number(-1.0),
+                CalcOp::Number(0.0),
+                CalcOp::Operator("atan".to_string()),
+            ],
+        };
+        let outputs = vertical.eval_inputs(&[]);
+        assert!((outputs[0] - 270.0).abs() < 1e-9, "{outputs:?}");
     }
 }

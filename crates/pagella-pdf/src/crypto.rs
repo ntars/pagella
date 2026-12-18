@@ -507,3 +507,31 @@ fn unpad_pkcs7(mut data: Vec<u8>) -> Vec<u8> {
     }
     data
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rc4_matches_reference_vector() {
+        let output = rc4(b"Key", b"Plaintext");
+        assert_eq!(
+            output,
+            [0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3]
+        );
+    }
+
+    #[test]
+    fn aes128_roundtrip_with_iv_and_padding() {
+        let key = [0x11u8; 16];
+        let iv = [0x22u8; 16];
+        let mut plain = b"hello world".to_vec();
+        let pad = 16 - plain.len() % 16;
+        plain.extend(std::iter::repeat_n(pad as u8, pad));
+        let encrypted = aes128_encrypt_no_pad(&key, &iv, &plain).expect("encrypt");
+        let mut data = iv.to_vec();
+        data.extend_from_slice(&encrypted);
+        let decrypted = aes_decrypt(&key, &data).expect("decrypt");
+        assert_eq!(decrypted, b"hello world");
+    }
+}

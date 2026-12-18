@@ -2,7 +2,7 @@
 
 > What this file solves: Documents the public `pagella` CLI surface, exit codes, and the current library crate boundaries so callers do not depend on internal details.
 
-Status: M0 skeleton (`1.0.0-alpha.1`). The CLI contract below is stable; library crates are pre-freeze until M3 and may change without notice. See [architecture.md](./architecture.md) for goals and boundaries.
+Status: M1 (`1.0.0-alpha.2`). The CLI contract below is stable; library crates are pre-freeze until M3 and may change without notice. See [architecture.md](./architecture.md) for goals and boundaries.
 
 ## 1. Command-Line Interface
 

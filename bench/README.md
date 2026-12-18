@@ -18,7 +18,7 @@ The report schema is `pagella.bench/v1`:
 ```json
 {
   "schema": "pagella.bench/v1",
-  "tool": { "name": "pagella", "version": "1.0.0-alpha.1" },
+  "tool": { "name": "pagella", "version": "1.0.0-alpha.2" },
   "suite": "smoke",
   "machine": {
     "os": "macos", "arch": "aarch64", "family": "unix",
@@ -58,10 +58,11 @@ The report schema is `pagella.bench/v1`:
 | `smoke` | `pass_rate` | 1.00 (5/5 cases) | Apple M5 Max · aarch64-macos | 2026-12-18 |
 | `smoke` | `duration_ms` | 2.64 ms | Apple M5 Max · aarch64-macos | 2026-12-18 |
 | `pdf-render` | `pass_rate` | 0.970 (65/67 cases; 2 expected: encrypted + malformed) | Apple M5 Max · aarch64-macos | 2026-12-18 |
-| `pdf-render` | `p95_case_ms` | 37.21 ms (72 dpi, 67 cases) | Apple M5 Max · aarch64-macos | 2026-12-18 |
-| `pdf-render` | `max_case_ms` | 311.03 ms | Apple M5 Max · aarch64-macos | 2026-12-18 |
-| `pdf-render` | full corpus 150 dpi | 1089/1091 rendered pages, p95 64.9 ms, 0 panics, 26 encrypted skipped | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | `p95_case_ms` | 56.45 ms (72 dpi, 67 cases) | Apple M5 Max · aarch64-macos | 2026-12-19 |
+| `pdf-render` | `max_case_ms` | 284.17 ms | Apple M5 Max · aarch64-macos | 2026-12-19 |
+| `pdf-render` | full corpus 150 dpi | 1120/1132 opened, 1101 pages rendered, p95 105.1 ms, max 30009.5 ms, 0 panics, 178 empty pages, 12 password-protected skipped | Apple M5 Max · aarch64-macos | 2026-12-19 |
 | `pdf-render` | SSIM vs PDFKit (150 dpi, TAMReview page 1) | 0.9647 (gate ≥ 0.95) | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | SSIM vs PDFKit (150 dpi, shading/pattern samples) | axial_shading_many_inputs 1.0000; radial_gradients 0.9763; shading_extend 0.9766; annotation_shading_ctm 0.9862; tiling_shading_ctm 0.9808; perf_shadings_function_based 0.9999; colorspace_sin 0.9946; mesh_shading_empty 0.9972; perf_shadings_mesh_triangles 0.9682; perf_shadings_mesh_patches 0.9939 | Apple M5 Max · aarch64-macos | 2026-12-19 |
 
 ## Pixel diff / SSIM
 
@@ -76,6 +77,9 @@ and diffs the two.
 Sanity baseline (2026-12-18, Apple M5 Max, 150 dpi): TAMReview p1 0.9647,
 ArabicCIDTrueType p1 0.9931, cmykjpeg p1 0.9906, clippath 0.9860,
 filled-background 0.9999, 160F-2019 (PDFKit with widgets) 0.9093.
+Shading baseline (2026-12-19): axial_shading_many_inputs p1 1.0000,
+radial_gradients p1 0.9763, shading_extend p1 0.9766, gradientfill p1 0.9154,
+tracemonkey p1 0.9370.
 
 ## Gate rule
 

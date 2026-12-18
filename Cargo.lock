@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-bench"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "pagella-ir",
  "pagella-pdf",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-cli"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "pagella-bench",
  "pagella-ir",
@@ -237,23 +237,23 @@ dependencies = [
 
 [[package]]
 name = "pagella-docx"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "pagella-epub"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "pagella-ir"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "pagella-ofd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "pagella-pdf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes",
  "cbc",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-render"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "miniz_oxide",
  "pagella-pdf",
@@ -278,15 +278,15 @@ dependencies = [
 
 [[package]]
 name = "pagella-typeset"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "pagella-understand"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "pagella-write"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "proc-macro2"

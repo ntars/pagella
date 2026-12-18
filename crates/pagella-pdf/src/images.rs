@@ -7,7 +7,7 @@ use jpeg_decoder::PixelFormat;
 
 use crate::document::Document;
 use crate::filters::decode_stream;
-use crate::geom::Image;
+use crate::geom::{Function, Image};
 use crate::object::{Dict, Object};
 
 #[derive(Debug, Clone)]
@@ -20,6 +20,15 @@ enum ColorSpace {
         lookup: Vec<u8>,
         hival: usize,
     },
+    Separation {
+        alternate: Box<ColorSpace>,
+        tint: Box<Function>,
+    },
+    DeviceN {
+        count: usize,
+        alternate: Box<ColorSpace>,
+        tint: Box<Function>,
+    },
 }
 
 impl ColorSpace {
@@ -29,6 +38,8 @@ impl ColorSpace {
             Self::Rgb => 3,
             Self::Cmyk => 4,
             Self::Indexed { .. } => 1,
+            Self::Separation { .. } => 1,
+            Self::DeviceN { count, .. } => *count,
         }
     }
 }
@@ -291,11 +302,21 @@ fn decode_jpeg(_document: &Document, dict: &Dict, data: &[u8]) -> Option<Image> 
     if width == 0 || height == 0 {
         return None;
     }
+    let decode_array = get(dict, &["Decode", "D"])
+        .map(|value| resolve_array(_document, value))
+        .unwrap_or_default();
+    let decode_channel = |index: usize, value: u8| -> f64 {
+        let raw = f64::from(value) / 255.0;
+        let low = decode_array.get(index * 2).copied().unwrap_or(0.0);
+        let high = decode_array.get(index * 2 + 1).copied().unwrap_or(1.0);
+        (low + raw * (high - low)).clamp(0.0, 1.0)
+    };
     let mut rgb = vec![0u8; width * height * 3];
     match info.pixel_format {
         PixelFormat::L8 => {
             for index in 0..width * height {
-                let value = pixels.get(index).copied().unwrap_or(0);
+                let raw = pixels.get(index).copied().unwrap_or(0);
+                let value = to_byte(decode_channel(0, raw));
                 rgb[index * 3] = value;
                 rgb[index * 3 + 1] = value;
                 rgb[index * 3 + 2] = value;
@@ -305,25 +326,31 @@ fn decode_jpeg(_document: &Document, dict: &Dict, data: &[u8]) -> Option<Image> 
             for index in 0..width * height {
                 let low = pixels.get(index * 2).copied().unwrap_or(0);
                 let high = pixels.get(index * 2 + 1).copied().unwrap_or(0);
-                let value = u16::from_le_bytes([low, high]) >> 8;
-                let value = value as u8;
+                let value = (u16::from_le_bytes([low, high]) >> 8) as u8;
+                let value = to_byte(decode_channel(0, value));
                 rgb[index * 3] = value;
                 rgb[index * 3 + 1] = value;
                 rgb[index * 3 + 2] = value;
             }
         }
         PixelFormat::RGB24 => {
-            for (target, source) in rgb.iter_mut().zip(pixels.iter()) {
-                *target = *source;
+            for index in 0..width * height {
+                let r = pixels.get(index * 3).copied().unwrap_or(0);
+                let g = pixels.get(index * 3 + 1).copied().unwrap_or(0);
+                let b = pixels.get(index * 3 + 2).copied().unwrap_or(0);
+                rgb[index * 3] = to_byte(decode_channel(0, r));
+                rgb[index * 3 + 1] = to_byte(decode_channel(1, g));
+                rgb[index * 3 + 2] = to_byte(decode_channel(2, b));
             }
         }
         PixelFormat::CMYK32 => {
             for index in 0..width * height {
-                // Adobe CMYK JPEG stores inverted ink values, so R = C * K.
-                let c = f64::from(pixels.get(index * 4).copied().unwrap_or(0)) / 255.0;
-                let m = f64::from(pixels.get(index * 4 + 1).copied().unwrap_or(0)) / 255.0;
-                let y = f64::from(pixels.get(index * 4 + 2).copied().unwrap_or(0)) / 255.0;
-                let k = f64::from(pixels.get(index * 4 + 3).copied().unwrap_or(0)) / 255.0;
+                // Adobe CMYK JPEG stores inverted samples; apply the PDF Decode
+                // array before the inverted-CMYK product (default Decode keeps raw).
+                let c = decode_channel(0, pixels.get(index * 4).copied().unwrap_or(0));
+                let m = decode_channel(1, pixels.get(index * 4 + 1).copied().unwrap_or(0));
+                let y = decode_channel(2, pixels.get(index * 4 + 2).copied().unwrap_or(0));
+                let k = decode_channel(3, pixels.get(index * 4 + 3).copied().unwrap_or(0));
                 rgb[index * 3] = to_byte(c * k);
                 rgb[index * 3 + 1] = to_byte(m * k);
                 rgb[index * 3 + 2] = to_byte(y * k);
@@ -548,6 +575,206 @@ fn decode_g3_rows(data: &[u8], width: usize, max_rows: usize) -> Vec<Vec<u32>> {
     rows
 }
 
+struct FaxTransitions<'a> {
+    edges: &'a [u32],
+    pos: usize,
+}
+
+impl<'a> FaxTransitions<'a> {
+    fn new(edges: &'a [u32]) -> Self {
+        Self { edges, pos: 0 }
+    }
+
+    fn seek_back(&mut self, start: u32) {
+        self.pos = self.pos.min(self.edges.len().saturating_sub(1));
+        while self.pos > 0 {
+            if start < self.edges[self.pos - 1] {
+                self.pos -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn next_color(&mut self, start: u32, color: fax::Color, start_of_row: bool) -> Option<u32> {
+        if start_of_row {
+            if color == fax::Color::Black {
+                self.pos = 1;
+                return self.edges.first().copied();
+            }
+            self.pos = 2;
+            return self.edges.get(1).copied();
+        }
+        while self.pos < self.edges.len() {
+            if self.edges[self.pos] <= start {
+                self.pos += 1;
+                continue;
+            }
+            if (self.pos % 2 == 0) != (color == fax::Color::Black) {
+                self.pos += 1;
+            }
+            break;
+        }
+        if self.pos < self.edges.len() {
+            let value = self.edges[self.pos];
+            self.pos += 1;
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    fn next(&mut self) -> Option<u32> {
+        if self.pos < self.edges.len() {
+            let value = self.edges[self.pos];
+            self.pos += 1;
+            Some(value)
+        } else {
+            None
+        }
+    }
+}
+
+fn consume_eol(reader: &mut FaxBits) -> bool {
+    let mut zeros = 0usize;
+    while reader.peek(1) == Some(0) {
+        if reader.consume(1).is_err() {
+            return false;
+        }
+        zeros += 1;
+        if zeros > 64 {
+            return false;
+        }
+    }
+    zeros >= 11 && reader.consume(1).is_ok()
+}
+
+fn decode_fax_run(reader: &mut FaxBits, white: bool) -> Option<usize> {
+    let mut total = 0usize;
+    for _ in 0..32 {
+        let code = if white {
+            fax::maps::white::decode(reader)
+        } else {
+            fax::maps::black::decode(reader)
+        }?;
+        total = total.checked_add(usize::from(code))?;
+        if code < 64 {
+            return Some(total);
+        }
+    }
+    None
+}
+
+fn decode_g3_2d_row(reader: &mut FaxBits, width: usize, reference: &[u32]) -> Option<Vec<u32>> {
+    let mut transitions = FaxTransitions::new(reference);
+    let mut current = Vec::new();
+    let mut a0 = 0usize;
+    let mut color = fax::Color::White;
+    let mut start_of_row = true;
+    while a0 < width {
+        let mode = fax::maps::mode::decode(reader)?;
+        match mode {
+            fax::maps::Mode::Pass => {
+                if start_of_row && color == fax::Color::White {
+                    transitions.pos += 1;
+                } else {
+                    transitions.next_color(a0 as u32, !color, false)?;
+                }
+                if let Some(b2) = transitions.next() {
+                    a0 = b2 as usize;
+                } else {
+                    break;
+                }
+            }
+            fax::maps::Mode::Vertical(delta) => {
+                let b1 = transitions
+                    .next_color(a0 as u32, !color, start_of_row)
+                    .unwrap_or(width as u32);
+                let a1 = i64::from(b1) + i64::from(delta);
+                if a1 < 0 || a1 > width as i64 {
+                    return None;
+                }
+                let a1 = a1 as usize;
+                if a1 < width {
+                    current.push(a1 as u32);
+                }
+                color = !color;
+                a0 = a1;
+                if delta < 0 {
+                    transitions.seek_back(a0 as u32);
+                }
+            }
+            fax::maps::Mode::Horizontal => {
+                let first = decode_fax_run(reader, color == fax::Color::White)?;
+                let second = decode_fax_run(reader, color == fax::Color::Black)?;
+                let a1 = a0.checked_add(first)?;
+                let a2 = a1.checked_add(second)?;
+                if a1 < width {
+                    current.push(a1 as u32);
+                }
+                if a2 >= width {
+                    break;
+                }
+                current.push(a2 as u32);
+                a0 = a2;
+            }
+            fax::maps::Mode::Extension | fax::maps::Mode::EOF => return None,
+        }
+        start_of_row = false;
+    }
+    Some(current)
+}
+
+fn decode_g3_2d_rows(data: &[u8], width: usize, max_rows: usize) -> Vec<Vec<u32>> {
+    let mut reader = FaxBits::new(data);
+    let mut rows = Vec::new();
+    let mut reference: Vec<u32> = Vec::new();
+    while rows.len() < max_rows {
+        if !consume_eol(&mut reader) || reader.at_end() {
+            break;
+        }
+        let Some(tag) = reader.peek(1) else {
+            break;
+        };
+        if reader.consume(1).is_err() {
+            break;
+        }
+        if tag == 1 {
+            let mut transitions = Vec::new();
+            let mut a0 = 0usize;
+            let mut white = true;
+            let mut steps = 0usize;
+            while a0 < width && steps < width * 2 + 16 {
+                steps += 1;
+                let Some(run) = decode_fax_run(&mut reader, white) else {
+                    break;
+                };
+                let next = a0 + run;
+                if next > width {
+                    return rows;
+                }
+                if next < width {
+                    transitions.push(next as u32);
+                }
+                a0 = next;
+                white = !white;
+            }
+            if transitions.is_empty() && a0 == 0 {
+                break;
+            }
+            rows.push(transitions.clone());
+            reference = transitions;
+        } else {
+            let Some(transitions) = decode_g3_2d_row(&mut reader, width, &reference) else {
+                break;
+            };
+            rows.push(transitions.clone());
+            reference = transitions;
+        }
+    }
+    rows
+}
+
 fn decode_ccitt(document: &Document, dict: &Dict, data: &[u8]) -> Option<Image> {
     let filters = filter_names(dict);
     let index = filters
@@ -619,7 +846,11 @@ fn decode_ccitt(document: &Document, dict: &Dict, data: &[u8]) -> Option<Image> 
         }
         !white_rows.is_empty()
     } else {
-        false
+        let rows = decode_g3_2d_rows(&bytes, width, if height == 0 { usize::MAX } else { height });
+        for transitions in rows {
+            push_ccitt_row(&mut white_rows, &transitions, width, black_is_1);
+        }
+        !white_rows.is_empty()
     };
     if !decoded {
         return None;
@@ -767,36 +998,74 @@ fn decode_jpx(
         let normalized = f64::from(value) / max;
         (normalized.clamp(0.0, 1.0) * 255.0).round() as u8
     };
+    let color_space = get(dict, &["ColorSpace", "CS"])
+        .and_then(|object| parse_color_space(document, object, resources, 0));
+    if matches!(
+        color_space,
+        Some(ColorSpace::DeviceN { .. } | ColorSpace::Separation { .. })
+    ) {
+        // PDFKit does not paint DeviceN/Separation JPX XObjects; keep parity by
+        // leaving those images unpainted rather than misreading their channels.
+        return None;
+    }
+    let smask_in_data = get(dict, &["SMaskInData"])
+        .and_then(Object::as_int)
+        .unwrap_or(0)
+        > 0;
     let components = planar.components.len();
+    let (color_components, alpha_component) = match &color_space {
+        Some(space) => {
+            let expected = space.components();
+            if components < expected {
+                return None;
+            }
+            if smask_in_data && components > expected {
+                (expected, Some(expected))
+            } else {
+                (expected, None)
+            }
+        }
+        None if smask_in_data && components >= 2 => (components - 1, Some(components - 1)),
+        None => match components {
+            1 => (1, None),
+            2 => (1, None),
+            3 => (3, None),
+            _ => (3, None),
+        },
+    };
     let mut rgb = vec![0u8; width * height * 3];
     let mut alpha: Option<Vec<u8>> = None;
     for y in 0..height {
         for x in 0..width {
-            let target = (y * width + x) * 3;
-            match components {
-                1 => {
-                    let gray = component_byte(0, x, y);
-                    rgb[target] = gray;
-                    rgb[target + 1] = gray;
-                    rgb[target + 2] = gray;
-                }
-                2 => {
-                    let gray = component_byte(0, x, y);
-                    rgb[target] = gray;
-                    rgb[target + 1] = gray;
-                    rgb[target + 2] = gray;
-                    alpha.get_or_insert_with(|| vec![255; width * height])[y * width + x] =
-                        component_byte(1, x, y);
-                }
-                _ => {
-                    rgb[target] = component_byte(0, x, y);
-                    rgb[target + 1] = component_byte(1, x, y);
-                    rgb[target + 2] = component_byte(2, x, y);
-                    if components >= 4 {
-                        alpha.get_or_insert_with(|| vec![255; width * height])[y * width + x] =
-                            component_byte(3, x, y);
-                    }
-                }
+            let pixel = y * width + x;
+            let target = pixel * 3;
+            let mut values = [0.0f64; 4];
+            for (component, slot) in values.iter_mut().enumerate().take(color_components.min(4)) {
+                *slot = f64::from(component_byte(component, x, y)) / 255.0;
+            }
+            if let Some(space) = &color_space {
+                let (r, g, b) = to_rgb(space, &values[..color_components.min(4)]);
+                rgb[target] = to_byte(r);
+                rgb[target + 1] = to_byte(g);
+                rgb[target + 2] = to_byte(b);
+            } else if color_components >= 4 {
+                let (r, g, b) = to_rgb(&ColorSpace::Cmyk, &values);
+                rgb[target] = to_byte(r);
+                rgb[target + 1] = to_byte(g);
+                rgb[target + 2] = to_byte(b);
+            } else if color_components == 3 {
+                rgb[target] = to_byte(values[0]);
+                rgb[target + 1] = to_byte(values[1]);
+                rgb[target + 2] = to_byte(values[2]);
+            } else {
+                let gray = to_byte(values[0]);
+                rgb[target] = gray;
+                rgb[target + 1] = gray;
+                rgb[target + 2] = gray;
+            }
+            if let Some(index) = alpha_component {
+                alpha.get_or_insert_with(|| vec![255; width * height])[pixel] =
+                    component_byte(index, x, y);
             }
         }
     }
@@ -940,9 +1209,31 @@ fn parse_color_space(
                         hival,
                     })
                 }
-                "CalGray" | "Separation" => Some(ColorSpace::Gray),
+                "Separation" => {
+                    let alternate =
+                        parse_color_space(document, items.get(2)?, resources, depth + 1)?;
+                    let tint = crate::content::parse_function(document, items.get(3)?, depth + 1)?;
+                    Some(ColorSpace::Separation {
+                        alternate: Box::new(alternate),
+                        tint: Box::new(tint),
+                    })
+                }
+                "DeviceN" => {
+                    let count = match document.resolve(items.get(1)?) {
+                        Object::Array(names) => names.len().max(1),
+                        _ => 1,
+                    };
+                    let alternate =
+                        parse_color_space(document, items.get(2)?, resources, depth + 1)?;
+                    let tint = crate::content::parse_function(document, items.get(3)?, depth + 1)?;
+                    Some(ColorSpace::DeviceN {
+                        count,
+                        alternate: Box::new(alternate),
+                        tint: Box::new(tint),
+                    })
+                }
+                "CalGray" => Some(ColorSpace::Gray),
                 "CalRGB" | "Lab" => Some(ColorSpace::Rgb),
-                "DeviceN" => Some(ColorSpace::Cmyk),
                 "Pattern" => None,
                 _ => None,
             }
@@ -991,6 +1282,23 @@ fn to_rgb(color_space: &ColorSpace, values: &[f64]) -> (f64, f64, f64) {
                 (1.0 - y) * (1.0 - k),
             )
         }
+        ColorSpace::Separation { alternate, tint } => {
+            let tint_value = values.first().copied().unwrap_or(0.0);
+            let outputs = tint.eval_inputs(&[tint_value]);
+            to_rgb(alternate, &outputs)
+        }
+        ColorSpace::DeviceN {
+            count,
+            alternate,
+            tint,
+        } => {
+            let mut inputs = vec![0.0; *count];
+            for (slot, value) in inputs.iter_mut().zip(values.iter()) {
+                *slot = *value;
+            }
+            let outputs = tint.eval_inputs(&inputs);
+            to_rgb(alternate, &outputs)
+        }
         ColorSpace::Indexed {
             base,
             lookup,
@@ -1014,4 +1322,47 @@ fn to_rgb(color_space: &ColorSpace, values: &[f64]) -> (f64, f64, f64) {
 
 fn to_byte(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack_bits(bits: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut current = 0u8;
+        let mut count = 0;
+        for bit in bits.bytes() {
+            if bit != b'0' && bit != b'1' {
+                continue;
+            }
+            current = (current << 1) | u8::from(bit == b'1');
+            count += 1;
+            if count == 8 {
+                bytes.push(current);
+                current = 0;
+                count = 0;
+            }
+        }
+        if count > 0 {
+            bytes.push(current << (8 - count));
+        }
+        bytes
+    }
+
+    #[test]
+    fn decodes_group3_one_dimensional_tagged_row() {
+        // EOL, 1D tag, white 2, black 3, white 3 for width 8.
+        let bytes = pack_bits("0000000000011 0111 10 1000");
+        let rows = decode_g3_2d_rows(&bytes, 8, 1);
+        assert_eq!(rows, vec![vec![2, 5]]);
+    }
+
+    #[test]
+    fn decodes_group3_two_dimensional_tagged_row() {
+        // EOL, 2D tag, horizontal (white 2, black 3), vertical 0.
+        let bytes = pack_bits("0000000000010 001 0111 10 1");
+        let rows = decode_g3_2d_rows(&bytes, 8, 1);
+        assert_eq!(rows, vec![vec![2, 5]]);
+    }
 }

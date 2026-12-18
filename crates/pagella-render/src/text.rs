@@ -11,6 +11,34 @@ use crate::canvas::{Canvas, flatten_path, stroke_subpaths};
 use crate::fallback_font;
 use crate::type1::{self, Type1Font};
 
+fn glyph_translation(font: &Font, code: u32, offset: f64) -> (f64, f64) {
+    if font.is_vertical() {
+        let (_, vx, vy) = font.vertical_metrics(code);
+        (-vx, offset - vy)
+    } else {
+        (offset, 0.0)
+    }
+}
+
+fn next_offset(
+    font: &Font,
+    code: u32,
+    offset: f64,
+    char_spacing: f64,
+    word_spacing: f64,
+    font_size: f64,
+) -> f64 {
+    let mut spacing = char_spacing;
+    if code == 32 && !font.is_cid {
+        spacing += word_spacing;
+    }
+    if font.is_vertical() {
+        offset + font.vertical_metrics(code).0 + spacing * 1000.0 / font_size
+    } else {
+        offset + font.width(code) + spacing * 1000.0 / font_size
+    }
+}
+
 /// Renders a text run onto `canvas` using `base` as the page transform.
 pub fn render_text(
     canvas: &mut Canvas,
@@ -61,11 +89,14 @@ fn render_fallback(canvas: &mut Canvas, base: &Matrix, run: &TextRun, font: &Fon
     for code in codes {
         let width = font.width(code);
         draw_fallback_code(canvas, base, run, font, code, offset, width);
-        let mut spacing = run.char_spacing;
-        if code == 32 && !font.is_cid {
-            spacing += run.word_spacing;
-        }
-        offset += width + spacing * 1000.0 / run.font_size;
+        offset = next_offset(
+            font,
+            code,
+            offset,
+            run.char_spacing,
+            run.word_spacing,
+            run.font_size,
+        );
     }
 }
 
@@ -114,7 +145,8 @@ fn draw_fallback_code(
     if path.is_empty() {
         return;
     }
-    let transform = Matrix::translate(offset, 0.0)
+    let (offset_x, offset_y) = glyph_translation(font, code, offset);
+    let transform = Matrix::translate(offset_x, offset_y)
         .multiply(&Matrix::scale(0.001, 0.001))
         .multiply(&run.transform);
     let full = transform.multiply(base);
@@ -185,7 +217,8 @@ fn render_type1(
             let mut path = Path::new();
             type1::outline_glyph(parsed, &name, &mut path);
             if !path.is_empty() {
-                let transform = Matrix::translate(offset, 0.0)
+                let (offset_x, offset_y) = glyph_translation(font, code, offset);
+                let transform = Matrix::translate(offset_x, offset_y)
                     .multiply(&Matrix::scale(0.001, 0.001))
                     .multiply(&run.transform);
                 paint_glyph(canvas, base, &path, &transform, run);
@@ -195,11 +228,14 @@ fn render_type1(
         if !drew {
             draw_fallback_code(canvas, base, run, font, code, offset, width);
         }
-        let mut spacing = run.char_spacing;
-        if code == 32 && !font.is_cid {
-            spacing += run.word_spacing;
-        }
-        offset += width + spacing * 1000.0 / run.font_size;
+        offset = next_offset(
+            font,
+            code,
+            offset,
+            run.char_spacing,
+            run.word_spacing,
+            run.font_size,
+        );
     }
 }
 
@@ -227,7 +263,8 @@ fn render_with_data(canvas: &mut Canvas, base: &Matrix, run: &TextRun, font: &Fo
             };
             if face.outline_glyph(GlyphId(gid), &mut builder).is_some() && !builder.path.is_empty()
             {
-                let transform = Matrix::translate(offset, 0.0)
+                let (offset_x, offset_y) = glyph_translation(font, code, offset);
+                let transform = Matrix::translate(offset_x, offset_y)
                     .multiply(&Matrix::scale(0.001, 0.001))
                     .multiply(&run.transform);
                 paint_glyph(canvas, base, &builder.path, &transform, run);
@@ -237,11 +274,14 @@ fn render_with_data(canvas: &mut Canvas, base: &Matrix, run: &TextRun, font: &Fo
         if !drew {
             draw_fallback_code(canvas, base, run, font, code, offset, width);
         }
-        let mut spacing = run.char_spacing;
-        if code == 32 && !font.is_cid {
-            spacing += run.word_spacing;
-        }
-        offset += width + spacing * 1000.0 / run.font_size;
+        offset = next_offset(
+            font,
+            code,
+            offset,
+            run.char_spacing,
+            run.word_spacing,
+            run.font_size,
+        );
     }
 }
 

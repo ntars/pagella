@@ -54,6 +54,20 @@ pub struct Font {
     pub font_matrix: Option<Matrix>,
     /// Type3 `/Resources` dictionary.
     pub resources: Option<Dict>,
+    /// Writing mode from an embedded or named CMap (0 horizontal, 1 vertical).
+    pub wmode: u8,
+    /// CMap codespace ranges as raw big-endian low/high byte strings.
+    pub cmap_code_ranges: Vec<(Vec<u8>, Vec<u8>)>,
+    /// CMap CID ranges `(low, high, starting_cid)`.
+    pub cid_ranges: Vec<(u32, u32, u32)>,
+    /// CMap individual code-to-CID mappings.
+    pub cid_chars: HashMap<u32, u32>,
+    /// Vertical glyph metrics by CID `(w1_y, v_x, v_y)` in glyph units.
+    pub vertical_metrics: HashMap<u32, (f64, f64, f64)>,
+    /// Default vertical displacement `w1_y` (`DW2[1]`, default -1000).
+    pub default_w1_y: f64,
+    /// Default vertical origin `v_y` (`DW2[0]`, default 880).
+    pub default_vy: f64,
 }
 
 impl Font {
@@ -68,6 +82,8 @@ impl Font {
             base_font,
             is_cid,
             default_width: if is_cid { 1000.0 } else { 500.0 },
+            default_w1_y: if is_cid { -1000.0 } else { 0.0 },
+            default_vy: if is_cid { 880.0 } else { 0.0 },
             ..Self::default()
         };
 
@@ -79,7 +95,20 @@ impl Font {
 
         if let Some(encoding) = dict.get("Encoding").map(|value| document.resolve(value)) {
             match encoding {
-                Object::Name(name) => font.base_encoding = Some(name),
+                Object::Name(name) => {
+                    if name == "Identity-V" || name.ends_with("-V") {
+                        font.wmode = 1;
+                    }
+                    font.base_encoding = Some(name);
+                }
+                Object::Stream(stream) => {
+                    if is_cid {
+                        if let Ok(data) = crate::filters::decode_stream(&stream.dict, &stream.data)
+                        {
+                            parse_embedded_cmap(&data, &mut font);
+                        }
+                    }
+                }
                 Object::Dict(encoding_dict) => {
                     if let Some(base) = encoding_dict.get_name("BaseEncoding") {
                         font.base_encoding = Some(base.to_owned());
@@ -114,10 +143,26 @@ impl Font {
                 if let Some(default_width) = descendant.get_f64("DW") {
                     font.default_width = default_width;
                 }
-                if let Some(Object::Array(items)) =
-                    descendant.get("W").map(|value| document.resolve(value))
+                if let Some(Object::Array(items)) = descendant.get("W").map(|v| document.resolve(v))
                 {
                     parse_cid_widths(document, &items, &mut font.widths);
+                }
+                if let Some(Object::Array(items)) =
+                    descendant.get("DW2").map(|value| document.resolve(value))
+                {
+                    let values: Vec<f64> = items
+                        .iter()
+                        .filter_map(|value| document.resolve(value).as_f64())
+                        .collect();
+                    if values.len() >= 2 {
+                        font.default_vy = values[0];
+                        font.default_w1_y = values[1];
+                    }
+                }
+                if let Some(Object::Array(items)) =
+                    descendant.get("W2").map(|value| document.resolve(value))
+                {
+                    parse_cid_vertical_metrics(document, &items, &mut font.vertical_metrics);
                 }
                 if let Some(map) = descendant.get("CIDToGIDMap") {
                     match document.resolve(map) {
@@ -249,18 +294,74 @@ impl Font {
     /// Splits a string operand into character codes.
     #[must_use]
     pub fn decode_codes(&self, bytes: &[u8]) -> Vec<u32> {
-        if self.is_cid {
-            bytes
+        if !self.is_cid {
+            return bytes.iter().map(|byte| u32::from(*byte)).collect();
+        }
+        if self.cmap_code_ranges.is_empty() {
+            return bytes
                 .chunks(2)
                 .map(|chunk| {
-                    let high = u32::from(chunk[0]);
-                    let low = chunk.get(1).map_or(0, |byte| u32::from(*byte));
-                    (high << 8) | low
+                    let code = if chunk.len() == 2 {
+                        (u32::from(chunk[0]) << 8) | u32::from(chunk[1])
+                    } else {
+                        u32::from(chunk[0])
+                    };
+                    self.cid_for_code(code)
                 })
-                .collect()
-        } else {
-            bytes.iter().map(|byte| u32::from(*byte)).collect()
+                .collect();
         }
+        let mut codes = Vec::new();
+        let mut position = 0usize;
+        while position < bytes.len() {
+            let mut matched = None;
+            for (low, high) in &self.cmap_code_ranges {
+                let length = low.len();
+                if length == 0 || length != high.len() || position + length > bytes.len() {
+                    continue;
+                }
+                let code = hex_bytes_to_u32(&bytes[position..position + length]);
+                let start = hex_bytes_to_u32(low);
+                let end = hex_bytes_to_u32(high);
+                if code >= start && code <= end {
+                    matched = Some((length, code));
+                    break;
+                }
+            }
+            let (length, code) = matched.unwrap_or_else(|| {
+                let length = if position + 2 <= bytes.len() { 2 } else { 1 };
+                (
+                    length,
+                    hex_bytes_to_u32(&bytes[position..position + length]),
+                )
+            });
+            codes.push(self.cid_for_code(code));
+            position += length;
+        }
+        codes
+    }
+
+    /// Returns whether this font uses vertical writing mode.
+    #[must_use]
+    pub fn is_vertical(&self) -> bool {
+        self.wmode != 0
+    }
+
+    /// Returns vertical metrics `(w1_y, v_x, v_y)` for a CID in glyph units.
+    #[must_use]
+    pub fn vertical_metrics(&self, code: u32) -> (f64, f64, f64) {
+        if let Some(metrics) = self.vertical_metrics.get(&code) {
+            return *metrics;
+        }
+        (self.default_w1_y, self.width(code) / 2.0, self.default_vy)
+    }
+
+    fn cid_for_code(&self, code: u32) -> u32 {
+        for &(low, high, start) in &self.cid_ranges {
+            if code >= low && code <= high {
+                return start.saturating_add(code - low);
+            }
+        }
+        self.cid_chars.get(&code).copied().unwrap_or(code)
     }
 
     /// Returns the glyph width for a code in 1000-unit glyph space.
@@ -331,6 +432,107 @@ fn descendant_font(document: &Document, dict: &Dict) -> Option<Dict> {
     match first {
         Object::Dict(dict) => Some(dict),
         _ => None,
+    }
+}
+
+fn parse_cid_vertical_metrics(
+    document: &Document,
+    items: &[Object],
+    metrics: &mut HashMap<u32, (f64, f64, f64)>,
+) {
+    let mut index = 0usize;
+    while index + 1 < items.len() {
+        let first = match document.resolve(&items[index]).as_int() {
+            Some(value) if value >= 0 => value as u32,
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        match document.resolve(&items[index + 1]) {
+            Object::Array(values) => {
+                for (offset, chunk) in values.chunks(3).enumerate() {
+                    if let [a, b, c] = chunk {
+                        if let (Some(w1y), Some(vx), Some(vy)) = (
+                            document.resolve(a).as_f64(),
+                            document.resolve(b).as_f64(),
+                            document.resolve(c).as_f64(),
+                        ) {
+                            metrics.insert(first + offset as u32, (w1y, vx, vy));
+                        }
+                    }
+                }
+                index += 2;
+            }
+            Object::Integer(last) if last >= 0 => {
+                if index + 4 < items.len() {
+                    let values: Option<Vec<f64>> = items[index + 2..index + 5]
+                        .iter()
+                        .map(|value| document.resolve(value).as_f64())
+                        .collect();
+                    if let Some(values) = values {
+                        let last = (last as u32).min(first + 65_536);
+                        for code in first..=last {
+                            metrics.insert(code, (values[0], values[1], values[2]));
+                        }
+                    }
+                }
+                index += 5;
+            }
+            _ => index += 1,
+        }
+    }
+}
+
+fn parse_embedded_cmap(data: &[u8], font: &mut Font) {
+    let mut lexer = Lexer::new(data);
+    let mut mode = 0u8;
+    let mut low: Option<Vec<u8>> = None;
+    let mut strings: Vec<Vec<u8>> = Vec::new();
+    loop {
+        match lexer.next_token() {
+            Token::Eof => break,
+            Token::Keyword(keyword) => match keyword.as_str() {
+                "begincodespacerange" => mode = 1,
+                "endcodespacerange" | "endcidrange" | "endcidchar" | "endbfchar" | "endbfrange" => {
+                    mode = 0;
+                    low = None;
+                    strings.clear();
+                }
+                "begincidrange" => mode = 2,
+                "begincidchar" => mode = 3,
+                "beginbfchar" | "beginbfrange" => mode = 4,
+                _ => {}
+            },
+            Token::Name(name) if name == "WMode" => {
+                if let Token::Integer(value) = lexer.next_token() {
+                    font.wmode = u8::from(value != 0);
+                }
+            }
+            Token::String(bytes) if mode == 1 => {
+                if let Some(low_bytes) = low.take() {
+                    font.cmap_code_ranges.push((low_bytes, bytes));
+                } else {
+                    low = Some(bytes);
+                }
+            }
+            Token::String(bytes) if mode == 2 => strings.push(bytes),
+            Token::String(bytes) if mode == 3 => low = Some(bytes),
+            Token::Integer(value) if value >= 0 && mode == 2 => {
+                if strings.len() >= 2 {
+                    let low_code = hex_bytes_to_u32(&strings[0]);
+                    let high_code = hex_bytes_to_u32(&strings[1]);
+                    font.cid_ranges.push((low_code, high_code, value as u32));
+                    strings.clear();
+                }
+            }
+            Token::Integer(value) if value >= 0 && mode == 3 => {
+                if let Some(code) = low.take() {
+                    font.cid_chars.insert(hex_bytes_to_u32(&code), value as u32);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -813,6 +1015,27 @@ mod tests {
         );
         let simple = Font::default();
         assert_eq!(simple.decode_codes(b"AB"), vec![65, 66]);
+    }
+
+    #[test]
+    fn decodes_embedded_cmap_and_vertical_metrics() {
+        let cmap = b"%!PS-Adobe-3.0\n/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/WMode 1 def\n2 begincodespacerange\n<00> <7F>\n<8000> <80FF>\nendcodespacerange\n2 begincidrange\n<20> <7E> 32\n<801E> <8040> 230\nendcidrange\n1 begincidchar\n<8060> 999\nendcidchar\nendcmap";
+        let mut font = Font {
+            is_cid: true,
+            default_width: 1000.0,
+            default_w1_y: -1000.0,
+            default_vy: 880.0,
+            ..Font::default()
+        };
+        parse_embedded_cmap(cmap, &mut font);
+        assert!(font.is_vertical());
+        assert_eq!(
+            font.decode_codes(&[0x74, 0x6f, 0x80, 0x1e, 0x80, 0x60]),
+            vec![0x74, 0x6f, 230, 999]
+        );
+        assert_eq!(font.vertical_metrics(32), (-1000.0, 500.0, 880.0));
+        font.vertical_metrics.insert(32, (-900.0, 400.0, 800.0));
+        assert_eq!(font.vertical_metrics(32), (-900.0, 400.0, 800.0));
     }
 
     #[test]

@@ -9,8 +9,9 @@ use crate::document::{Document, Page};
 use crate::error::PdfError;
 use crate::fonts::Font;
 use crate::geom::{
-    Color, Device, FillRule, Function, Image, LineCap, LineJoin, Matrix, Path, Shading,
-    ShadingKind, StrokeStyle, TextRun,
+    CalcOp, Color, ColorSpace, Device, FillRule, Function, Image, LineCap, LineJoin, Matrix,
+    MeshShading, MeshTriangle, MeshVertex, Path, Pattern, PatternKind, Shading, ShadingKind,
+    StrokeStyle, TextRun,
 };
 use crate::lexer::{Lexer, Token};
 use crate::object::{Dict, Object, Stream};
@@ -71,6 +72,51 @@ fn run_stream(context: &mut Context<'_>, content: &[u8]) -> Result<(), PdfError>
         }
     }
     Ok(())
+}
+
+/// Interprets one standalone content stream (for example a tiling pattern
+/// cell) with `resources` and an initial transformation matrix `ctm`.
+pub fn interpret_stream<'a>(
+    document: &'a Document,
+    resources: &'a Dict,
+    content: &[u8],
+    device: &'a mut dyn Device,
+    ctm: Matrix,
+) {
+    interpret_stream_with_paint(document, resources, content, device, ctm, None);
+}
+
+/// Interprets a content stream with an optional paint color applied to both
+/// fills and strokes (used for uncolored tiling patterns).
+pub fn interpret_stream_with_paint<'a>(
+    document: &'a Document,
+    resources: &'a Dict,
+    content: &[u8],
+    device: &'a mut dyn Device,
+    ctm: Matrix,
+    paint: Option<Color>,
+) {
+    let mut state = GraphicsState {
+        ctm,
+        ..GraphicsState::default()
+    };
+    if let Some(color) = paint {
+        state.fill_color = color;
+        state.stroke_color = color;
+    }
+    let mut context = Context {
+        document,
+        resources,
+        device,
+        state,
+        stack: Vec::new(),
+        path: Path::new(),
+        pending_clip: None,
+        font_cache: HashMap::new(),
+        image_cache: Rc::new(RefCell::new(HashMap::new())),
+        depth: 0,
+    };
+    let _ = run_stream(&mut context, content);
 }
 
 /// Paints annotation appearance streams for a page (`/Annots` -> `/AP`).
@@ -235,12 +281,42 @@ fn draw_annotation_stream(
     if bbox_w <= 1e-9 || bbox_h <= 1e-9 {
         return;
     }
-    let mut map = Matrix::translate(x0, y0)
-        .multiply(&Matrix::scale(rect_w / bbox_w, rect_h / bbox_h))
-        .multiply(&Matrix::translate(-bx0, -by0));
-    if let Some(form_matrix) = parse_matrix_value(document, stream.dict.get("Matrix")) {
-        map = form_matrix.multiply(&map);
+    let form_matrix =
+        parse_matrix_value(document, stream.dict.get("Matrix")).unwrap_or_else(Matrix::identity);
+    let corners = [
+        form_matrix.apply(bx0, by0),
+        form_matrix.apply(bx1, by0),
+        form_matrix.apply(bx0, by1),
+        form_matrix.apply(bx1, by1),
+    ];
+    let tx0 = corners
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let tx1 = corners
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let ty0 = corners
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
+    let ty1 = corners
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let transformed_w = tx1 - tx0;
+    let transformed_h = ty1 - ty0;
+    if transformed_w.abs() <= 1e-9 || transformed_h.abs() <= 1e-9 {
+        return;
     }
+    let map = form_matrix
+        .multiply(&Matrix::translate(-tx0, -ty0))
+        .multiply(&Matrix::scale(
+            rect_w / transformed_w,
+            rect_h / transformed_h,
+        ))
+        .multiply(&Matrix::translate(x0, y0));
     let resources = match stream
         .dict
         .get("Resources")
@@ -318,6 +394,7 @@ enum ColorSpaceKind {
     Gray,
     Rgb,
     Cmyk,
+    Pattern,
     Other,
 }
 
@@ -334,6 +411,8 @@ struct GraphicsState {
     stroke_color: Color,
     fill_space: ColorSpaceKind,
     stroke_space: ColorSpaceKind,
+    fill_pattern: Option<String>,
+    stroke_pattern: Option<String>,
     font_name: Option<String>,
     font: Option<Font>,
     font_size: f64,
@@ -363,6 +442,8 @@ impl Default for GraphicsState {
             stroke_color: Color::Gray(0.0),
             fill_space: ColorSpaceKind::Gray,
             stroke_space: ColorSpaceKind::Gray,
+            fill_pattern: None,
+            stroke_pattern: None,
             font_name: None,
             font: None,
             font_size: 12.0,
@@ -410,7 +491,21 @@ fn set_color_components(state_space: ColorSpaceKind, components: &[f64]) -> Opti
         ColorSpaceKind::Cmyk => components
             .get(..4)
             .map(|values| Color::Cmyk(values[0], values[1], values[2], values[3])),
-        ColorSpaceKind::Other => None,
+        ColorSpaceKind::Pattern | ColorSpaceKind::Other => None,
+    }
+}
+
+fn color_from_components(components: &[f64]) -> Option<Color> {
+    match components.len() {
+        1 => Some(Color::Gray(components[0])),
+        3 => Some(Color::Rgb(components[0], components[1], components[2])),
+        4 => Some(Color::Cmyk(
+            components[0],
+            components[1],
+            components[2],
+            components[3],
+        )),
+        _ => None,
     }
 }
 
@@ -419,7 +514,101 @@ fn color_space_kind(name: &str) -> ColorSpaceKind {
         "DeviceGray" | "G" | "CalGray" => ColorSpaceKind::Gray,
         "DeviceRGB" | "RGB" | "CalRGB" => ColorSpaceKind::Rgb,
         "DeviceCMYK" | "CMYK" => ColorSpaceKind::Cmyk,
+        "Pattern" => ColorSpaceKind::Pattern,
         _ => ColorSpaceKind::Other,
+    }
+}
+
+fn resolve_color_space(context: &Context<'_>, name: &str) -> ColorSpaceKind {
+    let direct = color_space_kind(name);
+    if direct != ColorSpaceKind::Other {
+        return direct;
+    }
+    let Some(Object::Dict(spaces)) = context
+        .resources
+        .get("ColorSpace")
+        .map(|value| context.document.resolve(value))
+    else {
+        return ColorSpaceKind::Other;
+    };
+    let Some(reference) = spaces.get(name) else {
+        return ColorSpaceKind::Other;
+    };
+    match context.document.resolve(reference) {
+        Object::Name(resolved) => color_space_kind(&resolved),
+        Object::Array(items) => match items.first().map(|item| context.document.resolve(item)) {
+            Some(Object::Name(resolved)) => color_space_kind(&resolved),
+            _ => ColorSpaceKind::Other,
+        },
+        _ => ColorSpaceKind::Other,
+    }
+}
+
+fn load_pattern(context: &Context<'_>, name: &str) -> Option<Pattern> {
+    let patterns = context.resources.get("Pattern")?;
+    let Object::Dict(patterns) = context.document.resolve(patterns) else {
+        return None;
+    };
+    let reference = patterns.get(name)?;
+    let resolved = context.document.resolve(reference);
+    let dict = match &resolved {
+        Object::Dict(dict) => dict.clone(),
+        Object::Stream(stream) => stream.dict.clone(),
+        _ => return None,
+    };
+    let pattern_type = dict.get_int("PatternType")?;
+    let matrix =
+        parse_matrix_value(context.document, dict.get("Matrix")).unwrap_or_else(Matrix::identity);
+    match pattern_type {
+        1 => {
+            let bbox_values = dict
+                .get("BBox")
+                .map(|value| resolve_numbers(context.document, value))
+                .unwrap_or_default();
+            if bbox_values.len() < 4 {
+                return None;
+            }
+            let x_step = dict.get_f64("XStep")?;
+            let y_step = dict.get_f64("YStep")?;
+            if x_step.abs() < 1e-9 || y_step.abs() < 1e-9 {
+                return None;
+            }
+            let paint_type = dict.get_int("PaintType").unwrap_or(1).max(1) as u32;
+            let tiling_type = dict.get_int("TilingType").unwrap_or(0).max(0) as u32;
+            let resources = match dict
+                .get("Resources")
+                .map(|value| context.document.resolve(value))
+            {
+                Some(Object::Dict(resources)) => resources,
+                _ => context.resources.clone(),
+            };
+            let content = context.document.decode_stream_object(reference).ok()?;
+            Some(Pattern {
+                matrix,
+                kind: PatternKind::Tiling {
+                    bbox: [
+                        bbox_values[0],
+                        bbox_values[1],
+                        bbox_values[2],
+                        bbox_values[3],
+                    ],
+                    x_step,
+                    y_step,
+                    paint_type,
+                    tiling_type,
+                    content,
+                    resources,
+                },
+            })
+        }
+        2 => {
+            let shading = parse_shading(context.document, dict.get("Shading")?, 0)?;
+            Some(Pattern {
+                matrix,
+                kind: PatternKind::Shading(Box::new(shading)),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -442,20 +631,10 @@ fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<S
         _ => return None,
     };
     let shading_type = dict.get_int("ShadingType")?;
-    let coords = dict
-        .get("Coords")
-        .map(|value| resolve_numbers(document, value))
-        .unwrap_or_default();
-    let function = parse_function(document, dict.get("Function")?, depth + 1)?;
     let domain_values = dict
         .get("Domain")
         .map(|value| resolve_numbers(document, value))
         .unwrap_or_default();
-    let domain = if domain_values.len() >= 2 {
-        [domain_values[0], domain_values[1]]
-    } else {
-        [0.0, 1.0]
-    };
     let extend_values = dict
         .get("Extend")
         .map(|value| match document.resolve(value) {
@@ -470,6 +649,90 @@ fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<S
         extend_values.first().copied().unwrap_or(false),
         extend_values.get(1).copied().unwrap_or(false),
     ];
+    let color_space = dict
+        .get("ColorSpace")
+        .and_then(|value| parse_color_space(document, value, 0))
+        .unwrap_or(ColorSpace::DeviceGray);
+    if (4..=7).contains(&shading_type) {
+        let matrix =
+            parse_matrix_value(document, dict.get("Matrix")).unwrap_or_else(Matrix::identity);
+        let bbox_values = dict
+            .get("BBox")
+            .map(|value| resolve_numbers(document, value))
+            .unwrap_or_default();
+        let bbox = if bbox_values.len() >= 4 {
+            Some([
+                bbox_values[0].min(bbox_values[2]),
+                bbox_values[1].min(bbox_values[3]),
+                bbox_values[0].max(bbox_values[2]),
+                bbox_values[1].max(bbox_values[3]),
+            ])
+        } else {
+            None
+        };
+        let triangles =
+            parse_mesh_shading(document, object, &dict, shading_type, &color_space, depth)?;
+        return Some(Shading {
+            kind: ShadingKind::Mesh(Box::new(MeshShading {
+                triangles,
+                matrix,
+                bbox,
+            })),
+            domain: [0.0, 1.0],
+            extend,
+            function: None,
+            color_space,
+        });
+    }
+    let function = parse_function(document, dict.get("Function")?, depth + 1)?;
+    if shading_type == 1 {
+        let domain = if domain_values.len() >= 4 {
+            [
+                domain_values[0],
+                domain_values[1],
+                domain_values[2],
+                domain_values[3],
+            ]
+        } else {
+            [0.0, 1.0, 0.0, 1.0]
+        };
+        let matrix =
+            parse_matrix_value(document, dict.get("Matrix")).unwrap_or_else(Matrix::identity);
+        let bbox_values = dict
+            .get("BBox")
+            .map(|value| resolve_numbers(document, value))
+            .unwrap_or_default();
+        let bbox = if bbox_values.len() >= 4 {
+            Some([
+                bbox_values[0].min(bbox_values[2]),
+                bbox_values[1].min(bbox_values[3]),
+                bbox_values[0].max(bbox_values[2]),
+                bbox_values[1].max(bbox_values[3]),
+            ])
+        } else {
+            None
+        };
+        return Some(Shading {
+            kind: ShadingKind::Function {
+                domain,
+                matrix,
+                bbox,
+            },
+            domain: [domain[0], domain[1]],
+            extend,
+            function: Some(function),
+            color_space,
+        });
+    }
+    let coords = dict
+        .get("Coords")
+        .map(|value| resolve_numbers(document, value))
+        .unwrap_or_default();
+    let domain = if domain_values.len() >= 2 {
+        [domain_values[0], domain_values[1]]
+    } else {
+        [0.0, 1.0]
+    };
     let kind = match shading_type {
         2 if coords.len() >= 4 => ShadingKind::Axial {
             start: [coords[0], coords[1]],
@@ -487,8 +750,405 @@ fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<S
         kind,
         domain,
         extend,
-        function,
+        function: Some(function),
+        color_space,
     })
+}
+
+struct MeshBitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl<'a> MeshBitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit: 0 }
+    }
+
+    fn read(&mut self, bits: u32) -> Option<u32> {
+        if bits == 0 {
+            return Some(0);
+        }
+        if bits > 32 || self.bit + bits as usize > self.data.len() * 8 {
+            return None;
+        }
+        let mut value = 0u64;
+        for _ in 0..bits {
+            let byte = self.data[self.bit / 8];
+            let bit = (byte >> (7 - (self.bit % 8))) & 1;
+            value = (value << 1) | u64::from(bit);
+            self.bit += 1;
+        }
+        Some(value as u32)
+    }
+}
+
+struct MeshDecoder<'a> {
+    reader: MeshBitReader<'a>,
+    bits_coordinate: u32,
+    bits_component: u32,
+    bits_flag: u32,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    color_ranges: Vec<(f64, f64)>,
+    function: Option<&'a Function>,
+    color_space: &'a ColorSpace,
+}
+
+impl<'a> MeshDecoder<'a> {
+    fn read_value(&mut self, bits: u32, range: (f64, f64)) -> Option<f64> {
+        let raw = self.reader.read(bits)?;
+        let max = if bits >= 32 {
+            f64::from(u32::MAX)
+        } else {
+            ((1u64 << bits) - 1) as f64
+        };
+        if max <= 0.0 {
+            return Some(range.0);
+        }
+        Some(range.0 + (f64::from(raw) / max) * (range.1 - range.0))
+    }
+
+    fn read_point(&mut self) -> Option<(f64, f64)> {
+        let x = self.read_value(self.bits_coordinate, self.x_range)?;
+        let y = self.read_value(self.bits_coordinate, self.y_range)?;
+        Some((x, y))
+    }
+
+    fn read_flag(&mut self) -> Option<u32> {
+        if self.bits_flag == 0 {
+            return Some(0);
+        }
+        self.reader.read(self.bits_flag)
+    }
+
+    fn read_color(&mut self) -> Option<[f64; 3]> {
+        let ranges = self.color_ranges.clone();
+        let mut components = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            components.push(self.read_value(self.bits_component, range)?);
+        }
+        let color = if let Some(function) = self.function {
+            let outputs = function.eval_inputs(&components);
+            self.color_space.to_color(&outputs)
+        } else {
+            self.color_space.to_color(&components)
+        };
+        let (r, g, b) = color.to_rgb();
+        Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)])
+    }
+
+    fn read_vertex(&mut self) -> Option<MeshVertex> {
+        let (x, y) = self.read_point()?;
+        let color = self.read_color()?;
+        Some(MeshVertex { x, y, color })
+    }
+}
+
+fn parse_mesh_shading(
+    document: &Document,
+    object: &Object,
+    dict: &Dict,
+    shading_type: i64,
+    color_space: &ColorSpace,
+    depth: usize,
+) -> Option<Vec<MeshTriangle>> {
+    let data = document.decode_stream_object(object).ok()?;
+    let bits_coordinate = dict
+        .get_int("BitsPerCoordinate")
+        .map(u32::try_from)
+        .transpose()
+        .ok()??
+        .clamp(1, 32);
+    let bits_component = dict
+        .get_int("BitsPerComponent")
+        .map(u32::try_from)
+        .transpose()
+        .ok()??
+        .clamp(1, 16);
+    let bits_flag = dict
+        .get_int("BitsPerFlag")
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0)
+        .min(32);
+    let decode = dict
+        .get("Decode")
+        .map(|value| resolve_numbers(document, value))
+        .unwrap_or_default();
+    let function = dict
+        .get("Function")
+        .and_then(|value| parse_function(document, value, depth + 1));
+    let color_components = if function.is_some() {
+        1
+    } else {
+        color_space.components()
+    };
+    let mut color_ranges = Vec::with_capacity(color_components);
+    for index in 0..color_components {
+        let offset = 4 + index * 2;
+        let low = decode.get(offset).copied().unwrap_or(0.0);
+        let high = decode.get(offset + 1).copied().unwrap_or(1.0);
+        color_ranges.push((low, high));
+    }
+    let mut decoder = MeshDecoder {
+        reader: MeshBitReader::new(&data),
+        bits_coordinate,
+        bits_component,
+        bits_flag,
+        x_range: (
+            decode.first().copied().unwrap_or(0.0),
+            decode.get(1).copied().unwrap_or(1.0),
+        ),
+        y_range: (
+            decode.get(2).copied().unwrap_or(0.0),
+            decode.get(3).copied().unwrap_or(1.0),
+        ),
+        color_ranges,
+        function: function.as_ref(),
+        color_space,
+    };
+    let mut triangles = Vec::new();
+    match shading_type {
+        4 => parse_free_triangles(&mut decoder, &mut triangles),
+        5 => {
+            let vertices_per_row = usize::try_from(dict.get_int("VerticesPerRow")?).ok()?;
+            if vertices_per_row < 2 {
+                return None;
+            }
+            let mut vertices = Vec::new();
+            while let Some(vertex) = decoder.read_vertex() {
+                vertices.push(vertex);
+            }
+            let rows = vertices.len() / vertices_per_row;
+            for row in 0..rows.saturating_sub(1) {
+                for column in 0..vertices_per_row - 1 {
+                    let i = row * vertices_per_row + column;
+                    let right = i + 1;
+                    let down = i + vertices_per_row;
+                    let diagonal = down + 1;
+                    triangles.push(MeshTriangle {
+                        vertices: [vertices[i], vertices[right], vertices[down]],
+                    });
+                    triangles.push(MeshTriangle {
+                        vertices: [vertices[right], vertices[diagonal], vertices[down]],
+                    });
+                }
+            }
+        }
+        6 | 7 => parse_patches(shading_type == 7, &mut decoder, &mut triangles),
+        _ => {}
+    }
+    if triangles.is_empty() {
+        return None;
+    }
+    Some(triangles)
+}
+
+fn parse_free_triangles(decoder: &mut MeshDecoder<'_>, triangles: &mut Vec<MeshTriangle>) {
+    let mut previous: Option<[MeshVertex; 3]> = None;
+    while let Some(flag) = decoder.read_flag() {
+        let Some(vertex) = decoder.read_vertex() else {
+            break;
+        };
+        match flag & 3 {
+            0 => {
+                let _ = decoder.read_flag();
+                let Some(second) = decoder.read_vertex() else {
+                    break;
+                };
+                let _ = decoder.read_flag();
+                let Some(third) = decoder.read_vertex() else {
+                    break;
+                };
+                let triangle = [vertex, second, third];
+                triangles.push(MeshTriangle { vertices: triangle });
+                previous = Some(triangle);
+            }
+            1 => {
+                if let Some([_, second, third]) = previous {
+                    let triangle = [second, third, vertex];
+                    triangles.push(MeshTriangle { vertices: triangle });
+                    previous = Some(triangle);
+                }
+            }
+            2 => {
+                if let Some([first, _, third]) = previous {
+                    let triangle = [first, third, vertex];
+                    triangles.push(MeshTriangle { vertices: triangle });
+                    previous = Some(triangle);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_patches(tensor: bool, decoder: &mut MeshDecoder<'_>, triangles: &mut Vec<MeshTriangle>) {
+    let point_count = if tensor { 16 } else { 12 };
+    while let Some(flag) = decoder.read_flag() {
+        if flag & 3 != 0 {
+            // Compressed edge-sharing patches are uncommon; stop cleanly rather
+            // than desynchronizing the remaining stream.
+            break;
+        }
+        let mut points = Vec::with_capacity(point_count);
+        for _ in 0..point_count {
+            let Some(point) = decoder.read_point() else {
+                return;
+            };
+            points.push(point);
+        }
+        let mut colors = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let Some(color) = decoder.read_color() else {
+                return;
+            };
+            colors.push(color);
+        }
+        let mut grid = [[(0.0, 0.0); 4]; 4];
+        grid[0][0] = points[0];
+        grid[0][1] = points[1];
+        grid[0][2] = points[2];
+        grid[0][3] = points[3];
+        grid[1][3] = points[4];
+        grid[2][3] = points[5];
+        grid[3][3] = points[6];
+        grid[3][2] = points[7];
+        grid[3][1] = points[8];
+        grid[3][0] = points[9];
+        grid[2][0] = points[10];
+        grid[1][0] = points[11];
+        if tensor {
+            grid[1][1] = points[12];
+            grid[1][2] = points[13];
+            grid[2][2] = points[14];
+            grid[2][1] = points[15];
+        }
+        tessellate_patch(&grid, &colors, tensor, triangles);
+    }
+}
+
+fn cubic_point(points: [(f64, f64); 4], t: f64) -> (f64, f64) {
+    let mt = 1.0 - t;
+    let b0 = mt * mt * mt;
+    let b1 = 3.0 * mt * mt * t;
+    let b2 = 3.0 * mt * t * t;
+    let b3 = t * t * t;
+    (
+        b0 * points[0].0 + b1 * points[1].0 + b2 * points[2].0 + b3 * points[3].0,
+        b0 * points[0].1 + b1 * points[1].1 + b2 * points[2].1 + b3 * points[3].1,
+    )
+}
+
+fn tessellate_patch(
+    grid: &[[(f64, f64); 4]; 4],
+    colors: &[[f64; 3]],
+    tensor: bool,
+    triangles: &mut Vec<MeshTriangle>,
+) {
+    const STEPS: usize = 6;
+    let top = [grid[0][0], grid[0][1], grid[0][2], grid[0][3]];
+    let bottom = [grid[3][0], grid[3][1], grid[3][2], grid[3][3]];
+    let left = [grid[0][0], grid[1][0], grid[2][0], grid[3][0]];
+    let right = [grid[0][3], grid[1][3], grid[2][3], grid[3][3]];
+    let mut vertices = Vec::with_capacity((STEPS + 1) * (STEPS + 1));
+    for iv in 0..=STEPS {
+        let v = iv as f64 / STEPS as f64;
+        for iu in 0..=STEPS {
+            let u = iu as f64 / STEPS as f64;
+            let (x, y) = if tensor {
+                let bu = [
+                    (1.0 - u).powi(3),
+                    3.0 * (1.0 - u) * (1.0 - u) * u,
+                    3.0 * (1.0 - u) * u * u,
+                    u.powi(3),
+                ];
+                let bv = [
+                    (1.0 - v).powi(3),
+                    3.0 * (1.0 - v) * (1.0 - v) * v,
+                    3.0 * (1.0 - v) * v * v,
+                    v.powi(3),
+                ];
+                let mut sx = 0.0;
+                let mut sy = 0.0;
+                for (row, weight_v) in bv.iter().enumerate() {
+                    for (column, weight_u) in bu.iter().enumerate() {
+                        let point = grid[row][column];
+                        let weight = weight_v * weight_u;
+                        sx += point.0 * weight;
+                        sy += point.1 * weight;
+                    }
+                }
+                (sx, sy)
+            } else {
+                let top_point = cubic_point(top, u);
+                let bottom_point = cubic_point(bottom, u);
+                let left_point = cubic_point(left, v);
+                let right_point = cubic_point(right, v);
+                let p00 = grid[0][0];
+                let p03 = grid[0][3];
+                let p30 = grid[3][0];
+                let p33 = grid[3][3];
+                let corner_x = p00.0 * (1.0 - u) * (1.0 - v)
+                    + p03.0 * u * (1.0 - v)
+                    + p30.0 * (1.0 - u) * v
+                    + p33.0 * u * v;
+                let corner_y = p00.1 * (1.0 - u) * (1.0 - v)
+                    + p03.1 * u * (1.0 - v)
+                    + p30.1 * (1.0 - u) * v
+                    + p33.1 * u * v;
+                (
+                    (1.0 - v) * top_point.0
+                        + v * bottom_point.0
+                        + (1.0 - u) * left_point.0
+                        + u * right_point.0
+                        - corner_x,
+                    (1.0 - v) * top_point.1
+                        + v * bottom_point.1
+                        + (1.0 - u) * left_point.1
+                        + u * right_point.1
+                        - corner_y,
+                )
+            };
+            let c00 = colors[0];
+            let c03 = colors[1];
+            let c33 = colors[2];
+            let c30 = colors[3];
+            let color = [
+                (c00[0] * (1.0 - u) * (1.0 - v)
+                    + c03[0] * u * (1.0 - v)
+                    + c30[0] * (1.0 - u) * v
+                    + c33[0] * u * v)
+                    .clamp(0.0, 1.0),
+                (c00[1] * (1.0 - u) * (1.0 - v)
+                    + c03[1] * u * (1.0 - v)
+                    + c30[1] * (1.0 - u) * v
+                    + c33[1] * u * v)
+                    .clamp(0.0, 1.0),
+                (c00[2] * (1.0 - u) * (1.0 - v)
+                    + c03[2] * u * (1.0 - v)
+                    + c30[2] * (1.0 - u) * v
+                    + c33[2] * u * v)
+                    .clamp(0.0, 1.0),
+            ];
+            vertices.push(MeshVertex { x, y, color });
+        }
+    }
+    let row_size = STEPS + 1;
+    for iv in 0..STEPS {
+        for iu in 0..STEPS {
+            let a = iv * row_size + iu;
+            let b = a + 1;
+            let c = a + row_size;
+            let d = c + 1;
+            triangles.push(MeshTriangle {
+                vertices: [vertices[a], vertices[b], vertices[c]],
+            });
+            triangles.push(MeshTriangle {
+                vertices: [vertices[b], vertices[d], vertices[c]],
+            });
+        }
+    }
 }
 
 fn resolve_numbers(document: &Document, object: &Object) -> Vec<f64> {
@@ -501,13 +1161,18 @@ fn resolve_numbers(document: &Document, object: &Object) -> Vec<f64> {
     }
 }
 
-fn parse_function(document: &Document, object: &Object, depth: usize) -> Option<Function> {
+pub(crate) fn parse_function(
+    document: &Document,
+    object: &Object,
+    depth: usize,
+) -> Option<Function> {
     if depth > 8 {
         return None;
     }
-    let dict = match document.resolve(object) {
-        Object::Dict(dict) => dict,
-        Object::Stream(stream) => stream.dict,
+    let resolved = document.resolve(object);
+    let dict = match &resolved {
+        Object::Dict(dict) => dict.clone(),
+        Object::Stream(stream) => stream.dict.clone(),
         _ => return None,
     };
     let function_type = dict.get_int("FunctionType")?;
@@ -521,6 +1186,56 @@ fn parse_function(document: &Document, object: &Object, depth: usize) -> Option<
         [0.0, 1.0]
     };
     match function_type {
+        0 => {
+            let size: Vec<usize> = dict
+                .get("Size")
+                .map(|value| resolve_numbers(document, value))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|value| value.max(1.0).round() as usize)
+                .collect();
+            if size.is_empty() || size.len() > 8 {
+                return None;
+            }
+            let bits = dict.get_int("BitsPerSample").unwrap_or(8).clamp(1, 16) as u32;
+            let range = dict
+                .get("Range")
+                .map(|value| resolve_numbers(document, value))
+                .unwrap_or_default();
+            let sampled_domain = if domain_values.len() >= size.len() * 2 {
+                domain_values
+            } else {
+                let mut values = Vec::with_capacity(size.len() * 2);
+                for _ in 0..size.len() {
+                    values.extend_from_slice(&[0.0, 1.0]);
+                }
+                values
+            };
+            let encode = dict
+                .get("Encode")
+                .map(|value| resolve_numbers(document, value))
+                .filter(|values| values.len() >= size.len() * 2)
+                .unwrap_or_else(|| {
+                    size.iter()
+                        .flat_map(|count| [0.0, (*count).saturating_sub(1) as f64])
+                        .collect()
+                });
+            let decode = dict
+                .get("Decode")
+                .map(|value| resolve_numbers(document, value))
+                .filter(|values| values.len() >= range.len())
+                .unwrap_or_else(|| range.clone());
+            let samples = document.decode_stream_object(object).ok()?;
+            Some(Function::Sampled {
+                domain: sampled_domain,
+                range,
+                size,
+                bits,
+                encode,
+                decode,
+                samples,
+            })
+        }
         2 => {
             let c0_values = dict
                 .get("C0")
@@ -573,6 +1288,173 @@ fn parse_function(document: &Document, object: &Object, depth: usize) -> Option<
                 bounds,
                 encode,
             })
+        }
+        4 => {
+            let data = document.decode_stream_object(object).ok()?;
+            let program = parse_calc_program(&data)?;
+            let range = dict
+                .get("Range")
+                .map(|value| resolve_numbers(document, value))
+                .unwrap_or_default();
+            let calculator_domain = if domain_values.len() >= 2 {
+                domain_values
+            } else {
+                vec![0.0, 1.0]
+            };
+            Some(Function::Calculator {
+                domain: calculator_domain,
+                range,
+                program,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn parse_calc_program(data: &[u8]) -> Option<Vec<CalcOp>> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for &byte in data {
+        let ch = byte as char;
+        if ch == '{' || ch == '}' || ch.is_ascii_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            if ch == '{' || ch == '}' {
+                tokens.push(ch.to_string());
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    let mut index = 0usize;
+    let program = parse_calc_block(&tokens, &mut index, false)?;
+    match program.as_slice() {
+        [CalcOp::Block(inner)] => Some(inner.clone()),
+        _ => Some(program),
+    }
+}
+
+fn parse_calc_block(tokens: &[String], index: &mut usize, nested: bool) -> Option<Vec<CalcOp>> {
+    let mut ops = Vec::new();
+    while *index < tokens.len() {
+        let token = tokens[*index].clone();
+        *index += 1;
+        match token.as_str() {
+            "{" => {
+                let block = parse_calc_block(tokens, index, true)?;
+                ops.push(CalcOp::Block(block));
+            }
+            "}" => {
+                if nested {
+                    return Some(ops);
+                }
+                return None;
+            }
+            _ => {
+                if let Ok(value) = token.parse::<f64>() {
+                    ops.push(CalcOp::Number(value));
+                } else {
+                    ops.push(CalcOp::Operator(token));
+                }
+            }
+        }
+    }
+    if nested { None } else { Some(ops) }
+}
+
+fn color_space_components(space: &ColorSpace) -> usize {
+    match space {
+        ColorSpace::DeviceGray => 1,
+        ColorSpace::DeviceRgb => 3,
+        ColorSpace::DeviceCmyk => 4,
+        ColorSpace::Separation { .. } => 1,
+        ColorSpace::DeviceN { count, .. } => *count,
+        ColorSpace::Indexed { .. } => 1,
+    }
+}
+
+fn parse_color_space(document: &Document, object: &Object, depth: usize) -> Option<ColorSpace> {
+    if depth > 8 {
+        return None;
+    }
+    match document.resolve(object) {
+        Object::Name(name) => match name.as_str() {
+            "DeviceGray" | "G" | "CalGray" => Some(ColorSpace::DeviceGray),
+            "DeviceRGB" | "RGB" | "CalRGB" => Some(ColorSpace::DeviceRgb),
+            "DeviceCMYK" | "CMYK" => Some(ColorSpace::DeviceCmyk),
+            _ => None,
+        },
+        Object::Array(items) => {
+            let first = items.first()?;
+            let Object::Name(kind) = document.resolve(first) else {
+                return None;
+            };
+            match kind.as_str() {
+                "DeviceGray" | "G" | "CalGray" => Some(ColorSpace::DeviceGray),
+                "DeviceRGB" | "RGB" | "CalRGB" => Some(ColorSpace::DeviceRgb),
+                "DeviceCMYK" | "CMYK" => Some(ColorSpace::DeviceCmyk),
+                "Separation" => {
+                    let alternate = parse_color_space(document, items.get(2)?, depth + 1)?;
+                    let tint = parse_function(document, items.get(3)?, depth + 1)?;
+                    Some(ColorSpace::Separation {
+                        alternate: Box::new(alternate),
+                        tint: Box::new(tint),
+                    })
+                }
+                "DeviceN" => {
+                    let count = match document.resolve(items.get(1)?) {
+                        Object::Array(names) => names.len().max(1),
+                        _ => 1,
+                    };
+                    let alternate = parse_color_space(document, items.get(2)?, depth + 1)?;
+                    let tint = parse_function(document, items.get(3)?, depth + 1)?;
+                    Some(ColorSpace::DeviceN {
+                        count,
+                        alternate: Box::new(alternate),
+                        tint: Box::new(tint),
+                    })
+                }
+                "Indexed" | "I" => {
+                    let base = parse_color_space(document, items.get(1)?, depth + 1)?;
+                    let hival = document.resolve(items.get(2)?).as_f64()?.max(0.0) as usize;
+                    let base_count = color_space_components(&base);
+                    let lookup_object = items.get(3)?;
+                    let data = match document.resolve(lookup_object) {
+                        Object::String(bytes) => bytes,
+                        Object::Stream(_) => document.decode_stream_object(lookup_object).ok()?,
+                        _ => return None,
+                    };
+                    let entries = (hival + 1) * base_count;
+                    let lookup = data
+                        .iter()
+                        .take(entries)
+                        .map(|byte| f64::from(*byte) / 255.0)
+                        .collect();
+                    Some(ColorSpace::Indexed {
+                        base: Box::new(base),
+                        hival,
+                        lookup,
+                    })
+                }
+                "ICCBased" => {
+                    let profile = document.resolve(items.get(1)?);
+                    let components = match profile {
+                        Object::Stream(stream) => stream.dict.get_int("N").unwrap_or(0),
+                        _ => 0,
+                    };
+                    match components {
+                        1 => Some(ColorSpace::DeviceGray),
+                        3 => Some(ColorSpace::DeviceRgb),
+                        4 => Some(ColorSpace::DeviceCmyk),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
         }
         _ => None,
     }
@@ -740,60 +1622,95 @@ fn handle_operator(
         "g" => {
             if let Some(value) = pop_number(operands) {
                 context.state.fill_space = ColorSpaceKind::Gray;
+                context.state.fill_pattern = None;
                 context.state.fill_color = Color::Gray(value);
             }
         }
         "G" => {
             if let Some(value) = pop_number(operands) {
                 context.state.stroke_space = ColorSpaceKind::Gray;
+                context.state.stroke_pattern = None;
                 context.state.stroke_color = Color::Gray(value);
             }
         }
         "rg" => {
             if let Some(values) = take_numbers(operands, 3) {
                 context.state.fill_space = ColorSpaceKind::Rgb;
+                context.state.fill_pattern = None;
                 context.state.fill_color = Color::Rgb(values[0], values[1], values[2]);
             }
         }
         "RG" => {
             if let Some(values) = take_numbers(operands, 3) {
                 context.state.stroke_space = ColorSpaceKind::Rgb;
+                context.state.stroke_pattern = None;
                 context.state.stroke_color = Color::Rgb(values[0], values[1], values[2]);
             }
         }
         "k" => {
             if let Some(values) = take_numbers(operands, 4) {
                 context.state.fill_space = ColorSpaceKind::Cmyk;
+                context.state.fill_pattern = None;
                 context.state.fill_color = Color::Cmyk(values[0], values[1], values[2], values[3]);
             }
         }
         "K" => {
             if let Some(values) = take_numbers(operands, 4) {
                 context.state.stroke_space = ColorSpaceKind::Cmyk;
+                context.state.stroke_pattern = None;
                 context.state.stroke_color =
                     Color::Cmyk(values[0], values[1], values[2], values[3]);
             }
         }
         "cs" => {
-            if let Some(Object::Name(name)) = operands.last() {
-                context.state.fill_space = color_space_kind(name);
+            if let Some(Object::Name(name)) = operands.last().cloned() {
+                let space = resolve_color_space(context, &name);
+                context.state.fill_space = space;
+                context.state.fill_pattern = None;
             }
         }
         "CS" => {
-            if let Some(Object::Name(name)) = operands.last() {
-                context.state.stroke_space = color_space_kind(name);
+            if let Some(Object::Name(name)) = operands.last().cloned() {
+                let space = resolve_color_space(context, &name);
+                context.state.stroke_space = space;
+                context.state.stroke_pattern = None;
             }
         }
         "sc" | "scn" => {
             let components: Vec<f64> = operands.iter().filter_map(Object::as_f64).collect();
-            if let Some(color) = set_color_components(context.state.fill_space, &components) {
+            if context.state.fill_space == ColorSpaceKind::Pattern {
+                if let Some(name) = operands.iter().rev().find_map(|item| match item {
+                    Object::Name(name) => Some(name),
+                    _ => None,
+                }) {
+                    context.state.fill_pattern = Some(name.clone());
+                }
+                if let Some(color) = color_from_components(&components) {
+                    context.state.fill_color = color;
+                }
+            } else if let Some(color) = set_color_components(context.state.fill_space, &components)
+            {
                 context.state.fill_color = color;
+                context.state.fill_pattern = None;
             }
         }
         "SC" | "SCN" => {
             let components: Vec<f64> = operands.iter().filter_map(Object::as_f64).collect();
-            if let Some(color) = set_color_components(context.state.stroke_space, &components) {
+            if context.state.stroke_space == ColorSpaceKind::Pattern {
+                if let Some(name) = operands.iter().rev().find_map(|item| match item {
+                    Object::Name(name) => Some(name),
+                    _ => None,
+                }) {
+                    context.state.stroke_pattern = Some(name.clone());
+                }
+                if let Some(color) = color_from_components(&components) {
+                    context.state.stroke_color = color;
+                }
+            } else if let Some(color) =
+                set_color_components(context.state.stroke_space, &components)
+            {
                 context.state.stroke_color = color;
+                context.state.stroke_pattern = None;
             }
         }
         "BT" => {
@@ -955,12 +1872,27 @@ fn paint_path(context: &mut Context<'_>, fill: Option<FillRule>, stroke: bool, c
         context.path.close();
     }
     if let Some(rule) = fill {
-        context.device.fill_path(
-            &context.path,
-            rule,
-            context.state.fill_color,
-            &context.state.ctm,
-        );
+        let pattern = context
+            .state
+            .fill_pattern
+            .clone()
+            .and_then(|name| load_pattern(context, &name));
+        if let Some(pattern) = pattern {
+            context.device.fill_path_pattern(
+                &context.path,
+                rule,
+                context.state.fill_color,
+                &pattern,
+                &context.state.ctm,
+            );
+        } else {
+            context.device.fill_path(
+                &context.path,
+                rule,
+                context.state.fill_color,
+                &context.state.ctm,
+            );
+        }
     }
     if stroke {
         let style = StrokeStyle {
@@ -971,12 +1903,27 @@ fn paint_path(context: &mut Context<'_>, fill: Option<FillRule>, stroke: bool, c
             dash: context.state.dash.clone(),
             dash_phase: context.state.dash_phase,
         };
-        context.device.stroke_path(
-            &context.path,
-            &style,
-            context.state.stroke_color,
-            &context.state.ctm,
-        );
+        let pattern = context
+            .state
+            .stroke_pattern
+            .clone()
+            .and_then(|name| load_pattern(context, &name));
+        if let Some(pattern) = pattern {
+            context.device.stroke_path_pattern(
+                &context.path,
+                &style,
+                context.state.stroke_color,
+                &pattern,
+                &context.state.ctm,
+            );
+        } else {
+            context.device.stroke_path(
+                &context.path,
+                &style,
+                context.state.stroke_color,
+                &context.state.ctm,
+            );
+        }
     }
     if let Some(rule) = context.pending_clip.take() {
         let clip_path = context.path.clone();
@@ -1071,14 +2018,19 @@ fn show_text(context: &mut Context<'_>, bytes: &[u8]) {
         return;
     };
     let codes = font.decode_codes(bytes);
+    let vertical = font.is_vertical();
     let mut advance = 0.0;
     for &code in &codes {
-        let width = font.width(code);
         let mut spacing = context.state.char_spacing;
         if code == 32 && !font.is_cid {
             spacing += context.state.word_spacing;
         }
-        advance += (width / 1000.0 * context.state.font_size + spacing) * context.state.h_scale;
+        if vertical {
+            advance += font.vertical_metrics(code).0 / 1000.0 * context.state.font_size + spacing;
+        } else {
+            let width = font.width(code);
+            advance += (width / 1000.0 * context.state.font_size + spacing) * context.state.h_scale;
+        }
     }
 
     let render_matrix = Matrix::new(
@@ -1134,11 +2086,19 @@ fn show_text(context: &mut Context<'_>, bytes: &[u8]) {
                 if code == 32 && !font.is_cid {
                     spacing += context.state.word_spacing;
                 }
-                offset += font.width(code) + spacing * 1000.0 / context.state.font_size;
+                if vertical {
+                    offset +=
+                        font.vertical_metrics(code).0 + spacing * 1000.0 / context.state.font_size;
+                } else {
+                    offset += font.width(code) + spacing * 1000.0 / context.state.font_size;
+                }
             }
         }
-        context.state.text_matrix =
-            Matrix::translate(advance, 0.0).multiply(&context.state.text_matrix);
+        context.state.text_matrix = if vertical {
+            Matrix::translate(0.0, advance).multiply(&context.state.text_matrix)
+        } else {
+            Matrix::translate(advance, 0.0).multiply(&context.state.text_matrix)
+        };
         return;
     }
 
@@ -1157,8 +2117,11 @@ fn show_text(context: &mut Context<'_>, bytes: &[u8]) {
         stroke_alpha: context.state.stroke_alpha,
     });
 
-    context.state.text_matrix =
-        Matrix::translate(advance, 0.0).multiply(&context.state.text_matrix);
+    context.state.text_matrix = if vertical {
+        Matrix::translate(0.0, advance).multiply(&context.state.text_matrix)
+    } else {
+        Matrix::translate(advance, 0.0).multiply(&context.state.text_matrix)
+    };
 }
 
 fn parse_inline_image(lexer: &mut Lexer<'_>, context: &Context<'_>) -> Option<Image> {
@@ -1379,5 +2342,63 @@ fn draw_xobject(context: &mut Context<'_>, name: &str) {
             context.device.restore();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    #[test]
+    fn mesh_bit_reader_handles_unaligned_fields() {
+        let mut reader = MeshBitReader::new(&[0b1010_0101, 0b1100_0000]);
+        assert_eq!(reader.read(4), Some(0b1010));
+        assert_eq!(reader.read(8), Some(0b0101_1100));
+        assert_eq!(reader.read(4), Some(0));
+        assert_eq!(reader.read(1), None);
+    }
+
+    #[test]
+    fn tessellates_tensor_patch_without_gaps() {
+        let grid = [
+            [(0.0, 0.0), (1.0 / 3.0, 0.0), (2.0 / 3.0, 0.0), (1.0, 0.0)],
+            [
+                (0.0, 1.0 / 3.0),
+                (1.0 / 3.0, 1.0 / 3.0),
+                (2.0 / 3.0, 1.0 / 3.0),
+                (1.0, 1.0 / 3.0),
+            ],
+            [
+                (0.0, 2.0 / 3.0),
+                (1.0 / 3.0, 2.0 / 3.0),
+                (2.0 / 3.0, 2.0 / 3.0),
+                (1.0, 2.0 / 3.0),
+            ],
+            [(0.0, 1.0), (1.0 / 3.0, 1.0), (2.0 / 3.0, 1.0), (1.0, 1.0)],
+        ];
+        let colors = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let mut triangles = Vec::new();
+        tessellate_patch(&grid, &colors, true, &mut triangles);
+        assert_eq!(triangles.len(), 72);
+        for triangle in &triangles {
+            for vertex in &triangle.vertices {
+                assert!(
+                    vertex.x >= -1e-9
+                        && vertex.x <= 1.0 + 1e-9
+                        && vertex.y >= -1e-9
+                        && vertex.y <= 1.0 + 1e-9
+                        && vertex
+                            .color
+                            .iter()
+                            .all(|channel| (0.0..=1.0).contains(channel)),
+                    "bad vertex: {vertex:?}"
+                );
+            }
+        }
     }
 }

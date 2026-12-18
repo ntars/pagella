@@ -23,7 +23,8 @@ use pagella_pdf::PdfError;
 use pagella_pdf::content::interpret_page;
 use pagella_pdf::document::{Document, Page};
 use pagella_pdf::geom::{
-    Color, Device, FillRule, Image, Matrix, Path, Shading, ShadingKind, StrokeStyle, TextRun,
+    Color, Device, FillRule, Image, Matrix, Path, Pattern, PatternKind, Shading, ShadingKind,
+    StrokeStyle, TextRun,
 };
 
 /// Human-readable status of the render crate.
@@ -126,11 +127,13 @@ pub fn render_page(
     {
         let mut device = PageDevice {
             canvas: &mut canvas,
+            document,
             base,
             type1_cache: HashMap::new(),
             clip_stack: Vec::new(),
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
+            pattern_depth: 0,
         };
         interpret_page(document, page, &mut device)?;
         let _ = pagella_pdf::content::interpret_annotations(document, page, &mut device);
@@ -146,11 +149,281 @@ type ClipSave = (Option<Rc<Vec<u8>>>, f64, f64);
 
 struct PageDevice<'a> {
     canvas: &'a mut Canvas,
+    document: &'a Document,
     base: Matrix,
     type1_cache: HashMap<usize, Rc<type1::Type1Font>>,
     clip_stack: Vec<ClipSave>,
     fill_alpha: f64,
     stroke_alpha: f64,
+    pattern_depth: usize,
+}
+
+impl PageDevice<'_> {
+    fn paint_pattern(
+        &mut self,
+        polygons: &[Vec<(f64, f64)>],
+        rule: FillRule,
+        color: Color,
+        pattern: &Pattern,
+        transform: &Matrix,
+    ) {
+        if polygons.is_empty() || self.pattern_depth >= 8 {
+            return;
+        }
+        let saved_clip = self.canvas.clip.clone();
+        self.canvas.intersect_clip(polygons, rule);
+        if self.canvas.clip_bounds() == Some((0, 0, 0, 0)) {
+            self.canvas.clip = saved_clip;
+            return;
+        }
+        match &pattern.kind {
+            PatternKind::Shading(shading) => {
+                let ctm = pattern.matrix.multiply(transform);
+                self.fill_shading(shading.as_ref(), &ctm);
+            }
+            PatternKind::Tiling {
+                bbox,
+                x_step,
+                y_step,
+                paint_type,
+                content,
+                resources,
+                ..
+            } => {
+                let pattern_paint = if *paint_type == 2 { Some(color) } else { None };
+                let effective = pattern.matrix.multiply(transform);
+                let full = effective.multiply(&self.base);
+                if let Some(inverse) = invert_matrix(&full) {
+                    let (cx0, cy0, cx1, cy1) = self.canvas.clip_bounds().unwrap_or((
+                        0,
+                        0,
+                        self.canvas.width,
+                        self.canvas.height,
+                    ));
+                    let corners = [
+                        inverse.apply(cx0 as f64, cy0 as f64),
+                        inverse.apply(cx1 as f64, cy0 as f64),
+                        inverse.apply(cx0 as f64, cy1 as f64),
+                        inverse.apply(cx1 as f64, cy1 as f64),
+                    ];
+                    let pmin_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+                    let pmax_x = corners
+                        .iter()
+                        .map(|p| p.0)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let pmin_y = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+                    let pmax_y = corners
+                        .iter()
+                        .map(|p| p.1)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let bx0 = bbox[0].min(bbox[2]);
+                    let bx1 = bbox[0].max(bbox[2]);
+                    let by0 = bbox[1].min(bbox[3]);
+                    let by1 = bbox[1].max(bbox[3]);
+                    let step_x = x_step.abs();
+                    let step_y = y_step.abs();
+                    if step_x > 1e-9 && step_y > 1e-9 {
+                        let i_min = ((pmin_x - bx1) / step_x).floor() as i64 - 1;
+                        let i_max = ((pmax_x - bx0) / step_x).ceil() as i64 + 1;
+                        let j_min = ((pmin_y - by1) / step_y).floor() as i64 - 1;
+                        let j_max = ((pmax_y - by0) / step_y).ceil() as i64 + 1;
+                        let count = (i_max - i_min + 1).saturating_mul(j_max - j_min + 1).max(0);
+                        if count <= 20_000 {
+                            for j in j_min..=j_max {
+                                for i in i_min..=i_max {
+                                    self.paint_tiling_tile(
+                                        bbox,
+                                        &effective,
+                                        i as f64 * x_step,
+                                        j as f64 * y_step,
+                                        *paint_type,
+                                        pattern_paint,
+                                        content,
+                                        resources,
+                                    );
+                                }
+                            }
+                        } else if (bx1 - bx0).abs() <= 64.0 && (by1 - by0).abs() <= 64.0 {
+                            let coarse_x = (bx1 - bx0).abs() * 0.5;
+                            let coarse_y = (by1 - by0).abs() * 0.5;
+                            if coarse_x > 1e-9 && coarse_y > 1e-9 {
+                                let cx0 = ((pmin_x - bx1) / coarse_x).floor() as i64 - 1;
+                                let cx1 = ((pmax_x - bx0) / coarse_x).ceil() as i64 + 1;
+                                let cy0 = ((pmin_y - by1) / coarse_y).floor() as i64 - 1;
+                                let cy1 = ((pmax_y - by0) / coarse_y).ceil() as i64 + 1;
+                                let coarse_count =
+                                    (cx1 - cx0 + 1).saturating_mul(cy1 - cy0 + 1).max(0);
+                                if coarse_count <= 4096 {
+                                    for j in cy0..=cy1 {
+                                        for i in cx0..=cx1 {
+                                            self.paint_tiling_tile(
+                                                bbox,
+                                                &effective,
+                                                i as f64 * coarse_x,
+                                                j as f64 * coarse_y,
+                                                *paint_type,
+                                                pattern_paint,
+                                                content,
+                                                resources,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.canvas.clip = saved_clip;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_tiling_tile(
+        &mut self,
+        bbox: &[f64; 4],
+        effective: &Matrix,
+        tx: f64,
+        ty: f64,
+        paint_type: u32,
+        paint: Option<Color>,
+        content: &[u8],
+        resources: &pagella_pdf::object::Dict,
+    ) {
+        let bx0 = bbox[0].min(bbox[2]);
+        let bx1 = bbox[0].max(bbox[2]);
+        let by0 = bbox[1].min(bbox[3]);
+        let by1 = bbox[1].max(bbox[3]);
+        let tile_ctm = Matrix::translate(tx, ty).multiply(effective);
+        self.save();
+        let mut bbox_path = Path::new();
+        bbox_path.move_to(bx0, by0);
+        bbox_path.line_to(bx1, by0);
+        bbox_path.line_to(bx1, by1);
+        bbox_path.line_to(bx0, by1);
+        bbox_path.close();
+        self.clip_path(&bbox_path, FillRule::NonZero, &tile_ctm);
+        self.pattern_depth += 1;
+        if paint_type == 2 {
+            pagella_pdf::content::interpret_stream_with_paint(
+                self.document,
+                resources,
+                content,
+                self,
+                tile_ctm,
+                paint,
+            );
+        } else {
+            pagella_pdf::content::interpret_stream(
+                self.document,
+                resources,
+                content,
+                self,
+                tile_ctm,
+            );
+        }
+        self.pattern_depth -= 1;
+        self.restore();
+    }
+}
+
+fn fill_mesh_triangle(
+    canvas: &mut Canvas,
+    triangle: &pagella_pdf::geom::MeshTriangle,
+    full: &Matrix,
+    bbox: Option<[f64; 4]>,
+    inverse_bbox: Option<&Matrix>,
+    alpha: f64,
+    clip_bounds: (usize, usize, usize, usize),
+) {
+    let mut points = [(0.0f64, 0.0f64, [0.0f64; 3]); 3];
+    for (slot, vertex) in points.iter_mut().zip(triangle.vertices.iter()) {
+        let (x, y) = full.apply(vertex.x, vertex.y);
+        *slot = (x, y, vertex.color);
+    }
+    let area = (points[1].0 - points[0].0) * (points[2].1 - points[0].1)
+        - (points[2].0 - points[0].0) * (points[1].1 - points[0].1);
+    if area.abs() < 1e-12 {
+        return;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = clip_bounds;
+    let floor_x = points
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::INFINITY, f64::min)
+        .floor();
+    let floor_y = points
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::INFINITY, f64::min)
+        .floor();
+    let ceil_x = points
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil();
+    let ceil_y = points
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil();
+    min_x = min_x.max(floor_x.max(0.0) as usize);
+    min_y = min_y.max(floor_y.max(0.0) as usize);
+    max_x = max_x.min(ceil_x.max(0.0) as usize);
+    max_y = max_y.min(ceil_y.max(0.0) as usize);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let inverse_area = 1.0 / area;
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            let px = x as f64 + 0.5;
+            let py = y as f64 + 0.5;
+            let w0 = ((points[1].0 - px) * (points[2].1 - py)
+                - (points[2].0 - px) * (points[1].1 - py))
+                * inverse_area;
+            let w1 = ((points[2].0 - px) * (points[0].1 - py)
+                - (points[0].0 - px) * (points[2].1 - py))
+                * inverse_area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9 {
+                continue;
+            }
+            if let (Some(bbox), Some(inverse)) = (bbox, inverse_bbox) {
+                let (sx, sy) = inverse.apply(px, py);
+                if sx < bbox[0] || sx > bbox[2] || sy < bbox[1] || sy > bbox[3] {
+                    continue;
+                }
+            }
+            let r =
+                (w0 * points[0].2[0] + w1 * points[1].2[0] + w2 * points[2].2[0]).clamp(0.0, 1.0);
+            let g =
+                (w0 * points[0].2[1] + w1 * points[1].2[1] + w2 * points[2].2[1]).clamp(0.0, 1.0);
+            let b =
+                (w0 * points[0].2[2] + w1 * points[1].2[2] + w2 * points[2].2[2]).clamp(0.0, 1.0);
+            let rgb = [
+                (r * 255.0).round() as u8,
+                (g * 255.0).round() as u8,
+                (b * 255.0).round() as u8,
+            ];
+            canvas.blend(x, y, rgb, alpha);
+        }
+    }
+}
+
+fn invert_matrix(matrix: &Matrix) -> Option<Matrix> {
+    let det = matrix.determinant();
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    Some(Matrix::new(
+        matrix.d / det,
+        -matrix.b / det,
+        -matrix.c / det,
+        matrix.a / det,
+        -(matrix.d * matrix.e - matrix.c * matrix.f) / det,
+        -(-matrix.b * matrix.e + matrix.a * matrix.f) / det,
+    ))
 }
 
 impl Device for PageDevice<'_> {
@@ -224,24 +497,124 @@ impl Device for PageDevice<'_> {
     }
 
     fn fill_shading(&mut self, shading: &Shading, transform: &Matrix) {
-        let full = transform.multiply(&self.base);
-        let det = full.determinant();
-        if det.abs() < 1e-12 {
+        let alpha = self.fill_alpha;
+        if let ShadingKind::Mesh(mesh) = &shading.kind {
+            let full = mesh.matrix.multiply(transform).multiply(&self.base);
+            let inverse_bbox = mesh.bbox.as_ref().and_then(|_| invert_matrix(&full));
+            let clip_bounds =
+                self.canvas
+                    .clip_bounds()
+                    .unwrap_or((0, 0, self.canvas.width, self.canvas.height));
+            for triangle in &mesh.triangles {
+                fill_mesh_triangle(
+                    self.canvas,
+                    triangle,
+                    &full,
+                    mesh.bbox,
+                    inverse_bbox.as_ref(),
+                    alpha,
+                    clip_bounds,
+                );
+            }
             return;
         }
-        let inverse = Matrix::new(
-            full.d / det,
-            -full.b / det,
-            -full.c / det,
-            full.a / det,
-            -(full.d * full.e - full.c * full.f) / det,
-            -(-full.b * full.e + full.a * full.f) / det,
-        );
-        let width = self.canvas.width;
-        let height = self.canvas.height;
-        let alpha = self.fill_alpha;
-        for y in 0..height {
-            for x in 0..width {
+        if let ShadingKind::Function {
+            domain,
+            matrix,
+            bbox,
+        } = &shading.kind
+        {
+            let full = matrix.multiply(transform).multiply(&self.base);
+            let Some(inverse) = invert_matrix(&full) else {
+                return;
+            };
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = self
+                .canvas
+                .clip_bounds()
+                .unwrap_or((0, 0, self.canvas.width, self.canvas.height));
+            if let Some(bbox) = bbox {
+                let corners = [
+                    full.apply(bbox[0], bbox[1]),
+                    full.apply(bbox[2], bbox[1]),
+                    full.apply(bbox[0], bbox[3]),
+                    full.apply(bbox[2], bbox[3]),
+                ];
+                min_x = min_x.max(
+                    corners
+                        .iter()
+                        .map(|p| p.0)
+                        .fold(f64::INFINITY, f64::min)
+                        .floor()
+                        .max(0.0) as usize,
+                );
+                min_y = min_y.max(
+                    corners
+                        .iter()
+                        .map(|p| p.1)
+                        .fold(f64::INFINITY, f64::min)
+                        .floor()
+                        .max(0.0) as usize,
+                );
+                max_x = max_x.min(
+                    corners
+                        .iter()
+                        .map(|p| p.0)
+                        .fold(f64::NEG_INFINITY, f64::max)
+                        .ceil()
+                        .max(0.0) as usize,
+                );
+                max_y = max_y.min(
+                    corners
+                        .iter()
+                        .map(|p| p.1)
+                        .fold(f64::NEG_INFINITY, f64::max)
+                        .ceil()
+                        .max(0.0) as usize,
+                );
+            }
+            for y in min_y..max_y {
+                for x in min_x..max_x {
+                    let (sx, sy) = inverse.apply(x as f64 + 0.5, y as f64 + 0.5);
+                    if sx < domain[0] || sx > domain[1] || sy < domain[2] || sy > domain[3] {
+                        continue;
+                    }
+                    if let Some(bbox) = bbox {
+                        if sx < bbox[0] || sx > bbox[2] || sy < bbox[1] || sy > bbox[3] {
+                            continue;
+                        }
+                    }
+                    let Some(function) = shading.function.as_ref() else {
+                        continue;
+                    };
+                    let outputs = function.eval_inputs(&[sx, sy]);
+                    let color = shading.color_space.to_color(&outputs);
+                    let (r, g, b) = color.to_rgb();
+                    let rgb = [
+                        (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                        (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    ];
+                    self.canvas.blend(x, y, rgb, alpha);
+                }
+            }
+            return;
+        }
+        let full = transform.multiply(&self.base);
+        let Some(inverse) = invert_matrix(&full) else {
+            return;
+        };
+        let (mut min_x, mut min_y, mut max_x, mut max_y) =
+            self.canvas
+                .clip_bounds()
+                .unwrap_or((0, 0, self.canvas.width, self.canvas.height));
+        if let Some(bounds) = shading_device_bounds(shading, &full) {
+            min_x = min_x.max(bounds.0.floor().max(0.0) as usize);
+            min_y = min_y.max(bounds.1.floor().max(0.0) as usize);
+            max_x = max_x.min(bounds.2.ceil().max(0.0) as usize);
+            max_y = max_y.min(bounds.3.ceil().max(0.0) as usize);
+        }
+        for y in min_y..max_y {
+            for x in min_x..max_x {
                 let (px, py) = inverse.apply(x as f64 + 0.5, y as f64 + 0.5);
                 let parameter = shading_parameter(shading, px, py);
                 let Some(parameter) = parameter else {
@@ -260,10 +633,90 @@ impl Device for PageDevice<'_> {
             }
         }
     }
+
+    fn fill_path_pattern(
+        &mut self,
+        path: &Path,
+        rule: FillRule,
+        color: Color,
+        pattern: &Pattern,
+        transform: &Matrix,
+    ) {
+        let full = transform.multiply(&self.base);
+        let subpaths = flatten_path(path, &full, 0.2);
+        if subpaths.is_empty() {
+            return;
+        }
+        let polygons: Vec<Vec<(f64, f64)>> =
+            subpaths.into_iter().map(|subpath| subpath.points).collect();
+        self.paint_pattern(&polygons, rule, color, pattern, transform);
+    }
+
+    fn stroke_path_pattern(
+        &mut self,
+        path: &Path,
+        style: &StrokeStyle,
+        color: Color,
+        pattern: &Pattern,
+        transform: &Matrix,
+    ) {
+        let full = transform.multiply(&self.base);
+        let subpaths = flatten_path(path, &full, 0.2);
+        if subpaths.is_empty() {
+            return;
+        }
+        let scale = full.determinant().abs().sqrt();
+        let polygons = stroke_subpaths(&subpaths, style, scale);
+        self.paint_pattern(&polygons, FillRule::NonZero, color, pattern, transform);
+    }
+}
+
+/// Conservative device-space bounds of a radial shading; `None` for axial.
+fn shading_device_bounds(shading: &Shading, transform: &Matrix) -> Option<(f64, f64, f64, f64)> {
+    if shading.extend[0] || shading.extend[1] {
+        return None;
+    }
+    let ShadingKind::Radial {
+        start,
+        start_radius,
+        end,
+        end_radius,
+    } = &shading.kind
+    else {
+        return None;
+    };
+    let min_x = (start[0] - start_radius).min(end[0] - end_radius);
+    let max_x = (start[0] + start_radius).max(end[0] + end_radius);
+    let min_y = (start[1] - start_radius).min(end[1] - end_radius);
+    let max_y = (start[1] + start_radius).max(end[1] + end_radius);
+    let corners = [
+        transform.apply(min_x, min_y),
+        transform.apply(max_x, min_y),
+        transform.apply(min_x, max_y),
+        transform.apply(max_x, max_y),
+    ];
+    let min_x = corners
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = corners
+        .iter()
+        .map(|point| point.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let min_y = corners
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::INFINITY, f64::min);
+    let max_y = corners
+        .iter()
+        .map(|point| point.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    Some((min_x, min_y, max_x, max_y))
 }
 
 fn shading_parameter(shading: &Shading, x: f64, y: f64) -> Option<f64> {
     match &shading.kind {
+        ShadingKind::Function { .. } | ShadingKind::Mesh(_) => None,
         ShadingKind::Axial { start, end } => {
             let dx = end[0] - start[0];
             let dy = end[1] - start[1];

@@ -33,13 +33,24 @@ Version rules for this repository:
   cargo-deny, coverage, bench artifact, nightly fuzzing, and tagged releases.
 - Repository documents: README, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT,
   architecture notes, ADRs, `deny.toml`, and license allowlist.
-- `cargo-fuzz` target skeletons: `pdf_lexer`, `pdf_page_tree`, `ir`.
-- M1 preview: PDF lexer/parser (objects, streams, object streams, filters),
-  content-stream interpreter, font metrics (Type1, CFF, TrueType, ToUnicode,
-  encodings, glyph outlines) and image decoding in `pagella-pdf`.
-- M1 preview: `pagella render` with a scanline canvas, fill/stroke operators,
-  image compositing and PNG output in `pagella-render`; M1 pixel-diff, corpus
-  and fuzz gates are still open.
+- `cargo-fuzz` targets: `pdf_lexer`, `pdf_page_tree`, `pdf_content`, `ir`.
+- M1: PDF 1.4–1.7 parsing (classic/xref streams, object streams, incremental
+  updates, standard security handler including AES), filters (Flate, LZW,
+  ASCII85/Hex, RunLength, CCITT Group 3/4, JBIG2, JPX, predictors) and page
+  tree traversal in `pagella-pdf`.
+- M1: content-stream interpreter (paths, graphics state, text, XObjects, forms,
+  images, marked content, patterns, shadings, ExtGState, transparency alpha)
+  and font pipeline: Type1/CFF/TrueType/Type0/CIDFont, Encodings, ToUnicode,
+  embedded CMaps, vertical writing metrics and glyph outlines.
+- M1: color spaces (Gray/RGB/CMYK/ICCBased/Indexed/Separation/DeviceN) and
+  shadings Type 1–7 (function, axial, radial, free-form/lattice/Coons/tensor
+  mesh patches), tiling patterns, and image decoding with SMask masks.
+- M1: `pagella render` scanline canvas, anti-aliased fills/strokes, clipping,
+  Gouraud mesh rasterization, text rendering with embedded/fallback glyphs,
+  image compositing, and PNG output; corpus benchmark, pixel-diff/SSIM tooling
+  and wasm32/quality gates in `pagella-render`.
+- M1 preview documentation and benchmark baselines updated for `pdf-render`
+  (67 cases, p95 within gate) and full pdf.js corpus regression.
 - Repository documentation completed against the sopbook standard: 20-section
   bilingual README, THIRD-PARTY.md, docs/api.md, docs/naming.md,
   docs/release.md, GitHub issue/PR templates, and bilingual repo metadata.

@@ -16,7 +16,7 @@ members = [
 default-members = ["crates/pagella-cli"]
 
 [workspace.package]
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -24,10 +24,10 @@ repository = "https://github.com/ntars/pagella"
 authors = ["Pagella contributors"]
 
 [workspace.dependencies]
-pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.1" }
-pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.1" }
-pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.1" }
-pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.1" }
+pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.2" }
+pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.2" }
+pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.2" }
+pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.2" }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
 miniz_oxide = "0.9.1"

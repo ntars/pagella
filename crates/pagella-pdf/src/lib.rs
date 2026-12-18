@@ -23,8 +23,8 @@ pub use document::{Document, Page};
 pub use error::PdfError;
 pub use fonts::Font;
 pub use geom::{
-    Color, Device, FillRule, Function, Image, LineCap, LineJoin, Matrix, Path, Segment, Shading,
-    ShadingKind, StrokeStyle, Subpath, TextRun,
+    Color, Device, FillRule, Function, Image, LineCap, LineJoin, Matrix, Path, Pattern,
+    PatternKind, Segment, Shading, ShadingKind, StrokeStyle, Subpath, TextRun,
 };
 pub use lexer::{Lexer, Token, tokenize};
 pub use object::{Dict, ObjRef, Object, Stream};

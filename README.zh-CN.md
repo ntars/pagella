@@ -133,7 +133,7 @@ cargo build --release -p pagella-cli
 输出：
 
 ```text
-pagella 1.0.0-alpha.1
+pagella 1.0.0-alpha.2
 ```
 
 升级：`git pull && cargo build --release -p pagella-cli`。卸载：`cargo clean` 并删除克隆目录。未发布容器镜像。
@@ -149,7 +149,7 @@ cargo run -p pagella-cli -- bench --suite smoke --json
 预期输出（单行 JSON，字段有省略）：
 
 ```text
-{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.1"}}
+{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.2"}}
 ```
 
 ## 配置

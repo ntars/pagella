@@ -169,6 +169,32 @@ impl Canvas {
         }
     }
 
+    /// Returns the inclusive-exclusive pixel bounding box of the clip mask,
+    /// or `None` when no clip is active.
+    #[must_use]
+    pub fn clip_bounds(&self) -> Option<(usize, usize, usize, usize)> {
+        let clip = self.clip.as_ref()?;
+        let mut min_x = self.width;
+        let mut min_y = self.height;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        for y in 0..self.height {
+            let row = &clip[y * self.width..(y + 1) * self.width];
+            if let Some(first) = row.iter().position(|value| *value != 0) {
+                let last = row.iter().rposition(|value| *value != 0).unwrap_or(first);
+                min_x = min_x.min(first);
+                max_x = max_x.max(last + 1);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y + 1);
+            }
+        }
+        if min_x >= max_x || min_y >= max_y {
+            Some((0, 0, 0, 0))
+        } else {
+            Some((min_x, min_y, max_x, max_y))
+        }
+    }
+
     /// Intersects the current clip region with the given device-space polygons.
     pub fn intersect_clip(&mut self, polygons: &[Vec<(f64, f64)>], rule: FillRule) {
         let mut mask = vec![0u8; self.width * self.height];
