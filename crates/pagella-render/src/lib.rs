@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 pub mod canvas;
+pub mod diff;
+pub mod fallback_font;
 pub mod image;
 pub mod png;
 pub mod text;
@@ -20,7 +22,9 @@ use canvas::{Canvas, flatten_path, stroke_subpaths};
 use pagella_pdf::PdfError;
 use pagella_pdf::content::interpret_page;
 use pagella_pdf::document::{Document, Page};
-use pagella_pdf::geom::{Color, Device, FillRule, Image, Matrix, Path, StrokeStyle, TextRun};
+use pagella_pdf::geom::{
+    Color, Device, FillRule, Image, Matrix, Path, Shading, ShadingKind, StrokeStyle, TextRun,
+};
 
 /// Human-readable status of the render crate.
 pub const RENDER_STATUS: &str = "M1 in progress: paths, strokes, PNG output";
@@ -102,15 +106,14 @@ pub fn render_page(
             (height_pt * scale).round().max(1.0) as usize,
         )
     };
-    let supersample = 2usize;
-    let internal_w = out_w * supersample;
-    let internal_h = out_h * supersample;
+    let internal_w = out_w;
+    let internal_h = out_h;
     if internal_w.saturating_mul(internal_h) > 120_000_000 {
         return Err(RenderError::Unsupported(format!(
             "page raster too large: {internal_w}x{internal_h}"
         )));
     }
-    let s = scale * supersample as f64;
+    let s = scale;
 
     let base = match rotate {
         90 => Matrix::new(0.0, s, s, 0.0, -crop_y0 * s, -crop_x0 * s),
@@ -125,10 +128,13 @@ pub fn render_page(
             canvas: &mut canvas,
             base,
             type1_cache: HashMap::new(),
+            clip_stack: Vec::new(),
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
         };
         interpret_page(document, page, &mut device)?;
+        let _ = pagella_pdf::content::interpret_annotations(document, page, &mut device);
     }
-    let canvas = canvas.downsample(supersample);
     Ok(RenderedPage {
         width: canvas.width,
         height: canvas.height,
@@ -136,10 +142,15 @@ pub fn render_page(
     })
 }
 
+type ClipSave = (Option<Rc<Vec<u8>>>, f64, f64);
+
 struct PageDevice<'a> {
     canvas: &'a mut Canvas,
     base: Matrix,
     type1_cache: HashMap<usize, Rc<type1::Type1Font>>,
+    clip_stack: Vec<ClipSave>,
+    fill_alpha: f64,
+    stroke_alpha: f64,
 }
 
 impl Device for PageDevice<'_> {
@@ -152,7 +163,8 @@ impl Device for PageDevice<'_> {
         let polygons: Vec<Vec<(f64, f64)>> =
             subpaths.into_iter().map(|subpath| subpath.points).collect();
         let rgb = color_to_rgb(color);
-        self.canvas.fill_polygons(&polygons, rgb, rule);
+        self.canvas
+            .fill_polygons_alpha(&polygons, rgb, rule, self.fill_alpha);
     }
 
     fn stroke_path(&mut self, path: &Path, style: &StrokeStyle, color: Color, transform: &Matrix) {
@@ -164,12 +176,31 @@ impl Device for PageDevice<'_> {
         let scale = full.determinant().abs().sqrt();
         let polygons = stroke_subpaths(&subpaths, style, scale);
         let rgb = color_to_rgb(color);
-        self.canvas.fill_polygons(&polygons, rgb, FillRule::NonZero);
+        self.canvas
+            .fill_polygons_alpha(&polygons, rgb, FillRule::NonZero, self.stroke_alpha);
     }
 
-    fn clip_path(&mut self, _path: &Path, _rule: FillRule, _transform: &Matrix) {
-        // Clipping paths are parsed by the interpreter; mask support lands
-        // with the rest of the M1 rendering work.
+    fn clip_path(&mut self, path: &Path, rule: FillRule, transform: &Matrix) {
+        let full = transform.multiply(&self.base);
+        let subpaths = flatten_path(path, &full, 0.2);
+        let polygons: Vec<Vec<(f64, f64)>> =
+            subpaths.into_iter().map(|subpath| subpath.points).collect();
+        self.canvas.intersect_clip(&polygons, rule);
+    }
+
+    fn save(&mut self) {
+        if self.clip_stack.len() < 256 {
+            self.clip_stack
+                .push((self.canvas.clip.clone(), self.fill_alpha, self.stroke_alpha));
+        }
+    }
+
+    fn restore(&mut self) {
+        if let Some((clip, fill_alpha, stroke_alpha)) = self.clip_stack.pop() {
+            self.canvas.clip = clip;
+            self.fill_alpha = fill_alpha;
+            self.stroke_alpha = stroke_alpha;
+        }
     }
 
     fn draw_text(&mut self, run: &TextRun) {
@@ -177,7 +208,100 @@ impl Device for PageDevice<'_> {
     }
 
     fn draw_image(&mut self, image: &Image, transform: &Matrix, fill_color: Color) {
-        image::draw_image(self.canvas, &self.base, image, transform, fill_color);
+        image::draw_image(
+            self.canvas,
+            &self.base,
+            image,
+            transform,
+            fill_color,
+            self.fill_alpha,
+        );
+    }
+
+    fn set_graphics_state(&mut self, fill_alpha: f64, stroke_alpha: f64) {
+        self.fill_alpha = fill_alpha;
+        self.stroke_alpha = stroke_alpha;
+    }
+
+    fn fill_shading(&mut self, shading: &Shading, transform: &Matrix) {
+        let full = transform.multiply(&self.base);
+        let det = full.determinant();
+        if det.abs() < 1e-12 {
+            return;
+        }
+        let inverse = Matrix::new(
+            full.d / det,
+            -full.b / det,
+            -full.c / det,
+            full.a / det,
+            -(full.d * full.e - full.c * full.f) / det,
+            -(-full.b * full.e + full.a * full.f) / det,
+        );
+        let width = self.canvas.width;
+        let height = self.canvas.height;
+        let alpha = self.fill_alpha;
+        for y in 0..height {
+            for x in 0..width {
+                let (px, py) = inverse.apply(x as f64 + 0.5, y as f64 + 0.5);
+                let parameter = shading_parameter(shading, px, py);
+                let Some(parameter) = parameter else {
+                    continue;
+                };
+                let Some(color) = shading.color_at(parameter) else {
+                    continue;
+                };
+                let (r, g, b) = color.to_rgb();
+                let rgb = [
+                    (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                ];
+                self.canvas.blend(x, y, rgb, alpha);
+            }
+        }
+    }
+}
+
+fn shading_parameter(shading: &Shading, x: f64, y: f64) -> Option<f64> {
+    match &shading.kind {
+        ShadingKind::Axial { start, end } => {
+            let dx = end[0] - start[0];
+            let dy = end[1] - start[1];
+            let length_squared = dx * dx + dy * dy;
+            if length_squared < 1e-12 {
+                return None;
+            }
+            Some(((x - start[0]) * dx + (y - start[1]) * dy) / length_squared)
+        }
+        ShadingKind::Radial {
+            start,
+            start_radius,
+            end,
+            end_radius,
+        } => {
+            let dcx = end[0] - start[0];
+            let dcy = end[1] - start[1];
+            let dr = end_radius - start_radius;
+            let px = x - start[0];
+            let py = y - start[1];
+            let a = dcx * dcx + dcy * dcy - dr * dr;
+            let b = -2.0 * (px * dcx + py * dcy + start_radius * dr);
+            let c = px * px + py * py - start_radius * start_radius;
+            if a.abs() < 1e-12 {
+                if b.abs() < 1e-12 {
+                    return None;
+                }
+                return Some(-c / b);
+            }
+            let discriminant = b * b - 4.0 * a * c;
+            if discriminant < 0.0 {
+                return None;
+            }
+            let root = discriminant.sqrt();
+            let t1 = (-b + root) / (2.0 * a);
+            let t2 = (-b - root) / (2.0 * a);
+            Some(t1.max(t2))
+        }
     }
 }
 

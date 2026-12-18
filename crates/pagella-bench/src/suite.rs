@@ -42,11 +42,18 @@ pub struct Suite {
 }
 
 /// All registered suites.
-pub const SUITES: &[Suite] = &[Suite {
-    name: "smoke",
-    description: "M0 harness self-check: JSON contract, IR skeleton, PDF lexer, machine info",
-    run: smoke,
-}];
+pub const SUITES: &[Suite] = &[
+    Suite {
+        name: "smoke",
+        description: "M0 harness self-check: JSON contract, IR skeleton, PDF lexer, machine info",
+        run: smoke,
+    },
+    Suite {
+        name: "pdf-render",
+        description: "M1 first-page PDF render pass rate, corpus sample, and page timing",
+        run: pdf_render,
+    },
+];
 
 /// Returns the registered suites.
 #[must_use]
@@ -82,6 +89,15 @@ pub fn run_suite(name: &str) -> Result<BenchReport, BenchError> {
         passed as f64 / total as f64
     };
 
+    let mut durations: Vec<f64> = cases.iter().map(|case| case.duration_ms).collect();
+    durations.sort_by(|a, b| a.total_cmp(b));
+    let p95_case_ms = if durations.is_empty() {
+        0.0
+    } else {
+        durations[((durations.len() - 1) as f64 * 0.95).round() as usize]
+    };
+    let max_case_ms = durations.last().copied().unwrap_or(0.0);
+
     let metrics = vec![
         Metric {
             name: "cases_total".to_owned(),
@@ -104,6 +120,18 @@ pub fn run_suite(name: &str) -> Result<BenchReport, BenchError> {
         Metric {
             name: "duration_ms".to_owned(),
             value: duration_ms,
+            unit: "ms".to_owned(),
+            higher_is_better: Some(false),
+        },
+        Metric {
+            name: "p95_case_ms".to_owned(),
+            value: p95_case_ms,
+            unit: "ms".to_owned(),
+            higher_is_better: Some(false),
+        },
+        Metric {
+            name: "max_case_ms".to_owned(),
+            value: max_case_ms,
             unit: "ms".to_owned(),
             higher_is_better: Some(false),
         },
@@ -196,6 +224,133 @@ fn smoke() -> Vec<CaseResult> {
             }
         }),
     ]
+}
+
+fn pdf_render() -> Vec<CaseResult> {
+    let mut cases = Vec::new();
+    cases.push(render_synthetic_case(
+        "synthetic.vector",
+        "0.1 0.5 0.9 rg 20 20 200 120 re f 0.9 0.2 0.1 RG 3 w 30 30 m 210 140 l S",
+    ));
+    cases.push(render_synthetic_case(
+        "synthetic.clip",
+        "q 40 40 120 80 re W n 0.2 0.7 0.3 rg 0 0 280 180 re f Q",
+    ));
+    cases.push(render_synthetic_case(
+        "synthetic.text",
+        "BT /F1 28 Tf 24 110 Td (Pagella M1 render) Tj ET",
+    ));
+
+    let directory =
+        std::env::var("PAGELLA_CORPUS_DIR").unwrap_or_else(|_| "corpus/files/pdfjs".to_owned());
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().is_some_and(|ext| ext == "pdf"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let limit: usize = std::env::var("PAGELLA_BENCH_PDF_COUNT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(64);
+    let sample: Vec<std::path::PathBuf> = if files.len() > limit && limit > 0 {
+        (0..limit)
+            .map(|index| {
+                let position = index * (files.len() - 1) / (limit - 1).max(1);
+                files[position].clone()
+            })
+            .collect()
+    } else {
+        files
+    };
+    for path in sample {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("unknown.pdf")
+            .to_owned();
+        cases.push(run_case(&format!("corpus/{name}"), || {
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let document = pagella_pdf::Document::open(bytes).map_err(|error| error.to_string())?;
+            let pages = document.pages().map_err(|error| error.to_string())?;
+            let page = pages
+                .first()
+                .ok_or_else(|| "document has no pages".to_owned())?;
+            let rendered = pagella_render::render_page(&document, page, 72.0)
+                .map_err(|error| error.to_string())?;
+            if rendered.width == 0 || rendered.height == 0 {
+                return Err("rendered page has zero dimensions".to_owned());
+            }
+            Ok(Some(format!("{}x{}", rendered.width, rendered.height)))
+        }));
+    }
+    cases
+}
+
+fn render_synthetic_case(name: &str, content: &str) -> CaseResult {
+    run_case(name, || {
+        let bytes = build_simple_pdf(content);
+        let document = pagella_pdf::Document::open(bytes).map_err(|error| error.to_string())?;
+        let pages = document.pages().map_err(|error| error.to_string())?;
+        let page = pages
+            .first()
+            .ok_or_else(|| "document has no pages".to_owned())?;
+        let rendered = pagella_render::render_page(&document, page, 72.0)
+            .map_err(|error| error.to_string())?;
+        let non_white = rendered
+            .rgb
+            .chunks_exact(3)
+            .filter(|pixel| pixel != &[255, 255, 255])
+            .count();
+        if non_white == 0 {
+            return Err("rendered page is blank".to_owned());
+        }
+        Ok(Some(format!(
+            "{}x{}, {} ink pixels",
+            rendered.width, rendered.height, non_white
+        )))
+    })
+}
+
+fn build_simple_pdf(content: &str) -> Vec<u8> {
+    let stream = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    let objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        stream,
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(body.as_bytes());
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    pdf.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in &offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            objects.len() + 1,
+            xref_offset
+        )
+        .as_bytes(),
+    );
+    pdf
 }
 
 #[cfg(test)]

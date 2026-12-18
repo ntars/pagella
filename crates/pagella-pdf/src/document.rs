@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::crypto::{self, Encryption};
 use crate::error::PdfError;
 use crate::filters::decode_stream;
 use crate::lexer::{Lexer, Token};
@@ -64,11 +65,20 @@ pub struct Document {
     pub version: String,
     /// Offset of the last `startxref`.
     pub startxref: usize,
+    encryption: Option<Encryption>,
 }
 
 impl Document {
     /// Parses a PDF from its complete file bytes.
+    ///
+    /// Encrypted documents are opened with the empty password when possible;
+    /// use [`Document::open_with_password`] to supply a password.
     pub fn open(data: Vec<u8>) -> Result<Self, PdfError> {
+        Self::open_with_password(data, None)
+    }
+
+    /// Parses a PDF, decrypting it with an optional password.
+    pub fn open_with_password(data: Vec<u8>, password: Option<&str>) -> Result<Self, PdfError> {
         let version = parse_version(&data);
         let mut doc = Self {
             data,
@@ -76,6 +86,7 @@ impl Document {
             trailer: Dict::new(),
             version,
             startxref: 0,
+            encryption: None,
         };
 
         if let Some(start) = find_startxref(&doc.data) {
@@ -131,8 +142,20 @@ impl Document {
                 doc.trailer.insert("Root", Object::Reference(catalog));
             }
         }
-        if doc.trailer.get("Encrypt").is_some() {
-            return Err(PdfError::Encrypted);
+        if let Some(encrypt) = doc.trailer.get("Encrypt").cloned() {
+            match Encryption::from_document(&doc, &encrypt, password) {
+                Ok(encryption) => doc.encryption = Some(encryption),
+                Err(PdfError::Unsupported(message)) => {
+                    return Err(PdfError::Unsupported(message));
+                }
+                Err(error) => {
+                    return Err(if password.is_none() {
+                        PdfError::Encrypted
+                    } else {
+                        error
+                    });
+                }
+            }
         }
         Ok(doc)
     }
@@ -159,8 +182,17 @@ impl Document {
             return Err(PdfError::Syntax("object recursion too deep".to_owned()));
         }
         match self.xref.get(&num) {
-            Some(XrefEntry::InUse { offset, .. }) => {
-                let (_, _, object) = self.parse_indirect_at_depth(*offset, depth)?;
+            Some(XrefEntry::InUse { offset, generation }) => {
+                let (_, _, mut object) = self.parse_indirect_at_depth(*offset, depth)?;
+                if let Some(encryption) = &self.encryption {
+                    let is_xref = matches!(
+                        &object,
+                        Object::Stream(stream) if stream.dict.get_name("Type") == Some("XRef")
+                    );
+                    if !is_xref {
+                        crypto::decrypt_object(encryption, num, *generation, &mut object);
+                    }
+                }
                 Ok(object)
             }
             Some(XrefEntry::Compressed {

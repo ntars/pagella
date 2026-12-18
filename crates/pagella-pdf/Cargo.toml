@@ -9,7 +9,16 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+jpeg-decoder.workspace = true
 miniz_oxide.workspace = true
+fax.workspace = true
+justbig2.workspace = true
+pure_jpeg2k.workspace = true
+sha2.workspace = true
+md5.workspace = true
+aes.workspace = true
+cbc.workspace = true
+cipher.workspace = true
 
 [lints]
 workspace = true

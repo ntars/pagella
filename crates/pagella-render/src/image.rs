@@ -11,7 +11,11 @@ pub fn draw_image(
     image: &Image,
     transform: &Matrix,
     fill_color: Color,
+    overall_alpha: f64,
 ) {
+    if overall_alpha <= 0.0 {
+        return;
+    }
     if image.width == 0 || image.height == 0 {
         return;
     }
@@ -63,7 +67,7 @@ pub fn draw_image(
             if alpha == 0 {
                 continue;
             }
-            let alpha_f = f64::from(alpha) / 255.0;
+            let alpha_f = f64::from(alpha) / 255.0 * overall_alpha;
             if image.is_mask {
                 canvas.blend(pixel_x, pixel_y, fill_rgb, alpha_f);
             } else {

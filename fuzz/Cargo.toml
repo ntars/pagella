@@ -29,6 +29,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pdf_content"
+path = "fuzz_targets/pdf_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ir"
 path = "fuzz_targets/ir.rs"
 test = false

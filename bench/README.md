@@ -44,7 +44,7 @@ The report schema is `pagella.bench/v1`:
 | Suite | Milestone | What it measures |
 |---|---|---|
 | `smoke` | M0 | harness self-check: JSON contract, IR skeleton round-trip, PDF lexer, machine info, timestamp formatting |
-| `pdf-render` | M1 | parse success rate, SSIM / pixel diff, p95 page time (planned) |
+| `pdf-render` | M1 | first-page render pass rate over synthetic cases + a deterministic pdf.js corpus sample, p95 case time |
 | `typeset` | M4 | clreq benchmark pages, math examples (planned) |
 | `omni` | M5 | OmniDocBench text/table/formula metrics, pages/s (planned) |
 
@@ -57,6 +57,25 @@ The report schema is `pagella.bench/v1`:
 |---|---|---|---|---|
 | `smoke` | `pass_rate` | 1.00 (5/5 cases) | Apple M5 Max · aarch64-macos | 2026-12-18 |
 | `smoke` | `duration_ms` | 2.64 ms | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | `pass_rate` | 0.970 (65/67 cases; 2 expected: encrypted + malformed) | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | `p95_case_ms` | 37.21 ms (72 dpi, 67 cases) | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | `max_case_ms` | 311.03 ms | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | full corpus 150 dpi | 1089/1091 rendered pages, p95 64.9 ms, 0 panics, 26 encrypted skipped | Apple M5 Max · aarch64-macos | 2026-12-18 |
+| `pdf-render` | SSIM vs PDFKit (150 dpi, TAMReview page 1) | 0.9647 (gate ≥ 0.95) | Apple M5 Max · aarch64-macos | 2026-12-18 |
+
+## Pixel diff / SSIM
+
+`pagella diff <reference.png> <actual.png> [--threshold N] [--min-ssim X]`
+compares two PNG renders (8x8 SSIM plus mean absolute difference and changed
+pixel ratio; exit code `3` when below `--min-ssim`). `crates/pagella-render/examples/pixel_diff.rs`
+is the standalone equivalent. `scripts/pdf-diff.sh <pdf> <page> <dpi> [min-ssim]`
+renders a reference with `mutool`, `pdftoppm`, or the macOS PDFKit helper
+(`scripts/ref-render-pdfkit.swift`), renders the same page with `pagella render`,
+and diffs the two.
+
+Sanity baseline (2026-12-18, Apple M5 Max, 150 dpi): TAMReview p1 0.9647,
+ArabicCIDTrueType p1 0.9931, cmykjpeg p1 0.9906, clippath 0.9860,
+filled-background 0.9999, 160F-2019 (PDFKit with widgets) 0.9093.
 
 ## Gate rule
 

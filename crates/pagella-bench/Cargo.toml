@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 pagella-ir.workspace = true
 pagella-pdf.workspace = true
+pagella-render.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 

@@ -29,6 +29,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "diff",
+        usage: "pagella diff <reference.png> <actual.png> [--threshold <n>] [--min-ssim <x>]",
+        summary: "Compare two rendered PNG images (SSIM and pixel difference).",
+        milestone: "M1",
+        options: &[
+            (
+                "--threshold <n>",
+                "Per-channel difference threshold (default 16).",
+            ),
+            (
+                "--min-ssim <x>",
+                "Fail with exit code 3 when SSIM is below <x>.",
+            ),
+        ],
+    },
+    CommandSpec {
         name: "convert",
         usage: "pagella convert <in> -o <out.pdf>",
         summary: "Convert DOCX / EPUB / OFD / scanned input to PDF.",

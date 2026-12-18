@@ -4,10 +4,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use pagella_pdf::fonts::{Font, ProgramKind};
-use pagella_pdf::geom::{Color, FillRule, Matrix, Path, StrokeStyle, TextRun};
+use pagella_pdf::geom::{Color, FillRule, LineCap, LineJoin, Matrix, Path, StrokeStyle, TextRun};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 use crate::canvas::{Canvas, flatten_path, stroke_subpaths};
+use crate::fallback_font;
 use crate::type1::{self, Type1Font};
 
 /// Renders a text run onto `canvas` using `base` as the page transform.
@@ -20,22 +21,22 @@ pub fn render_text(
     let Some(font) = run.font.as_ref() else {
         return;
     };
-    let Some(program) = font.program.as_ref() else {
-        return;
-    };
     if run.font_size.abs() < 1e-9 {
         return;
     }
+    let Some(program) = font.program.as_ref() else {
+        render_fallback(canvas, base, run, font);
+        return;
+    };
 
     match font.program_kind {
         Some(ProgramKind::TrueType | ProgramKind::OpenType) => {
             render_with_data(canvas, base, run, font, program);
         }
-        Some(ProgramKind::CffType1c | ProgramKind::CffCid) => {
-            if let Some(wrapped) = wrap_cff(program) {
-                render_with_data(canvas, base, run, font, &wrapped);
-            }
-        }
+        Some(ProgramKind::CffType1c | ProgramKind::CffCid) => match wrap_cff(program) {
+            Some(wrapped) => render_with_data(canvas, base, run, font, &wrapped),
+            None => render_fallback(canvas, base, run, font),
+        },
         Some(ProgramKind::Type1) => {
             let key = program.as_ptr() as usize;
             if let std::collections::hash_map::Entry::Vacant(entry) = type1_cache.entry(key) {
@@ -45,9 +46,126 @@ pub fn render_text(
             }
             if let Some(parsed) = type1_cache.get(&key) {
                 render_type1(canvas, base, run, font, parsed);
+            } else {
+                render_fallback(canvas, base, run, font);
             }
         }
-        None => {}
+        None => render_fallback(canvas, base, run, font),
+    }
+}
+
+/// Renders a run with the built-in stroke fallback when no embedded program is usable.
+fn render_fallback(canvas: &mut Canvas, base: &Matrix, run: &TextRun, font: &Font) {
+    let codes = font.decode_codes(&run.bytes);
+    let mut offset = 0.0f64;
+    for code in codes {
+        let width = font.width(code);
+        draw_fallback_code(canvas, base, run, font, code, offset, width);
+        let mut spacing = run.char_spacing;
+        if code == 32 && !font.is_cid {
+            spacing += run.word_spacing;
+        }
+        offset += width + spacing * 1000.0 / run.font_size;
+    }
+}
+
+fn draw_fallback_code(
+    canvas: &mut Canvas,
+    base: &Matrix,
+    run: &TextRun,
+    font: &Font,
+    code: u32,
+    offset: f64,
+    width: f64,
+) {
+    let Some(character) = font.unicode_for_code(code) else {
+        return;
+    };
+    let character = normalize_fallback_char(character);
+    let Some(glyph) = fallback_font::glyph(character) else {
+        return;
+    };
+    if glyph.vertices.is_empty() || matches!(run.render_mode, 3 | 7) {
+        return;
+    }
+    let height_scale = 700.0 / 21.0;
+    let advance = f64::from(glyph.advance);
+    let x_scale = if advance > 0.0 {
+        width.max(0.0) / advance
+    } else {
+        height_scale
+    };
+    let mut path = Path::new();
+    let mut pen_down = false;
+    for &(vertex_x, vertex_y) in glyph.vertices {
+        if vertex_x == -1 && vertex_y == -1 {
+            pen_down = false;
+            continue;
+        }
+        let x = f64::from(vertex_x) * x_scale;
+        let y = f64::from(vertex_y) * height_scale;
+        if pen_down {
+            path.line_to(x, y);
+        } else {
+            path.move_to(x, y);
+            pen_down = true;
+        }
+    }
+    if path.is_empty() {
+        return;
+    }
+    let transform = Matrix::translate(offset, 0.0)
+        .multiply(&Matrix::scale(0.001, 0.001))
+        .multiply(&run.transform);
+    let full = transform.multiply(base);
+    let subpaths = flatten_path(&path, &full, 0.2);
+    if subpaths.is_empty() {
+        return;
+    }
+    let scale = full.determinant().abs().sqrt();
+    let bold = font.base_font.to_ascii_lowercase().contains("bold");
+    let (color, alpha) = if matches!(run.render_mode, 0 | 2 | 4 | 6) {
+        (run.fill_color, run.fill_alpha)
+    } else {
+        (run.stroke_color, run.stroke_alpha)
+    };
+    let style = StrokeStyle {
+        width: if bold { 88.0 } else { 62.0 },
+        cap: LineCap::Round,
+        join: LineJoin::Round,
+        ..StrokeStyle::default()
+    };
+    let polygons = stroke_subpaths(&subpaths, &style, scale);
+    canvas.fill_polygons_alpha(&polygons, color_to_rgb(color), FillRule::NonZero, alpha);
+}
+
+fn normalize_fallback_char(character: char) -> char {
+    if (character as u32) <= 126 {
+        return character;
+    }
+    match character {
+        '\u{00A0}' | '\u{2000}'..='\u{200B}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => ' ',
+        '\u{00C0}'..='\u{00C5}' | '\u{00E0}'..='\u{00E5}' => 'a',
+        '\u{00C7}' | '\u{00E7}' => 'c',
+        '\u{00C8}'..='\u{00CB}' | '\u{00E8}'..='\u{00EB}' => 'e',
+        '\u{00CC}'..='\u{00CF}' | '\u{00EC}'..='\u{00EF}' => 'i',
+        '\u{00D1}' | '\u{00F1}' => 'n',
+        '\u{00D2}'..='\u{00D6}' | '\u{00F2}'..='\u{00F6}' | '\u{00D8}' | '\u{00F8}' => 'o',
+        '\u{00D9}'..='\u{00DC}' | '\u{00F9}'..='\u{00FC}' => 'u',
+        '\u{00D0}' | '\u{00F0}' => 'd',
+        '\u{00DD}' | '\u{00FD}' | '\u{00FF}' | '\u{0178}' => 'y',
+        '\u{00C6}' | '\u{00E6}' => 'a',
+        '\u{0152}' | '\u{0153}' => 'o',
+        '\u{00DF}' => 's',
+        '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{00AB}' | '\u{00BB}' => '"',
+        '\u{2026}' => '.',
+        '\u{00B7}' | '\u{2022}' => '.',
+        '\u{00D7}' => 'x',
+        '\u{00F7}' => '/',
+        '\u{2024}' => '.',
+        _ => '?',
     }
 }
 
@@ -62,6 +180,7 @@ fn render_type1(
     let mut offset = 0.0f64;
     for code in codes {
         let width = font.width(code);
+        let mut drew = false;
         if let Some(name) = font.glyph_name_for_code(code) {
             let mut path = Path::new();
             type1::outline_glyph(parsed, &name, &mut path);
@@ -70,7 +189,11 @@ fn render_type1(
                     .multiply(&Matrix::scale(0.001, 0.001))
                     .multiply(&run.transform);
                 paint_glyph(canvas, base, &path, &transform, run);
+                drew = true;
             }
+        }
+        if !drew {
+            draw_fallback_code(canvas, base, run, font, code, offset, width);
         }
         let mut spacing = run.char_spacing;
         if code == 32 && !font.is_cid {
@@ -94,6 +217,7 @@ fn render_with_data(canvas: &mut Canvas, base: &Matrix, run: &TextRun, font: &Fo
 
     for code in codes {
         let width = font.width(code);
+        let mut drew = false;
         if let Some(gid) = glyph_id(font, &face, code) {
             let mut builder = PathBuilder {
                 path: Path::new(),
@@ -107,7 +231,11 @@ fn render_with_data(canvas: &mut Canvas, base: &Matrix, run: &TextRun, font: &Fo
                     .multiply(&Matrix::scale(0.001, 0.001))
                     .multiply(&run.transform);
                 paint_glyph(canvas, base, &builder.path, &transform, run);
+                drew = true;
             }
+        }
+        if !drew {
+            draw_fallback_code(canvas, base, run, font, code, offset, width);
         }
         let mut spacing = run.char_spacing;
         if code == 32 && !font.is_cid {
@@ -130,7 +258,12 @@ fn paint_glyph(canvas: &mut Canvas, base: &Matrix, path: &Path, transform: &Matr
             .iter()
             .map(|subpath| subpath.points.clone())
             .collect();
-        canvas.fill_polygons(&polygons, color_to_rgb(run.fill_color), FillRule::NonZero);
+        canvas.fill_polygons_alpha(
+            &polygons,
+            color_to_rgb(run.fill_color),
+            FillRule::NonZero,
+            run.fill_alpha,
+        );
     }
     if stroked {
         let style = StrokeStyle {
@@ -139,7 +272,12 @@ fn paint_glyph(canvas: &mut Canvas, base: &Matrix, path: &Path, transform: &Matr
         };
         let scale = full.determinant().abs().sqrt();
         let polygons = stroke_subpaths(&subpaths, &style, scale);
-        canvas.fill_polygons(&polygons, color_to_rgb(run.stroke_color), FillRule::NonZero);
+        canvas.fill_polygons_alpha(
+            &polygons,
+            color_to_rgb(run.stroke_color),
+            FillRule::NonZero,
+            run.stroke_alpha,
+        );
     }
 }
 
@@ -463,5 +601,39 @@ mod tests {
     fn rejects_invalid_cff() {
         let cff = [1u8, 0, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert!(cff_num_glyphs(&cff).is_none());
+    }
+
+    use pagella_pdf::fonts::Font;
+
+    #[test]
+    fn fallback_draws_standard_font_text() {
+        let font = Font {
+            subtype: "Type1".to_owned(),
+            base_font: "Helvetica".to_owned(),
+            default_width: 500.0,
+            ..Font::default()
+        };
+        let run = TextRun {
+            bytes: b"Hello".to_vec(),
+            font_name: "F1".to_owned(),
+            font_size: 10.0,
+            transform: Matrix::scale(10.0, 10.0).multiply(&Matrix::translate(20.0, 20.0)),
+            fill_color: Color::Gray(0.0),
+            stroke_color: Color::Gray(0.0),
+            render_mode: 0,
+            font: Some(font.clone()),
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+        };
+        let mut canvas = Canvas::new(200, 100);
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut HashMap::new());
+        let dark = canvas
+            .rgb
+            .chunks_exact(3)
+            .filter(|pixel| pixel[0] < 200)
+            .count();
+        assert!(dark > 50, "expected fallback glyph pixels, got {dark}");
     }
 }

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use error::{CliError, EXIT_SUCCESS};
+use error::{CliError, EXIT_SUCCESS, EXIT_VALIDATION};
 use help::{command_help, find_command, top_level_help};
 
 /// True source of the version number: the workspace package version.
@@ -109,16 +109,16 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
 
     let bytes = fs::read(&input)
         .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
-    let document = match pagella_pdf::Document::open(bytes) {
+    let document = match pagella_pdf::Document::open_with_password(bytes, password.as_deref()) {
         Ok(document) => document,
-        Err(pagella_pdf::PdfError::Encrypted) => {
-            if password.is_some() {
-                return Err(CliError::Runtime(
-                    "encrypted PDF: password decryption is not implemented yet".to_owned(),
-                ));
-            }
+        Err(pagella_pdf::PdfError::InvalidPassword) => {
             return Err(CliError::Runtime(
-                "PDF is encrypted: pass `--password` once decryption support lands".to_owned(),
+                "incorrect PDF password (or unsupported encryption)".to_owned(),
+            ));
+        }
+        Err(pagella_pdf::PdfError::Encrypted) => {
+            return Err(CliError::Runtime(
+                "PDF is encrypted: pass `--password <password>`".to_owned(),
             ));
         }
         Err(error) => return Err(CliError::Runtime(format!("cannot parse PDF: {error}"))),
@@ -149,9 +149,23 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
         if page_filter.is_some_and(|selected| selected != number) {
             continue;
         }
+        let render_start = std::time::Instant::now();
         let image = pagella_render::render_page(&document, page, dpi)
             .map_err(|error| CliError::Runtime(format!("page {number}: {error}")))?;
+        if std::env::var_os("PAGELLA_PROFILE").is_some() {
+            eprintln!(
+                "profile total_render={:.1}ms",
+                render_start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        let encode_start = std::time::Instant::now();
         let png = pagella_render::png::encode_rgb(image.width, image.height, &image.rgb);
+        if std::env::var_os("PAGELLA_PROFILE").is_some() {
+            eprintln!(
+                "profile png_encode={:.1}ms",
+                encode_start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         let path: PathBuf = out_dir.join(format!("page-{number:04}.png"));
         fs::write(&path, png).map_err(|error| {
             CliError::Runtime(format!("cannot write `{}`: {error}", path.display()))
@@ -168,6 +182,77 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
         return Err(CliError::Runtime(
             "document has no pages to render".to_owned(),
         ));
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_diff(args: &[String]) -> Result<u8, CliError> {
+    let mut paths: Vec<String> = Vec::new();
+    let mut threshold: u8 = 16;
+    let mut min_ssim: Option<f64> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--threshold" => {
+                let value = option_value(args, index, arg)?;
+                threshold = value.parse().map_err(|_| {
+                    CliError::Usage(format!("invalid `--threshold` value `{value}`"))
+                })?;
+                index += 2;
+            }
+            "--min-ssim" => {
+                let value = option_value(args, index, arg)?;
+                min_ssim = Some(value.parse().map_err(|_| {
+                    CliError::Usage(format!("invalid `--min-ssim` value `{value}`"))
+                })?);
+                index += 2;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `diff`"
+                )));
+            }
+            positional => {
+                paths.push(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    if paths.len() != 2 {
+        return Err(CliError::Usage(
+            "`diff` requires a reference PNG and an actual PNG".to_owned(),
+        ));
+    }
+    let load = |path: &str| -> Result<(usize, usize, Vec<u8>), CliError> {
+        let bytes = fs::read(path)
+            .map_err(|error| CliError::Runtime(format!("cannot read `{path}`: {error}")))?;
+        pagella_render::png::decode_rgb(&bytes)
+            .ok_or_else(|| CliError::Runtime(format!("cannot decode PNG `{path}`")))
+    };
+    let (reference_width, reference_height, reference) = load(&paths[0])?;
+    let (actual_width, actual_height, actual) = load(&paths[1])?;
+    if (reference_width, reference_height) != (actual_width, actual_height) {
+        return Err(CliError::Validation(format!(
+            "size mismatch: reference {reference_width}x{reference_height}, actual {actual_width}x{actual_height}"
+        )));
+    }
+    let stats = pagella_render::diff::compare_rgb(
+        reference_width,
+        reference_height,
+        &reference,
+        &actual,
+        threshold,
+    )
+    .ok_or_else(|| CliError::Runtime("cannot compare images".to_owned()))?;
+    println!(
+        "size={}x{} ssim={:.6} mean_abs_diff={:.3} changed_pixels={:.6} threshold={threshold}",
+        stats.width, stats.height, stats.ssim, stats.mean_abs_diff, stats.changed_ratio
+    );
+    if let Some(minimum) = min_ssim {
+        if stats.ssim < minimum {
+            return Ok(EXIT_VALIDATION);
+        }
     }
     Ok(EXIT_SUCCESS)
 }
@@ -276,6 +361,9 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             }
             if name == "render" {
                 return run_render(rest);
+            }
+            if name == "diff" {
+                return run_diff(rest);
             }
             Err(CliError::Runtime(format!(
                 "`{name}` is not implemented yet (planned for {}); this build ships the M0 skeleton",

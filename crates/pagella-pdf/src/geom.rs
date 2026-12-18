@@ -278,6 +278,10 @@ pub struct TextRun {
     pub char_spacing: f64,
     /// Word spacing (`Tw`) in unscaled text space units.
     pub word_spacing: f64,
+    /// Fill alpha from the graphics state (`ca`).
+    pub fill_alpha: f64,
+    /// Stroke alpha from the graphics state (`CA`).
+    pub stroke_alpha: f64,
 }
 
 /// A decoded image ready for painting into the unit square.
@@ -309,4 +313,186 @@ pub trait Device {
     fn draw_text(&mut self, run: &TextRun);
     /// Paints an image into the unit square transformed by `transform`.
     fn draw_image(&mut self, image: &Image, transform: &Matrix, fill_color: Color);
+    /// Saves the device graphics state (`q`).
+    fn save(&mut self) {}
+    /// Restores the device graphics state (`Q`).
+    fn restore(&mut self) {}
+    /// Applies fill and stroke alpha from an ExtGState (`ca`/`CA`).
+    fn set_graphics_state(&mut self, _fill_alpha: f64, _stroke_alpha: f64) {}
+    /// Paints a shading (gradient) in the current clipping region.
+    fn fill_shading(&mut self, _shading: &Shading, _transform: &Matrix) {}
+}
+
+/// A PDF shading dictionary (axial or radial gradient).
+#[derive(Debug, Clone)]
+pub struct Shading {
+    /// Geometry of the gradient.
+    pub kind: ShadingKind,
+    /// Parameter domain, usually `[0, 1]`.
+    pub domain: [f64; 2],
+    /// Whether the gradient extends beyond each end.
+    pub extend: [bool; 2],
+    /// Color function mapping parameter to components.
+    pub function: Function,
+}
+
+/// Shading geometry.
+#[derive(Debug, Clone)]
+pub enum ShadingKind {
+    /// Type 2 axial shading from `start` to `end`.
+    Axial {
+        /// Start point.
+        start: [f64; 2],
+        /// End point.
+        end: [f64; 2],
+    },
+    /// Type 3 radial shading between two circles.
+    Radial {
+        /// Center of the starting circle.
+        start: [f64; 2],
+        /// Radius of the starting circle.
+        start_radius: f64,
+        /// Center of the ending circle.
+        end: [f64; 2],
+        /// Radius of the ending circle.
+        end_radius: f64,
+    },
+}
+
+/// A PDF color function (type 2 exponential or type 3 stitching).
+#[derive(Debug, Clone)]
+pub enum Function {
+    /// Type 2 exponential interpolation.
+    Exponential {
+        /// Input domain.
+        domain: [f64; 2],
+        /// Output at `t = 0`.
+        c0: Vec<f64>,
+        /// Output at `t = 1`.
+        c1: Vec<f64>,
+        /// Exponent.
+        exponent: f64,
+    },
+    /// Type 3 stitching of sub-functions.
+    Stitching {
+        /// Input domain.
+        domain: [f64; 2],
+        /// Sub-functions.
+        functions: Vec<Function>,
+        /// Bounds splitting the domain.
+        bounds: Vec<f64>,
+        /// Encode pairs for each sub-function.
+        encode: Vec<f64>,
+    },
+}
+
+impl Function {
+    /// Evaluates the function at `t`.
+    #[must_use]
+    pub fn eval(&self, t: f64) -> Vec<f64> {
+        match self {
+            Self::Exponential {
+                domain,
+                c0,
+                c1,
+                exponent,
+            } => {
+                let span = domain[1] - domain[0];
+                let x = if span.abs() < f64::EPSILON {
+                    0.0
+                } else {
+                    ((t - domain[0]) / span).clamp(0.0, 1.0)
+                };
+                let factor = if (*exponent - 1.0).abs() < f64::EPSILON {
+                    x
+                } else {
+                    x.powf(*exponent)
+                };
+                let count = c0.len().max(c1.len());
+                (0..count)
+                    .map(|index| {
+                        let a = c0.get(index).copied().unwrap_or(0.0);
+                        let b = c1.get(index).copied().unwrap_or(0.0);
+                        a + factor * (b - a)
+                    })
+                    .collect()
+            }
+            Self::Stitching {
+                domain,
+                functions,
+                bounds,
+                encode,
+            } => {
+                let count = functions.len();
+                if count == 0 {
+                    return Vec::new();
+                }
+                let t = t.clamp(domain[0], domain[1]);
+                let mut index = 0usize;
+                while index + 1 < count {
+                    let bound = bounds.get(index).copied().unwrap_or(domain[1]);
+                    if t > bound {
+                        index += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let lower = if index == 0 {
+                    domain[0]
+                } else {
+                    bounds.get(index - 1).copied().unwrap_or(domain[0])
+                };
+                let upper = if index < bounds.len() {
+                    bounds.get(index).copied().unwrap_or(domain[1])
+                } else {
+                    domain[1]
+                };
+                let local = if (upper - lower).abs() < f64::EPSILON {
+                    0.0
+                } else {
+                    (t - lower) / (upper - lower)
+                };
+                let encoded = if encode.len() >= (index + 1) * 2 {
+                    encode[index * 2] + local * (encode[index * 2 + 1] - encode[index * 2])
+                } else {
+                    local
+                };
+                functions[index].eval(encoded)
+            }
+        }
+    }
+
+    /// Evaluates the function and converts its outputs to a color.
+    #[must_use]
+    pub fn color(&self, t: f64) -> Color {
+        let outputs = self.eval(t);
+        let at = |index: usize| outputs.get(index).copied().unwrap_or(0.0);
+        match outputs.len() {
+            0 => Color::Gray(0.0),
+            1 => Color::Gray(at(0)),
+            2 => Color::Gray(at(0)),
+            3 => Color::Rgb(at(0), at(1), at(2)),
+            _ => Color::Cmyk(at(0), at(1), at(2), at(3)),
+        }
+    }
+}
+
+impl Shading {
+    /// Returns the color at parameter `t`, honoring the extend flags.
+    #[must_use]
+    pub fn color_at(&self, t: f64) -> Option<Color> {
+        if t < self.domain[0] {
+            if !self.extend[0] {
+                return None;
+            }
+            return Some(self.function.color(self.domain[0]));
+        }
+        if t > self.domain[1] {
+            if !self.extend[1] {
+                return None;
+            }
+            return Some(self.function.color(self.domain[1]));
+        }
+        Some(self.function.color(t))
+    }
 }

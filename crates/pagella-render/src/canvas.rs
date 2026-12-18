@@ -11,6 +11,8 @@ pub struct Canvas {
     pub height: usize,
     /// RGB pixels.
     pub rgb: Vec<u8>,
+    /// Optional clip coverage mask (one byte per pixel).
+    pub clip: Option<std::rc::Rc<Vec<u8>>>,
 }
 
 impl Canvas {
@@ -21,6 +23,7 @@ impl Canvas {
             width,
             height,
             rgb: vec![255; width * height * 3],
+            clip: None,
         }
     }
 
@@ -29,8 +32,17 @@ impl Canvas {
         if x >= self.width || y >= self.height {
             return;
         }
+        let mut alpha = alpha.clamp(0.0, 1.0);
+        if let Some(clip) = &self.clip {
+            let value = clip.get(y * self.width + x).copied().unwrap_or(0);
+            if value == 0 {
+                return;
+            }
+            if value < 255 {
+                alpha *= f64::from(value) / 255.0;
+            }
+        }
         let index = (y * self.width + x) * 3;
-        let alpha = alpha.clamp(0.0, 1.0);
         for channel in 0..3 {
             let src = f64::from(color[channel]);
             let dst = f64::from(self.rgb[index + channel]);
@@ -40,9 +52,24 @@ impl Canvas {
 
     /// Fills the given device-space polygons using `rule`.
     pub fn fill_polygons(&mut self, polygons: &[Vec<(f64, f64)>], color: [u8; 3], rule: FillRule) {
-        if polygons.is_empty() {
+        self.fill_polygons_alpha(polygons, color, rule, 1.0);
+    }
+
+    /// Fills device-space polygons with an overall alpha multiplier.
+    ///
+    /// Uses eight vertical sub-scanlines and exact horizontal pixel coverage
+    /// for anti-aliased edges.
+    pub fn fill_polygons_alpha(
+        &mut self,
+        polygons: &[Vec<(f64, f64)>],
+        color: [u8; 3],
+        rule: FillRule,
+        alpha: f64,
+    ) {
+        if polygons.is_empty() || alpha <= 0.0 {
             return;
         }
+        const SUBSCANLINES: usize = 8;
         let mut min_y = f64::INFINITY;
         let mut max_y = f64::NEG_INFINITY;
         for polygon in polygons {
@@ -61,67 +88,176 @@ impl Canvas {
             return;
         }
 
+        let mut coverage = vec![0.0f32; self.width];
         let mut crossings: Vec<(f64, i32)> = Vec::new();
         for row in first_row..last_row.min(self.height) {
-            let scan_y = row as f64 + 0.5;
-            crossings.clear();
-            for polygon in polygons {
-                let count = polygon.len();
-                if count < 2 {
+            coverage.fill(0.0);
+            for sub in 0..SUBSCANLINES {
+                let scan_y = row as f64 + (sub as f64 + 0.5) / SUBSCANLINES as f64;
+                crossings.clear();
+                for polygon in polygons {
+                    let count = polygon.len();
+                    if count < 2 {
+                        continue;
+                    }
+                    for index in 0..count {
+                        let (x1, y1) = polygon[index];
+                        let (x2, y2) = polygon[(index + 1) % count];
+                        if (y1 <= scan_y && y2 > scan_y) || (y2 <= scan_y && y1 > scan_y) {
+                            let t = (scan_y - y1) / (y2 - y1);
+                            let x = x1 + t * (x2 - x1);
+                            let direction = if y2 > y1 { 1 } else { -1 };
+                            crossings.push((x, direction));
+                        }
+                    }
+                }
+                if crossings.is_empty() {
                     continue;
                 }
-                for index in 0..count {
-                    let (x1, y1) = polygon[index];
-                    let (x2, y2) = polygon[(index + 1) % count];
-                    if (y1 <= scan_y && y2 > scan_y) || (y2 <= scan_y && y1 > scan_y) {
-                        let t = (scan_y - y1) / (y2 - y1);
-                        let x = x1 + t * (x2 - x1);
-                        let direction = if y2 > y1 { 1 } else { -1 };
-                        crossings.push((x, direction));
-                    }
-                }
-            }
-            if crossings.is_empty() {
-                continue;
-            }
-            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-            let mut spans: Vec<(f64, f64)> = Vec::new();
-            match rule {
-                FillRule::EvenOdd => {
-                    let mut index = 0;
-                    while index + 1 < crossings.len() {
-                        let start = crossings[index].0;
-                        let end = crossings[index + 1].0;
-                        if end > start {
-                            spans.push((start, end));
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut spans: Vec<(f64, f64)> = Vec::new();
+                match rule {
+                    FillRule::EvenOdd => {
+                        let mut index = 0;
+                        while index + 1 < crossings.len() {
+                            let start = crossings[index].0;
+                            let end = crossings[index + 1].0;
+                            if end > start {
+                                spans.push((start, end));
+                            }
+                            index += 2;
                         }
-                        index += 2;
                     }
-                }
-                FillRule::NonZero => {
-                    let mut winding = 0i32;
-                    let mut start = 0.0f64;
-                    for &(x, direction) in &crossings {
-                        let was_inside = winding != 0;
-                        winding += direction;
-                        let is_inside = winding != 0;
-                        if !was_inside && is_inside {
-                            start = x;
-                        } else if was_inside && !is_inside && x > start {
-                            spans.push((start, x));
+                    FillRule::NonZero => {
+                        let mut winding = 0i32;
+                        let mut start = 0.0f64;
+                        for &(x, direction) in &crossings {
+                            let was_inside = winding != 0;
+                            winding += direction;
+                            let is_inside = winding != 0;
+                            if !was_inside && is_inside {
+                                start = x;
+                            } else if was_inside && !is_inside && x > start {
+                                spans.push((start, x));
+                            }
                         }
                     }
                 }
+                for (start, end) in spans {
+                    let start = start.max(0.0);
+                    let end = end.min(self.width as f64);
+                    if end <= start {
+                        continue;
+                    }
+                    let first = start.floor() as usize;
+                    let last = (end.ceil() as usize).min(self.width);
+                    for (x, slot) in coverage.iter_mut().enumerate().take(last).skip(first) {
+                        let x_start = x as f64;
+                        let overlap = end.min(x_start + 1.0) - start.max(x_start);
+                        if overlap > 0.0 {
+                            *slot += overlap as f32;
+                        }
+                    }
+                }
             }
-            for (start, end) in spans {
-                let x0 = start.floor().max(0.0) as usize;
-                let x1 = end.ceil().min(self.width as f64) as usize;
-                for x in x0..x1 {
-                    self.blend(x, row, color, 1.0);
+            for (x, value) in coverage.iter().enumerate() {
+                if *value > 0.0 {
+                    let coverage_alpha = f64::from(*value) / SUBSCANLINES as f64;
+                    self.blend(x, row, color, alpha * coverage_alpha);
                 }
             }
         }
+    }
+
+    /// Intersects the current clip region with the given device-space polygons.
+    pub fn intersect_clip(&mut self, polygons: &[Vec<(f64, f64)>], rule: FillRule) {
+        let mut mask = vec![0u8; self.width * self.height];
+        if !polygons.is_empty() {
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for polygon in polygons {
+                for &(_, y) in polygon {
+                    if y < min_y {
+                        min_y = y;
+                    }
+                    if y > max_y {
+                        max_y = y;
+                    }
+                }
+            }
+            let first_row = (min_y.floor() as i64).clamp(0, self.height as i64) as usize;
+            let last_row = ((max_y.ceil() as i64) + 1).clamp(0, self.height as i64) as usize;
+            let mut crossings: Vec<(f64, i32)> = Vec::new();
+            for row in first_row..last_row.min(self.height) {
+                let scan_y = row as f64 + 0.5;
+                crossings.clear();
+                for polygon in polygons {
+                    let count = polygon.len();
+                    if count < 2 {
+                        continue;
+                    }
+                    for index in 0..count {
+                        let (x1, y1) = polygon[index];
+                        let (x2, y2) = polygon[(index + 1) % count];
+                        if (y1 <= scan_y && y2 > scan_y) || (y2 <= scan_y && y1 > scan_y) {
+                            let t = (scan_y - y1) / (y2 - y1);
+                            let x = x1 + t * (x2 - x1);
+                            let direction = if y2 > y1 { 1 } else { -1 };
+                            crossings.push((x, direction));
+                        }
+                    }
+                }
+                if crossings.is_empty() {
+                    continue;
+                }
+                crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut spans: Vec<(f64, f64)> = Vec::new();
+                match rule {
+                    FillRule::EvenOdd => {
+                        let mut index = 0;
+                        while index + 1 < crossings.len() {
+                            let start = crossings[index].0;
+                            let end = crossings[index + 1].0;
+                            if end > start {
+                                spans.push((start, end));
+                            }
+                            index += 2;
+                        }
+                    }
+                    FillRule::NonZero => {
+                        let mut winding = 0i32;
+                        let mut start = 0.0f64;
+                        for &(x, direction) in &crossings {
+                            let was_inside = winding != 0;
+                            winding += direction;
+                            let is_inside = winding != 0;
+                            if !was_inside && is_inside {
+                                start = x;
+                            } else if was_inside && !is_inside && x > start {
+                                spans.push((start, x));
+                            }
+                        }
+                    }
+                }
+                for (start, end) in spans {
+                    let x0 = start.floor().max(0.0) as usize;
+                    let x1 = end.ceil().min(self.width as f64) as usize;
+                    for x in x0..x1 {
+                        mask[row * self.width + x] = 255;
+                    }
+                }
+            }
+        }
+        let combined = match &self.clip {
+            Some(existing) => std::rc::Rc::new(
+                mask.iter()
+                    .zip(existing.iter())
+                    .map(|(new, old)| ((u16::from(*new) * u16::from(*old)) / 255) as u8)
+                    .collect(),
+            ),
+            None => std::rc::Rc::new(mask),
+        };
+        self.clip = Some(combined);
     }
 
     /// Downsamples by an integer factor using box averaging.
@@ -155,6 +291,7 @@ impl Canvas {
             width,
             height,
             rgb: out,
+            clip: None,
         }
     }
 }

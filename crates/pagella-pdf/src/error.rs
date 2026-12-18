@@ -11,8 +11,10 @@ pub enum PdfError {
     Syntax(String),
     /// Valid PDF feature that this build does not implement yet.
     Unsupported(String),
-    /// The document is encrypted and no password handling is available yet.
+    /// The document is encrypted and requires a password.
     Encrypted,
+    /// The supplied password did not authenticate the encrypted document.
+    InvalidPassword,
     /// A referenced object does not exist.
     NotFound(String),
     /// A stream filter failed.
@@ -27,7 +29,8 @@ impl fmt::Display for PdfError {
             Self::UnexpectedEof => f.write_str("unexpected end of PDF input"),
             Self::Syntax(message) => write!(f, "PDF syntax error: {message}"),
             Self::Unsupported(message) => write!(f, "unsupported PDF feature: {message}"),
-            Self::Encrypted => f.write_str("encrypted PDFs are not supported yet"),
+            Self::Encrypted => f.write_str("encrypted PDF requires a password"),
+            Self::InvalidPassword => f.write_str("incorrect PDF password"),
             Self::NotFound(message) => write!(f, "PDF object not found: {message}"),
             Self::Filter(message) => write!(f, "PDF stream filter error: {message}"),
             Self::Io(message) => write!(f, "PDF I/O error: {message}"),
