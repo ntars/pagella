@@ -50,7 +50,7 @@ read（PDF/OFD/DOCX/EPUB/扫描件）→ understand（OCR/版面/表格/公式�
 
 | 局限 | 影响范围 | 临时规避方式 |
 | --- | --- | --- |
-| 引擎为 M0 桩实现 | 尚不能转换、栅格化、OCR 或签章 | 使用 `bench` 与 CLI 契约；跟踪里程碑 |
+| 多数引擎为 M0 桩实现 | 仅 `render` 为 M1 预览；转换、OCR、编辑与签章不可用 | 对简单 PDF 使用 `render`；跟踪里程碑 |
 | 尚未发布到包仓库 | 无 `cargo install`、预编译二进制或软件包 | 从源码构建（见安装） |
 | 中文排版与 OCR 未实现（M4 / M5） | 中文版面与扫描件处理不可用 | 无；按路线图推进 |
 
@@ -59,7 +59,7 @@ read（PDF/OFD/DOCX/EPUB/扫描件）→ understand（OCR/版面/表格/公式�
 - **CLI 契约（M0）**：运行 `pagella --help` 或任一子命令 `--help` 会打印用法，并按文档化退出码退出（`0` 成功、`1` 运行时、`2` 用法、`3` 校验）。
 - **基准框架（M0）**：运行 `pagella bench --suite smoke --json` 执行 smoke 套件，输出一行 `pagella.bench/v1` JSON 报告，含机器信息与指标。
 - **语料工具（M0）**：运行 `pagella-corpus verify|add|scan|stats` 按 `corpus/manifest.json` 校验文档哈希，并在登记前扫描个人信息。
-- **PDF 栅格化与写入（计划，M1/M2）**：`pagella render` 将渲染页面；`pagella edit|merge|split|sign|validate` 将写入并签署 PDF。
+- **PDF 栅格化与写入（M1 预览 / M2 计划）**：`pagella render in.pdf -o out/ --dpi 72` 输出 PNG 页面；`edit|merge|split|sign|validate` 仍按 M2 计划推进。
 - **中文排版、公式与 OCR（计划，M4/M5）**：clreq 断行禁则与 OMML/LaTeX 公式；`pagella ocr` 处理扫描件。
 
 ## 关键特性
@@ -175,7 +175,7 @@ pagella <command> [options]
 
 | 命令 | 里程碑 | M0 状态 | 用途 |
 | --- | --- | --- | --- |
-| `render` | M1 | 开发中 | 将 PDF 页面栅格化为图像 |
+| `render` | M1 | 预览（PNG） | 将 PDF 页面栅格化为图像 |
 | `convert` | M3 | 桩 | 将 DOCX / EPUB / OFD / 扫描件转为 PDF |
 | `ocr` | M5 | 桩 | 对扫描件做版面分析与 OCR |
 | `edit` | M2 | 桩 | 对 PDF 应用结构化编辑 |
@@ -225,7 +225,7 @@ pagella/
 
 传输加密：不适用；CLI 为本地工具。计划中的 `serve` 命令仅绑定 localhost。
 
-已知风险：各引擎为 M0 桩实现，预发布解析器尚未通过 M1/M2 的模糊测试与语料门禁；请勿用当前构建处理不可信生产文档。
+已知风险：除 `render` 外各引擎仍为桩实现，预发布 PDF 渲染器尚未通过 M1 的像素 diff、语料与模糊测试门禁；请勿用当前构建处理不可信生产文档。
 
 漏洞上报渠道：通过 GitHub Security Advisories 提交私密报告：<https://github.com/ntars/pagella/security/advisories/new>。安全策略见 [SECURITY.md](./SECURITY.md)。
 
@@ -257,7 +257,7 @@ pagella/
 
 | 功能 | 未实现原因 | 计划状态 |
 | --- | --- | --- |
-| PDF 栅格化（`render`） | 排期 M1 | 开发中 |
+| PDF 栅格化（`render`） | M1 像素 diff 与模糊测试门禁尚未通过 | 已有预览 |
 | PDF 写入、编辑、签章、校验 | 排期 M2 | 计划中 |
 | DOCX / EPUB / OFD 读取与 convert | 排期 M3；先冻结 IR | 计划中 |
 | clreq 中文排版与公式 | 排期 M4 | 计划中 |
@@ -274,7 +274,7 @@ pagella/
 
 | 计划项 | 状态 | 目标版本 |
 | --- | --- | --- |
-| M1：PDF 读取 + 栅格化（`render`）、像素 diff 与模糊测试门禁 | 开发中 | 1.0.0-alpha.2 |
+| M1：PDF 读取 + 栅格化（`render`）、像素 diff 与模糊测试门禁 | 预览推进中 | 1.0.0-alpha.2 |
 | M2：PDF 写入、编辑、表单、PAdES 签章、校验 | 计划中 | 1.0.0-alpha.3 |
 | M3：doc-ir 冻结 + DOCX / EPUB / OFD 读取、基础 `convert` | 计划中 | 1.0.0-beta.1 |
 | M4：clreq 排版、CJK 字体度量、OMML 公式 | 计划中 | 1.0.0-beta.2 |

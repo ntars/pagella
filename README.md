@@ -50,7 +50,7 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 
 | Limitation | Scope of Impact | Temporary Workaround |
 | --- | --- | --- |
-| Engines are M0 stubs | No document conversion, rasterization, OCR, or signing yet | Use `bench` and the CLI contract; track milestones |
+| Most engines are M0 stubs | Only `render` is a M1 preview; conversion, OCR, editing and signing are unavailable | Use `render` for simple PDFs; track milestones |
 | Not published to registries | No `cargo install`, prebuilt binaries, or packages yet | Build from source (see Installation) |
 | CJK typesetting and OCR not implemented (M4 / M5) | Chinese layout and scanned-document work is unavailable | None; follow the roadmap |
 
@@ -59,7 +59,7 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 - **CLI contract (M0)**: running `pagella --help` or any subcommand `--help` prints usage and exits with the documented code (`0` success, `1` runtime, `2` usage, `3` validation).
 - **Benchmark harness (M0)**: running `pagella bench --suite smoke --json` executes the smoke suite and emits one `pagella.bench/v1` JSON report with machine info and metrics.
 - **Corpus tooling (M0)**: running `pagella-corpus verify|add|scan|stats` checks document hashes against `corpus/manifest.json` and scans for PII before registration.
-- **PDF rasterization and writing (planned, M1/M2)**: `pagella render` will rasterize pages; `pagella edit|merge|split|sign|validate` will write and sign PDFs.
+- **PDF rasterization and writing (M1 preview / M2 planned)**: `pagella render in.pdf -o out/ --dpi 72` emits PNG pages; `edit|merge|split|sign|validate` remain planned for M2.
 - **Chinese typesetting, math and OCR (planned, M4/M5)**: clreq line breaking and OMML/LaTeX math; `pagella ocr` for scanned documents.
 
 ## Key Features
@@ -175,7 +175,7 @@ pagella <command> [options]
 
 | Command | Milestone | M0 status | Purpose |
 | --- | --- | --- | --- |
-| `render` | M1 | In development | Rasterize PDF pages to images |
+| `render` | M1 | Preview (PNG) | Rasterize PDF pages to images |
 | `convert` | M3 | Stub | Convert DOCX / EPUB / OFD / scanned input to PDF |
 | `ocr` | M5 | Stub | Layout analysis and OCR on scanned documents |
 | `edit` | M2 | Stub | Apply structured edits to a PDF |
@@ -225,7 +225,7 @@ Data collection and storage: none. Pagella has no telemetry and no network calls
 
 Transport encryption: not applicable; the CLI is local. The planned `serve` command will bind to localhost only.
 
-Known risks: engines are M0 stubs and pre-release parsers have not yet passed M1/M2 fuzz and corpus gates; do not process untrusted production documents with this build.
+Known risks: engines other than `render` are stubs, and the pre-release PDF renderer has not passed the M1 pixel-diff, corpus and fuzz gates; do not process untrusted production documents with this build.
 
 Vulnerability reporting channel: open a private report through GitHub Security Advisories at <https://github.com/ntars/pagella/security/advisories/new>. See [SECURITY.md](./SECURITY.md) for the security policy.
 
@@ -256,7 +256,7 @@ The document IR is not frozen (M3); library APIs may change without notice. Corp
 
 | Feature | Reason Not Implemented | Planned Status |
 | --- | --- | --- |
-| PDF rasterization (`render`) | Scheduled for M1 | In development |
+| PDF rasterization (`render`) | M1 pixel-diff and fuzz gates not yet passed | Preview available |
 | PDF write, edit, sign, validate | Scheduled for M2 | Planned |
 | DOCX / EPUB / OFD readers and convert | Scheduled for M3; IR freezes first | Planned |
 | clreq Chinese typesetting and math | Scheduled for M4 | Planned |
@@ -273,7 +273,7 @@ Version changes follow Semantic Versioning and the Keep a Changelog structure; f
 
 | Planned Item | Status | Target Version |
 | --- | --- | --- |
-| M1: PDF read + rasterization (`render`), pixel-diff and fuzz gates | In development | 1.0.0-alpha.2 |
+| M1: PDF read + rasterization (`render`), pixel-diff and fuzz gates | Preview in progress | 1.0.0-alpha.2 |
 | M2: PDF write, edit, forms, PAdES signing, validation | Planned | 1.0.0-alpha.3 |
 | M3: doc-ir freeze + DOCX / EPUB / OFD read, basic `convert` | Planned | 1.0.0-beta.1 |
 | M4: clreq typesetting, CJK font metrics, OMML math | Planned | 1.0.0-beta.2 |

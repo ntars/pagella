@@ -34,3 +34,12 @@ Version rules for this repository:
 - Repository documents: README, CONTRIBUTING, SECURITY, CODE_OF_CONDUCT,
   architecture notes, ADRs, `deny.toml`, and license allowlist.
 - `cargo-fuzz` target skeletons: `pdf_lexer`, `pdf_page_tree`, `ir`.
+- M1 preview: PDF lexer/parser (objects, streams, object streams, filters),
+  content-stream interpreter, font metrics (Type1, CFF, TrueType, ToUnicode,
+  encodings, glyph outlines) and image decoding in `pagella-pdf`.
+- M1 preview: `pagella render` with a scanline canvas, fill/stroke operators,
+  image compositing and PNG output in `pagella-render`; M1 pixel-diff, corpus
+  and fuzz gates are still open.
+- Repository documentation completed against the sopbook standard: 20-section
+  bilingual README, THIRD-PARTY.md, docs/api.md, docs/naming.md,
+  docs/release.md, GitHub issue/PR templates, and bilingual repo metadata.

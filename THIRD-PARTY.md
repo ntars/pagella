@@ -140,7 +140,11 @@ This file is provided for attribution and license-compliance purposes only and d
 
 ## 7. Pending Items
 
-None. Every component listed above is resolved from `Cargo.lock` with a declared license from its published manifest. If a dependency is added or upgraded, regenerate this file and re-run `cargo deny check licenses` in the same change.
+| Item | Status | Reason | Planned action |
+| --- | --- | --- | --- |
+| `ttf-parser` 0.25.1 (direct, via `pagella-render`) | Pending confirmation | RustSec advisory [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192): crate is unmaintained; no security upgrade exists | Replace with `skrifa` or `read-fonts` before `1.0.0`; temporarily recorded as an explicit ignore in `deny.toml` |
+
+All other components listed above are resolved from `Cargo.lock` with a declared license from its published manifest. If a dependency is added or upgraded, regenerate this file and re-run `cargo deny check licenses` in the same change.
 
 ## Related Files
 

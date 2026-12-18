@@ -16,6 +16,12 @@ targets = [
 
 [advisories]
 yanked = "deny"
+# RUSTSEC-2026-0192: ttf-parser is unmaintained (no security fix path).
+# Tracked in THIRD-PARTY.md section 7 and known issues; replace with skrifa
+# or read-fonts before the 1.0.0 stable release.
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; migration to skrifa/read-fonts tracked before 1.0.0" },
+]
 
 [licenses]
 allow = [
