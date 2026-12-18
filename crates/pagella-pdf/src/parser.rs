@@ -13,7 +13,15 @@ pub fn parse_object(lexer: &mut Lexer<'_>) -> Result<Object, PdfError> {
     parse_from_token(lexer, token, 0)
 }
 
-fn parse_from_token(lexer: &mut Lexer<'_>, token: Token, depth: usize) -> Result<Object, PdfError> {
+/// Continues parsing an object whose first token has already been read.
+///
+/// Used by content-stream interpretation, where operands and operators share
+/// one token stream.
+pub fn parse_from_token(
+    lexer: &mut Lexer<'_>,
+    token: Token,
+    depth: usize,
+) -> Result<Object, PdfError> {
     if depth > MAX_DEPTH {
         return Err(PdfError::Syntax("object nesting too deep".to_owned()));
     }
@@ -122,7 +130,9 @@ mod tests {
         assert_eq!(items[0], Object::Integer(1));
         assert_eq!(items[1], Object::Real(2.5));
         assert_eq!(items[2], Object::String(b"hi".to_vec()));
-        assert_eq!(items[3].as_array().unwrap().len(), 3);
+        assert_eq!(items[3], Object::Name("N".to_owned()));
+        assert_eq!(items[4].as_array().unwrap().len(), 3);
+        assert_eq!(items[5].as_dict().unwrap().get_int("K"), Some(1));
     }
 
     #[test]

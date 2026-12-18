@@ -1,0 +1,837 @@
+//! Minimal PDF font metrics, encodings, and embedded font program loading.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::document::Document;
+use crate::geom::Matrix;
+use crate::lexer::{Lexer, Token};
+use crate::object::{Dict, Object};
+
+/// The kind of embedded font program carried by a font dictionary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramKind {
+    /// TrueType (`/FontFile2`).
+    TrueType,
+    /// OpenType wrapper (`/FontFile3 /Subtype /OpenType`).
+    OpenType,
+    /// Bare Type 1C CFF (`/FontFile3 /Subtype /Type1C`).
+    CffType1c,
+    /// Bare CID-keyed CFF (`/FontFile3 /Subtype /CIDFontType0C`).
+    CffCid,
+    /// Type 1 PostScript font program (`/FontFile`).
+    Type1,
+}
+
+/// Font information needed to advance, decode, and render text.
+#[derive(Debug, Clone, Default)]
+pub struct Font {
+    /// Font subtype (`Type1`, `TrueType`, `Type0`, `Type3`, ...).
+    pub subtype: String,
+    /// BaseFont name.
+    pub base_font: String,
+    /// Whether codes are multi-byte CIDs (Type0).
+    pub is_cid: bool,
+    /// Default glyph width in 1000-unit glyph space.
+    pub default_width: f64,
+    /// Explicit glyph widths by code.
+    pub widths: HashMap<u32, f64>,
+    /// ToUnicode mapping.
+    pub to_unicode: HashMap<u32, String>,
+    /// Embedded font program, decoded and ready for a font parser.
+    pub program: Option<Arc<Vec<u8>>>,
+    /// Kind of the embedded font program.
+    pub program_kind: Option<ProgramKind>,
+    /// CID-to-GID map for Type0 fonts (identity when absent).
+    pub cid_to_gid: Option<Vec<u16>>,
+    /// Base encoding name for simple fonts.
+    pub base_encoding: Option<String>,
+    /// Encoding `/Differences` entries (code -> glyph name).
+    pub differences: HashMap<u32, String>,
+    /// Type3 `/CharProcs`: glyph name -> decoded content stream.
+    pub char_procs: HashMap<String, Vec<u8>>,
+    /// Type3 `/FontMatrix` (glyph space -> text space).
+    pub font_matrix: Option<Matrix>,
+    /// Type3 `/Resources` dictionary.
+    pub resources: Option<Dict>,
+}
+
+impl Font {
+    /// Builds font metrics and resources from a font dictionary.
+    #[must_use]
+    pub fn from_dict(document: &Document, dict: &Dict) -> Self {
+        let subtype = dict.get_name("Subtype").unwrap_or_default().to_owned();
+        let base_font = dict.get_name("BaseFont").unwrap_or_default().to_owned();
+        let is_cid = subtype == "Type0";
+        let mut font = Self {
+            subtype: subtype.clone(),
+            base_font,
+            is_cid,
+            default_width: if is_cid { 1000.0 } else { 500.0 },
+            ..Self::default()
+        };
+
+        if let Some(to_unicode) = dict.get("ToUnicode") {
+            if let Ok(data) = document.decode_stream_object(to_unicode) {
+                font.to_unicode = parse_to_unicode(&data);
+            }
+        }
+
+        if let Some(encoding) = dict.get("Encoding").map(|value| document.resolve(value)) {
+            match encoding {
+                Object::Name(name) => font.base_encoding = Some(name),
+                Object::Dict(encoding_dict) => {
+                    if let Some(base) = encoding_dict.get_name("BaseEncoding") {
+                        font.base_encoding = Some(base.to_owned());
+                    }
+                    if let Some(array) = encoding_dict
+                        .get("Differences")
+                        .map(|value| document.resolve(value))
+                        .and_then(|value| match value {
+                            Object::Array(items) => Some(items),
+                            _ => None,
+                        })
+                    {
+                        let mut current = 0u32;
+                        for item in &array {
+                            match document.resolve(item) {
+                                Object::Integer(value) if value >= 0 => current = value as u32,
+                                Object::Name(name) => {
+                                    font.differences.insert(current, name);
+                                    current = current.saturating_add(1);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if is_cid {
+            if let Some(descendant) = descendant_font(document, dict) {
+                if let Some(default_width) = descendant.get_f64("DW") {
+                    font.default_width = default_width;
+                }
+                if let Some(Object::Array(items)) =
+                    descendant.get("W").map(|value| document.resolve(value))
+                {
+                    parse_cid_widths(document, &items, &mut font.widths);
+                }
+                if let Some(map) = descendant.get("CIDToGIDMap") {
+                    match document.resolve(map) {
+                        Object::Stream(stream) => {
+                            if let Ok(data) =
+                                crate::filters::decode_stream(&stream.dict, &stream.data)
+                            {
+                                let entries: Vec<u16> = data
+                                    .chunks(2)
+                                    .map(|chunk| {
+                                        let high = u16::from(chunk[0]);
+                                        let low = chunk.get(1).map_or(0, |byte| u16::from(*byte));
+                                        (high << 8) | low
+                                    })
+                                    .collect();
+                                font.cid_to_gid = Some(entries);
+                            }
+                        }
+                        Object::Name(name) if name == "Identity" => {}
+                        _ => {}
+                    }
+                }
+                let descriptor_dict = descendant
+                    .get("FontDescriptor")
+                    .map(|value| document.resolve(value))
+                    .and_then(|value| match value {
+                        Object::Dict(descriptor) => Some(descriptor),
+                        _ => None,
+                    });
+                if let Some(descriptor) = descriptor_dict {
+                    if let Some(missing) = descriptor.get_f64("MissingWidth") {
+                        font.default_width = missing;
+                    }
+                    font.load_program(document, &descriptor);
+                }
+            }
+        } else {
+            let descriptor = dict
+                .get("FontDescriptor")
+                .map(|value| document.resolve(value))
+                .and_then(|value| match value {
+                    Object::Dict(descriptor) => Some(descriptor),
+                    _ => None,
+                });
+            if let Some(descriptor) = descriptor {
+                if let Some(missing) = descriptor.get_f64("MissingWidth") {
+                    font.default_width = missing;
+                }
+                font.load_program(document, &descriptor);
+            }
+            let first_char = dict.get_int("FirstChar").unwrap_or(0).max(0) as u32;
+            if let Some(Object::Array(widths)) =
+                dict.get("Widths").map(|value| document.resolve(value))
+            {
+                for (index, item) in widths.iter().enumerate() {
+                    if let Some(width) = document.resolve(item).as_f64() {
+                        font.widths.insert(first_char + index as u32, width);
+                    }
+                }
+            }
+        }
+
+        if subtype == "Type3" {
+            if let Some(Object::Array(values)) =
+                dict.get("FontMatrix").map(|value| document.resolve(value))
+            {
+                let numbers: Vec<f64> = values
+                    .iter()
+                    .filter_map(|value| document.resolve(value).as_f64())
+                    .collect();
+                if numbers.len() >= 6 {
+                    font.font_matrix = Some(Matrix::new(
+                        numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5],
+                    ));
+                }
+            }
+            if let Some(Object::Dict(char_procs)) =
+                dict.get("CharProcs").map(|value| document.resolve(value))
+            {
+                for (name, reference) in char_procs.entries() {
+                    if let Ok(data) = document.decode_stream_object(reference) {
+                        font.char_procs.insert(name.clone(), data);
+                    }
+                }
+            }
+            if let Some(Object::Dict(resources)) =
+                dict.get("Resources").map(|value| document.resolve(value))
+            {
+                font.resources = Some(resources);
+            }
+        }
+
+        font
+    }
+
+    fn load_program(&mut self, document: &Document, descriptor: &Dict) {
+        let stream_from = |key: &str| -> Option<(Vec<u8>, Dict)> {
+            let object = descriptor.get(key)?;
+            match document.resolve(object) {
+                Object::Stream(stream) => {
+                    let data = crate::filters::decode_stream(&stream.dict, &stream.data).ok()?;
+                    Some((data, stream.dict))
+                }
+                _ => None,
+            }
+        };
+        if let Some((data, _)) = stream_from("FontFile2") {
+            self.program = Some(Arc::new(data));
+            self.program_kind = Some(ProgramKind::TrueType);
+            return;
+        }
+        if let Some((data, stream_dict)) = stream_from("FontFile3") {
+            let kind = match stream_dict.get_name("Subtype") {
+                Some("OpenType") => ProgramKind::OpenType,
+                Some("CIDFontType0C") => ProgramKind::CffCid,
+                Some("Type1C") | None => ProgramKind::CffType1c,
+                Some(_) => ProgramKind::CffType1c,
+            };
+            self.program = Some(Arc::new(data));
+            self.program_kind = Some(kind);
+            return;
+        }
+        if let Some((data, _)) = stream_from("FontFile") {
+            self.program = Some(Arc::new(data));
+            self.program_kind = Some(ProgramKind::Type1);
+        }
+    }
+
+    /// Splits a string operand into character codes.
+    #[must_use]
+    pub fn decode_codes(&self, bytes: &[u8]) -> Vec<u32> {
+        if self.is_cid {
+            bytes
+                .chunks(2)
+                .map(|chunk| {
+                    let high = u32::from(chunk[0]);
+                    let low = chunk.get(1).map_or(0, |byte| u32::from(*byte));
+                    (high << 8) | low
+                })
+                .collect()
+        } else {
+            bytes.iter().map(|byte| u32::from(*byte)).collect()
+        }
+    }
+
+    /// Returns the glyph width for a code in 1000-unit glyph space.
+    #[must_use]
+    pub fn width(&self, code: u32) -> f64 {
+        self.widths
+            .get(&code)
+            .copied()
+            .unwrap_or(self.default_width)
+    }
+
+    /// Returns the Unicode text for a code when a ToUnicode map exists.
+    #[must_use]
+    pub fn unicode(&self, code: u32) -> Option<&str> {
+        self.to_unicode.get(&code).map(String::as_str)
+    }
+
+    /// Returns the glyph name for a simple-font code using `/Differences` or
+    /// the declared base encoding.
+    #[must_use]
+    pub fn glyph_name_for_code(&self, code: u32) -> Option<String> {
+        if let Some(name) = self.differences.get(&code) {
+            return Some(name.clone());
+        }
+        let encoding = self.base_encoding.as_deref().unwrap_or("StandardEncoding");
+        base_glyph_name(encoding, code)
+    }
+
+    /// Maps a simple-font character code to a Unicode scalar value using the
+    /// ToUnicode map, `/Differences`, or the declared base encoding.
+    #[must_use]
+    pub fn unicode_for_code(&self, code: u32) -> Option<char> {
+        if let Some(text) = self.to_unicode.get(&code) {
+            if let Some(ch) = text.chars().next() {
+                return Some(ch);
+            }
+        }
+        if let Some(name) = self.differences.get(&code) {
+            if let Some(ch) = glyph_name_to_unicode(name) {
+                return Some(ch);
+            }
+        }
+        if let Some(encoding) = &self.base_encoding {
+            match encoding.as_str() {
+                "WinAnsiEncoding" | "MacRomanEncoding" | "StandardEncoding" => {
+                    if let Some(ch) = win_ansi_char(code) {
+                        return Some(ch);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
+            char::from_u32(code)
+        } else {
+            None
+        }
+    }
+}
+
+fn descendant_font(document: &Document, dict: &Dict) -> Option<Dict> {
+    let descendant = dict.get("DescendantFonts")?;
+    let resolved = document.resolve(descendant);
+    let Object::Array(items) = resolved else {
+        return None;
+    };
+    let first = document.resolve(items.first()?);
+    match first {
+        Object::Dict(dict) => Some(dict),
+        _ => None,
+    }
+}
+
+fn parse_cid_widths(document: &Document, items: &[Object], widths: &mut HashMap<u32, f64>) {
+    let mut index = 0usize;
+    while index + 1 < items.len() {
+        let first = match document.resolve(&items[index]).as_int() {
+            Some(value) if value >= 0 => value as u32,
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
+        match document.resolve(&items[index + 1]) {
+            Object::Array(values) => {
+                for (offset, value) in values.iter().enumerate() {
+                    if let Some(width) = document.resolve(value).as_f64() {
+                        widths.insert(first + offset as u32, width);
+                    }
+                }
+                index += 2;
+            }
+            Object::Integer(last) if last >= 0 => {
+                if index + 2 < items.len() {
+                    if let Some(width) = document.resolve(&items[index + 2]).as_f64() {
+                        let last = last as u32;
+                        for code in first..=last.min(first + 65_536) {
+                            widths.insert(code, width);
+                        }
+                    }
+                }
+                index += 3;
+            }
+            _ => index += 1,
+        }
+    }
+}
+
+fn hex_bytes_to_u32(bytes: &[u8]) -> u32 {
+    let mut value = 0u32;
+    for &byte in bytes.iter().take(4) {
+        value = (value << 8) | u32::from(byte);
+    }
+    value
+}
+
+fn utf16be_to_string(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .map(|chunk| {
+            let high = u16::from(chunk[0]);
+            let low = chunk.get(1).map_or(0, |byte| u16::from(*byte));
+            (high << 8) | low
+        })
+        .collect();
+    char::decode_utf16(units)
+        .map(|result| result.unwrap_or('\u{FFFD}'))
+        .collect()
+}
+
+fn parse_to_unicode(data: &[u8]) -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    let mut lexer = Lexer::new(data);
+    loop {
+        match lexer.next_token() {
+            Token::Eof => break,
+            Token::Keyword(keyword) if keyword == "beginbfchar" => {
+                while let Token::String(source) = lexer.next_token() {
+                    let Token::String(target) = lexer.next_token() else {
+                        break;
+                    };
+                    map.insert(hex_bytes_to_u32(&source), utf16be_to_string(&target));
+                }
+            }
+            Token::Keyword(keyword) if keyword == "beginbfrange" => {
+                while let Token::String(low) = lexer.next_token() {
+                    let Token::String(high) = lexer.next_token() else {
+                        break;
+                    };
+                    let low = hex_bytes_to_u32(&low);
+                    let high = hex_bytes_to_u32(&high);
+                    match lexer.next_token() {
+                        Token::String(target) => {
+                            let mut units = utf16be_to_string(&target)
+                                .encode_utf16()
+                                .collect::<Vec<u16>>();
+                            for code in low..=high.min(low + 65_536) {
+                                let text: String = char::decode_utf16(units.iter().copied())
+                                    .map(|result| result.unwrap_or('\u{FFFD}'))
+                                    .collect();
+                                map.insert(code, text);
+                                if let Some(last) = units.last_mut() {
+                                    *last = last.saturating_add(1);
+                                }
+                            }
+                        }
+                        Token::ArrayOpen => {
+                            let mut offset = 0u32;
+                            loop {
+                                match lexer.next_token() {
+                                    Token::String(target) => {
+                                        if low + offset <= high {
+                                            map.insert(low + offset, utf16be_to_string(&target));
+                                        }
+                                        offset += 1;
+                                    }
+                                    Token::ArrayClose => break,
+                                    Token::Eof => break,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
+/// Returns the StandardEncoding glyph name for a character code.
+#[must_use]
+pub fn standard_encoding_name(code: u32) -> Option<String> {
+    if let Some(name) = ascii_glyph_name(code) {
+        return Some(name.to_owned());
+    }
+    if (0x41..=0x5A).contains(&code) || (0x61..=0x7A).contains(&code) {
+        return char::from_u32(code).map(String::from);
+    }
+    if (0xA0..=0xFF).contains(&code) {
+        if let Some(name) = win_ansi_glyph_name(code) {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+fn base_glyph_name(encoding: &str, code: u32) -> Option<String> {
+    if encoding == "StandardEncoding" {
+        return standard_encoding_name(code);
+    }
+    if matches!(
+        encoding,
+        "WinAnsiEncoding" | "MacRomanEncoding" | "StandardEncoding"
+    ) {
+        if let Some(name) = ascii_glyph_name(code) {
+            return Some(name.to_owned());
+        }
+        if encoding == "WinAnsiEncoding" {
+            if let Some(name) = win_ansi_glyph_name(code) {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    if (0x41..=0x5A).contains(&code) || (0x61..=0x7A).contains(&code) {
+        return char::from_u32(code).map(String::from);
+    }
+    None
+}
+
+fn ascii_glyph_name(code: u32) -> Option<&'static str> {
+    Some(match code {
+        32 => "space",
+        33 => "exclam",
+        34 => "quotedbl",
+        35 => "numbersign",
+        36 => "dollar",
+        37 => "percent",
+        38 => "ampersand",
+        39 => "quotesingle",
+        40 => "parenleft",
+        41 => "parenright",
+        42 => "asterisk",
+        43 => "plus",
+        44 => "comma",
+        45 => "hyphen",
+        46 => "period",
+        47 => "slash",
+        48 => "zero",
+        49 => "one",
+        50 => "two",
+        51 => "three",
+        52 => "four",
+        53 => "five",
+        54 => "six",
+        55 => "seven",
+        56 => "eight",
+        57 => "nine",
+        58 => "colon",
+        59 => "semicolon",
+        60 => "less",
+        61 => "equal",
+        62 => "greater",
+        63 => "question",
+        64 => "at",
+        91 => "bracketleft",
+        92 => "backslash",
+        93 => "bracketright",
+        94 => "asciicircum",
+        95 => "underscore",
+        96 => "grave",
+        123 => "braceleft",
+        124 => "bar",
+        125 => "braceright",
+        126 => "asciitilde",
+        _ => return None,
+    })
+}
+
+fn win_ansi_glyph_name(code: u32) -> Option<&'static str> {
+    if (0xC0..=0xFF).contains(&code) {
+        return LATIN1_GLYPH_NAMES.get((code - 0xC0) as usize).copied();
+    }
+    Some(match code {
+        0x80 => "Euro",
+        0x82 => "quotesinglbase",
+        0x83 => "florin",
+        0x84 => "quotedblbase",
+        0x85 => "ellipsis",
+        0x86 => "dagger",
+        0x87 => "daggerdbl",
+        0x88 => "circumflex",
+        0x89 => "perthousand",
+        0x8A => "Scaron",
+        0x8B => "guilsinglleft",
+        0x8C => "OE",
+        0x8E => "Zcaron",
+        0x91 => "quoteleft",
+        0x92 => "quoteright",
+        0x93 => "quotedblleft",
+        0x94 => "quotedblright",
+        0x95 => "bullet",
+        0x96 => "endash",
+        0x97 => "emdash",
+        0x98 => "tilde",
+        0x99 => "trademark",
+        0x9A => "scaron",
+        0x9B => "guilsinglright",
+        0x9C => "oe",
+        0x9E => "zcaron",
+        0x9F => "Ydieresis",
+        0xA0 => "space",
+        0xA1 => "exclamdown",
+        0xA2 => "cent",
+        0xA3 => "sterling",
+        0xA4 => "currency",
+        0xA5 => "yen",
+        0xA6 => "brokenbar",
+        0xA7 => "section",
+        0xA8 => "dieresis",
+        0xA9 => "copyright",
+        0xAA => "ordfeminine",
+        0xAB => "guillemotleft",
+        0xAC => "logicalnot",
+        0xAD => "hyphen",
+        0xAE => "registered",
+        0xAF => "macron",
+        0xB0 => "degree",
+        0xB1 => "plusminus",
+        0xB2 => "twosuperior",
+        0xB3 => "threesuperior",
+        0xB4 => "acute",
+        0xB5 => "mu",
+        0xB6 => "paragraph",
+        0xB7 => "periodcentered",
+        0xB8 => "cedilla",
+        0xB9 => "onesuperior",
+        0xBA => "ordmasculine",
+        0xBB => "guillemotright",
+        0xBC => "onequarter",
+        0xBD => "onehalf",
+        0xBE => "threequarters",
+        0xBF => "questiondown",
+        _ => return None,
+    })
+}
+
+const LATIN1_GLYPH_NAMES: [&str; 64] = [
+    "Agrave",
+    "Aacute",
+    "Acircumflex",
+    "Atilde",
+    "Adieresis",
+    "Aring",
+    "AE",
+    "Ccedilla",
+    "Egrave",
+    "Eacute",
+    "Ecircumflex",
+    "Edieresis",
+    "Igrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Eth",
+    "Ntilde",
+    "Ograve",
+    "Oacute",
+    "Ocircumflex",
+    "Otilde",
+    "Odieresis",
+    "multiply",
+    "Oslash",
+    "Ugrave",
+    "Uacute",
+    "Ucircumflex",
+    "Udieresis",
+    "Yacute",
+    "Thorn",
+    "germandbls",
+    "agrave",
+    "aacute",
+    "acircumflex",
+    "atilde",
+    "adieresis",
+    "aring",
+    "ae",
+    "ccedilla",
+    "egrave",
+    "eacute",
+    "ecircumflex",
+    "edieresis",
+    "igrave",
+    "iacute",
+    "icircumflex",
+    "idieresis",
+    "eth",
+    "ntilde",
+    "ograve",
+    "oacute",
+    "ocircumflex",
+    "otilde",
+    "odieresis",
+    "divide",
+    "oslash",
+    "ugrave",
+    "uacute",
+    "ucircumflex",
+    "udieresis",
+    "yacute",
+    "thorn",
+    "ydieresis",
+];
+
+fn win_ansi_char(code: u32) -> Option<char> {
+    match code {
+        0x80 => Some('\u{20AC}'),
+        0x82 => Some('\u{201A}'),
+        0x83 => Some('\u{0192}'),
+        0x84 => Some('\u{201E}'),
+        0x85 => Some('\u{2026}'),
+        0x86 => Some('\u{2020}'),
+        0x87 => Some('\u{2021}'),
+        0x88 => Some('\u{02C6}'),
+        0x89 => Some('\u{2030}'),
+        0x8A => Some('\u{0160}'),
+        0x8B => Some('\u{2039}'),
+        0x8C => Some('\u{0152}'),
+        0x8E => Some('\u{017D}'),
+        0x91 => Some('\u{2018}'),
+        0x92 => Some('\u{2019}'),
+        0x93 => Some('\u{201C}'),
+        0x94 => Some('\u{201D}'),
+        0x95 => Some('\u{2022}'),
+        0x96 => Some('\u{2013}'),
+        0x97 => Some('\u{2014}'),
+        0x98 => Some('\u{02DC}'),
+        0x99 => Some('\u{2122}'),
+        0x9A => Some('\u{0161}'),
+        0x9B => Some('\u{203A}'),
+        0x9C => Some('\u{0153}'),
+        0x9E => Some('\u{017E}'),
+        0x9F => Some('\u{0178}'),
+        _ => {
+            if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
+                char::from_u32(code)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn glyph_name_to_unicode(name: &str) -> Option<char> {
+    if name.chars().count() == 1 {
+        return name.chars().next();
+    }
+    if let Some(hex) = name.strip_prefix("uni") {
+        if hex.len() == 4 {
+            return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+        }
+    }
+    if let Some(hex) = name.strip_prefix('u') {
+        if (4..=6).contains(&hex.len()) {
+            return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+        }
+    }
+    let ch = match name {
+        "space" => ' ',
+        "exclam" => '!',
+        "quotedbl" => '"',
+        "numbersign" => '#',
+        "dollar" => '$',
+        "percent" => '%',
+        "ampersand" => '&',
+        "quotesingle" => '\'',
+        "parenleft" => '(',
+        "parenright" => ')',
+        "asterisk" => '*',
+        "plus" => '+',
+        "comma" => ',',
+        "hyphen" | "minus" => '-',
+        "period" => '.',
+        "slash" => '/',
+        "zero" => '0',
+        "one" => '1',
+        "two" => '2',
+        "three" => '3',
+        "four" => '4',
+        "five" => '5',
+        "six" => '6',
+        "seven" => '7',
+        "eight" => '8',
+        "nine" => '9',
+        "colon" => ':',
+        "semicolon" => ';',
+        "less" => '<',
+        "equal" => '=',
+        "greater" => '>',
+        "question" => '?',
+        "at" => '@',
+        "bracketleft" => '[',
+        "backslash" => '\\',
+        "bracketright" => ']',
+        "asciicircum" => '^',
+        "underscore" => '_',
+        "grave" => '`',
+        "braceleft" => '{',
+        "bar" => '|',
+        "braceright" => '}',
+        "asciitilde" => '~',
+        "bullet" => '\u{2022}',
+        "endash" => '\u{2013}',
+        "emdash" => '\u{2014}',
+        "quoteleft" => '\u{2018}',
+        "quoteright" => '\u{2019}',
+        "quotedblleft" => '\u{201C}',
+        "quotedblright" => '\u{201D}',
+        "ellipsis" => '\u{2026}',
+        "fi" => '\u{FB01}',
+        "fl" => '\u{FB02}',
+        "dagger" => '\u{2020}',
+        "daggerdbl" => '\u{2021}',
+        "perthousand" => '\u{2030}',
+        "guilsinglleft" => '\u{2039}',
+        "guilsinglright" => '\u{203A}',
+        "trademark" => '\u{2122}',
+        "Euro" => '\u{20AC}',
+        "germandbls" => '\u{00DF}',
+        _ => return None,
+    };
+    Some(ch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_codes() {
+        let font = Font {
+            is_cid: true,
+            ..Font::default()
+        };
+        assert_eq!(
+            font.decode_codes(&[0x00, 0x41, 0x4e, 0x2d]),
+            vec![0x41, 0x4e2d]
+        );
+        let simple = Font::default();
+        assert_eq!(simple.decode_codes(b"AB"), vec![65, 66]);
+    }
+
+    #[test]
+    fn parses_to_unicode_bfchar_and_bfrange() {
+        let cmap = b"begincmap\n1 beginbfchar\n<0041> <4E2D>\nendbfchar\n1 beginbfrange\n<0042> <0044> <0041>\nendbfrange\nendcmap";
+        let map = parse_to_unicode(cmap);
+        assert_eq!(map.get(&0x41).map(String::as_str), Some("中"));
+        assert_eq!(map.get(&0x42).map(String::as_str), Some("A"));
+        assert_eq!(map.get(&0x44).map(String::as_str), Some("C"));
+    }
+
+    #[test]
+    fn maps_encoding_differences() {
+        let font = Font {
+            differences: [(65, "bullet".to_owned())].into_iter().collect(),
+            base_encoding: Some("WinAnsiEncoding".to_owned()),
+            ..Font::default()
+        };
+        assert_eq!(font.unicode_for_code(65), Some('\u{2022}'));
+        assert_eq!(font.unicode_for_code(b'B' as u32), Some('B'));
+    }
+}

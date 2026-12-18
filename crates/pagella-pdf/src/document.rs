@@ -167,9 +167,7 @@ impl Document {
                 object_stream,
                 index,
             }) => self.get_from_object_stream(num, *object_stream, *index, depth),
-            Some(XrefEntry::Free) | None => {
-                Err(PdfError::NotFound(format!("object {num}")))
-            }
+            Some(XrefEntry::Free) | None => Err(PdfError::NotFound(format!("object {num}"))),
         }
     }
 
@@ -206,7 +204,11 @@ impl Document {
 
         let target = pairs
             .get(index as usize)
-            .or_else(|| pairs.iter().find(|(object_number, _)| *object_number == num))
+            .or_else(|| {
+                pairs
+                    .iter()
+                    .find(|(object_number, _)| *object_number == num)
+            })
             .map(|(_, offset)| *offset)
             .ok_or_else(|| PdfError::NotFound(format!("object {num} in object stream")))?;
         let start = first
@@ -332,15 +334,15 @@ impl Document {
             inherited.resources = Some(resources);
         }
 
-        let kids = dict
-            .get("Kids")
-            .map(|value| self.resolve(value))
-            .and_then(|value| match value {
-                Object::Array(items) => Some(items),
-                _ => None,
-            });
-        let is_page_tree =
-            dict.get_name("Type") == Some("Pages") || (kids.is_some() && dict.get_name("Type") != Some("Page"));
+        let kids =
+            dict.get("Kids")
+                .map(|value| self.resolve(value))
+                .and_then(|value| match value {
+                    Object::Array(items) => Some(items),
+                    _ => None,
+                });
+        let is_page_tree = dict.get_name("Type") == Some("Pages")
+            || (kids.is_some() && dict.get_name("Type") != Some("Page"));
 
         if is_page_tree {
             if let Some(kids) = kids {
@@ -427,7 +429,8 @@ impl Document {
 
         let object = parse_object(&mut lexer)?;
         let object = match object {
-            Object::Dict(dict) if matches!(lexer.peek(), Token::Keyword(ref keyword) if keyword == "stream") => {
+            Object::Dict(dict) if matches!(lexer.peek(), Token::Keyword(ref keyword) if keyword == "stream") =>
+            {
                 lexer.next_token();
                 let mut relative = lexer.pos();
                 if slice.get(relative) == Some(&b'\r') {
@@ -447,10 +450,7 @@ impl Document {
                     }
                 }
                 let data_end = data_end.unwrap_or_else(|| find_endstream(slice, data_start));
-                let data = slice
-                    .get(data_start..data_end)
-                    .unwrap_or_default()
-                    .to_vec();
+                let data = slice.get(data_start..data_end).unwrap_or_default().to_vec();
                 let after = skip_endstream(slice, data_end);
                 lexer.set_pos(after);
                 if matches!(lexer.peek(), Token::Keyword(ref keyword) if keyword == "endobj") {
@@ -480,7 +480,10 @@ impl Document {
     fn parse_xref_at(&self, offset: usize) -> Result<(HashMap<u32, XrefEntry>, Dict), PdfError> {
         let slice = self.data.get(offset..).ok_or(PdfError::UnexpectedEof)?;
         let start = skip_ws_comments(slice, 0);
-        if slice.get(start..).is_some_and(|rest| rest.starts_with(b"xref")) {
+        if slice
+            .get(start..)
+            .is_some_and(|rest| rest.starts_with(b"xref"))
+        {
             return self.parse_classic_xref(offset + start + 4);
         }
         self.parse_xref_stream(offset)
@@ -552,7 +555,9 @@ impl Document {
     ) -> Result<(HashMap<u32, XrefEntry>, Dict), PdfError> {
         let (_, _, object) = self.parse_indirect_at_depth(offset, 0)?;
         let Object::Stream(stream) = object else {
-            return Err(PdfError::Syntax("xref offset is not an xref stream".to_owned()));
+            return Err(PdfError::Syntax(
+                "xref offset is not an xref stream".to_owned(),
+            ));
         };
         let dict = stream.dict.clone();
         if dict.get_name("Type") != Some("XRef") {
@@ -569,7 +574,9 @@ impl Document {
             })
             .unwrap_or_default();
         if widths.len() < 3 {
-            return Err(PdfError::Syntax("xref stream /W must have 3 entries".to_owned()));
+            return Err(PdfError::Syntax(
+                "xref stream /W must have 3 entries".to_owned(),
+            ));
         }
         let index: Vec<usize> = dict
             .get_array("Index")
@@ -864,21 +871,48 @@ fn skip_ws_backwards(data: &[u8], mut position: usize) -> Option<usize> {
     while position > 0 && matches!(data[position - 1], 0 | 9 | 10 | 12 | 13 | 32) {
         position -= 1;
     }
-    if position == 0 {
-        None
-    } else {
-        Some(position)
-    }
+    if position == 0 { None } else { Some(position) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn build_minimal_pdf() -> Vec<u8> {
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >>".to_vec(),
+            {
+                let content = b"0 0 10 10 re\n";
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"endstream");
+                stream
+            },
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 5\n");
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n");
+        pdf.extend_from_slice(format!("{xref_offset}\n%%EOF\n").as_bytes());
+        pdf
+    }
+
     #[test]
     fn parses_minimal_pdf() {
-        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 10 >>\nstream\n0 0 10 10 re\nendstream\nendobj\nxref\n0 5\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000205 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n280\n%%EOF\n";
-        let doc = Document::open(pdf.to_vec()).expect("open");
+        let doc = Document::open(build_minimal_pdf()).expect("open");
         let pages = doc.pages().expect("pages");
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].media_box, [0.0, 0.0, 200.0, 300.0]);
@@ -889,6 +923,9 @@ mod tests {
     #[test]
     fn rejects_encrypted_document() {
         let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\nstartxref\n0\n%%EOF";
-        assert_eq!(Document::open(pdf.to_vec()).err(), Some(PdfError::Encrypted));
+        assert_eq!(
+            Document::open(pdf.to_vec()).err(),
+            Some(PdfError::Encrypted)
+        );
     }
 }

@@ -7,15 +7,24 @@
 
 #![forbid(unsafe_code)]
 
+pub mod content;
 pub mod document;
 pub mod error;
 pub mod filters;
+pub mod fonts;
+pub mod geom;
+pub mod images;
 pub mod lexer;
 pub mod object;
 pub mod parser;
 
 pub use document::{Document, Page};
 pub use error::PdfError;
+pub use fonts::Font;
+pub use geom::{
+    Color, Device, FillRule, Image, LineCap, LineJoin, Matrix, Path, Segment, StrokeStyle, Subpath,
+    TextRun,
+};
 pub use lexer::{Lexer, Token, tokenize};
 pub use object::{Dict, ObjRef, Object, Stream};
 

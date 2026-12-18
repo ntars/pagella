@@ -113,8 +113,7 @@ fn apply_predictor(data: Vec<u8>, params: Option<&Dict>) -> Result<Vec<u8>, PdfE
     }
     let colors = usize::try_from(params.get_int("Colors").unwrap_or(1).max(1)).unwrap_or(1);
     let bpc = usize::try_from(params.get_int("BitsPerComponent").unwrap_or(8).max(1)).unwrap_or(8);
-    let columns =
-        usize::try_from(params.get_int("Columns").unwrap_or(1).max(1)).unwrap_or(1);
+    let columns = usize::try_from(params.get_int("Columns").unwrap_or(1).max(1)).unwrap_or(1);
     let bytes_per_pixel = ((colors * bpc).div_ceil(8)).max(1);
     let row_len = (colors * bpc * columns).div_ceil(8);
 
@@ -329,10 +328,7 @@ fn lzw_decode(data: &[u8], early_change: bool) -> Result<Vec<u8>, PdfError> {
     let mut previous: Option<Vec<u8>> = None;
     let mut out = Vec::new();
 
-    loop {
-        let Some(code) = reader.read(code_size) else {
-            break;
-        };
+    while let Some(code) = reader.read(code_size) {
         if code == CLEAR {
             table.truncate(258);
             code_size = 9;
@@ -415,7 +411,10 @@ mod tests {
 
     #[test]
     fn decodes_ascii85() {
-        assert_eq!(ascii85_decode(b"87cURD]i,\"Ebo80~>").unwrap(), b"Hello World");
+        assert_eq!(
+            ascii85_decode(b"87cURD]i,\"Ebo80~>").unwrap(),
+            b"Hello World!"
+        );
         assert_eq!(ascii85_decode(b"z~>").unwrap(), vec![0, 0, 0, 0]);
     }
 

@@ -265,7 +265,7 @@ impl fmt::Display for Object {
             Self::Array(items) => write!(f, "[{} items]", items.len()),
             Self::Dict(dict) => write!(f, "<<{} entries>>", dict.len()),
             Self::Stream(_) => f.write_str("stream"),
-            Self::Reference((num, gen)) => write!(f, "{num} {gen} R"),
+            Self::Reference((num, generation)) => write!(f, "{num} {generation} R"),
         }
     }
 }

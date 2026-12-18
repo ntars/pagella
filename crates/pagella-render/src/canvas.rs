@@ -1,0 +1,486 @@
+//! Raster canvas, path flattening, scanline filling, and stroking.
+
+use pagella_pdf::geom::{FillRule, LineCap, LineJoin, Matrix, Path, Segment, StrokeStyle};
+
+/// An RGB image buffer (row-major, 3 bytes per pixel).
+#[derive(Debug, Clone)]
+pub struct Canvas {
+    /// Width in pixels.
+    pub width: usize,
+    /// Height in pixels.
+    pub height: usize,
+    /// RGB pixels.
+    pub rgb: Vec<u8>,
+}
+
+impl Canvas {
+    /// Creates a white canvas.
+    #[must_use]
+    pub fn new(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            rgb: vec![255; width * height * 3],
+        }
+    }
+
+    /// Sets one pixel, blending with `alpha` in 0..=1.
+    pub fn blend(&mut self, x: usize, y: usize, color: [u8; 3], alpha: f64) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let index = (y * self.width + x) * 3;
+        let alpha = alpha.clamp(0.0, 1.0);
+        for channel in 0..3 {
+            let src = f64::from(color[channel]);
+            let dst = f64::from(self.rgb[index + channel]);
+            self.rgb[index + channel] = (dst + (src - dst) * alpha).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    /// Fills the given device-space polygons using `rule`.
+    pub fn fill_polygons(&mut self, polygons: &[Vec<(f64, f64)>], color: [u8; 3], rule: FillRule) {
+        if polygons.is_empty() {
+            return;
+        }
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for polygon in polygons {
+            for &(_, y) in polygon {
+                if y < min_y {
+                    min_y = y;
+                }
+                if y > max_y {
+                    max_y = y;
+                }
+            }
+        }
+        let first_row = (min_y.floor() as i64).clamp(0, self.height as i64) as usize;
+        let last_row = ((max_y.ceil() as i64) + 1).clamp(0, self.height as i64) as usize;
+        if first_row >= last_row {
+            return;
+        }
+
+        let mut crossings: Vec<(f64, i32)> = Vec::new();
+        for row in first_row..last_row.min(self.height) {
+            let scan_y = row as f64 + 0.5;
+            crossings.clear();
+            for polygon in polygons {
+                let count = polygon.len();
+                if count < 2 {
+                    continue;
+                }
+                for index in 0..count {
+                    let (x1, y1) = polygon[index];
+                    let (x2, y2) = polygon[(index + 1) % count];
+                    if (y1 <= scan_y && y2 > scan_y) || (y2 <= scan_y && y1 > scan_y) {
+                        let t = (scan_y - y1) / (y2 - y1);
+                        let x = x1 + t * (x2 - x1);
+                        let direction = if y2 > y1 { 1 } else { -1 };
+                        crossings.push((x, direction));
+                    }
+                }
+            }
+            if crossings.is_empty() {
+                continue;
+            }
+            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            let mut spans: Vec<(f64, f64)> = Vec::new();
+            match rule {
+                FillRule::EvenOdd => {
+                    let mut index = 0;
+                    while index + 1 < crossings.len() {
+                        let start = crossings[index].0;
+                        let end = crossings[index + 1].0;
+                        if end > start {
+                            spans.push((start, end));
+                        }
+                        index += 2;
+                    }
+                }
+                FillRule::NonZero => {
+                    let mut winding = 0i32;
+                    let mut start = 0.0f64;
+                    for &(x, direction) in &crossings {
+                        let was_inside = winding != 0;
+                        winding += direction;
+                        let is_inside = winding != 0;
+                        if !was_inside && is_inside {
+                            start = x;
+                        } else if was_inside && !is_inside && x > start {
+                            spans.push((start, x));
+                        }
+                    }
+                }
+            }
+            for (start, end) in spans {
+                let x0 = start.floor().max(0.0) as usize;
+                let x1 = end.ceil().min(self.width as f64) as usize;
+                for x in x0..x1 {
+                    self.blend(x, row, color, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Downsamples by an integer factor using box averaging.
+    #[must_use]
+    pub fn downsample(&self, factor: usize) -> Self {
+        if factor <= 1 {
+            return self.clone();
+        }
+        let width = self.width / factor;
+        let height = self.height / factor;
+        let mut out = vec![255u8; width * height * 3];
+        let area = (factor * factor) as u32;
+        for y in 0..height {
+            for x in 0..width {
+                let mut sums = [0u32; 3];
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        let index = ((y * factor + dy) * self.width + (x * factor + dx)) * 3;
+                        for channel in 0..3 {
+                            sums[channel] += u32::from(self.rgb[index + channel]);
+                        }
+                    }
+                }
+                let out_index = (y * width + x) * 3;
+                for channel in 0..3 {
+                    out[out_index + channel] = ((sums[channel] + area / 2) / area) as u8;
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            rgb: out,
+        }
+    }
+}
+
+/// A flattened subpath in device space.
+#[derive(Debug, Clone)]
+pub struct FlatSubpath {
+    /// Polyline points.
+    pub points: Vec<(f64, f64)>,
+    /// Whether the original subpath was closed.
+    pub closed: bool,
+}
+
+/// Flattens a path into device-space polylines.
+#[must_use]
+pub fn flatten_path(path: &Path, transform: &Matrix, tolerance: f64) -> Vec<FlatSubpath> {
+    let mut result = Vec::new();
+    for subpath in &path.subpaths {
+        let mut points = Vec::new();
+        let mut current = transform.apply(subpath.start.0, subpath.start.1);
+        points.push(current);
+        for segment in &subpath.segments {
+            match *segment {
+                Segment::Line(x, y) => {
+                    let point = transform.apply(x, y);
+                    if point != current {
+                        points.push(point);
+                        current = point;
+                    }
+                }
+                Segment::Cubic(c1, c2, end) => {
+                    let p1 = transform.apply(c1.0, c1.1);
+                    let p2 = transform.apply(c2.0, c2.1);
+                    let p3 = transform.apply(end.0, end.1);
+                    flatten_cubic(current, p1, p2, p3, tolerance, 0, &mut points);
+                    current = p3;
+                }
+            }
+        }
+        if points.len() >= 2 {
+            result.push(FlatSubpath {
+                points,
+                closed: subpath.closed,
+            });
+        }
+    }
+    result
+}
+
+fn flatten_cubic(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    p2: (f64, f64),
+    p3: (f64, f64),
+    tolerance: f64,
+    depth: usize,
+    out: &mut Vec<(f64, f64)>,
+) {
+    if depth >= 16 || cubic_is_flat(p0, p1, p2, p3, tolerance) {
+        out.push(p3);
+        return;
+    }
+    let midpoint = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    let q0 = midpoint(p0, p1);
+    let q1 = midpoint(p1, p2);
+    let q2 = midpoint(p2, p3);
+    let r0 = midpoint(q0, q1);
+    let r1 = midpoint(q1, q2);
+    let s = midpoint(r0, r1);
+    flatten_cubic(p0, q0, r0, s, tolerance, depth + 1, out);
+    flatten_cubic(s, r1, q2, p3, tolerance, depth + 1, out);
+}
+
+fn cubic_is_flat(p0: (f64, f64), p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), tol: f64) -> bool {
+    point_line_distance(p1, p0, p3) <= tol && point_line_distance(p2, p0, p3) <= tol
+}
+
+fn point_line_distance(point: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length_sq = dx * dx + dy * dy;
+    if length_sq < 1e-12 {
+        return ((point.0 - a.0).powi(2) + (point.1 - a.1).powi(2)).sqrt();
+    }
+    let cross = (point.0 - a.0) * dy - (point.1 - a.1) * dx;
+    cross.abs() / length_sq.sqrt()
+}
+
+/// Builds device-space polygons for a stroked path.
+#[must_use]
+pub fn stroke_subpaths(
+    subpaths: &[FlatSubpath],
+    style: &StrokeStyle,
+    scale: f64,
+) -> Vec<Vec<(f64, f64)>> {
+    let width = style.width * scale;
+    if width <= 0.0 {
+        return Vec::new();
+    }
+    let half = width / 2.0;
+    let mut polygons = Vec::new();
+
+    for subpath in subpaths {
+        if subpath.points.len() < 2 {
+            continue;
+        }
+        let mut points = subpath.points.clone();
+        let closed = subpath.closed;
+        if closed && points.first() != points.last() {
+            points.push(points[0]);
+        }
+        let parts = dash_polyline(&points, &style.dash, style.dash_phase * scale);
+
+        for part in parts {
+            if part.len() < 2 {
+                continue;
+            }
+            for window in part.windows(2) {
+                let (p0, p1) = (window[0], window[1]);
+                let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+                let length = (dx * dx + dy * dy).sqrt();
+                if length < 1e-9 {
+                    continue;
+                }
+                let nx = -dy / length * half;
+                let ny = dx / length * half;
+                polygons.push(vec![
+                    (p0.0 + nx, p0.1 + ny),
+                    (p1.0 + nx, p1.1 + ny),
+                    (p1.0 - nx, p1.1 - ny),
+                    (p0.0 - nx, p0.1 - ny),
+                ]);
+            }
+
+            for window in part.windows(3) {
+                let (p_prev, p, p_next) = (window[0], window[1], window[2]);
+                match style.join {
+                    LineJoin::Round => polygons.push(circle_polygon(p, half, 12)),
+                    LineJoin::Miter | LineJoin::Bevel => {
+                        let (d1x, d1y) = (p.0 - p_prev.0, p.1 - p_prev.1);
+                        let (d2x, d2y) = (p_next.0 - p.0, p_next.1 - p.1);
+                        let l1 = (d1x * d1x + d1y * d1y).sqrt();
+                        let l2 = (d2x * d2x + d2y * d2y).sqrt();
+                        if l1 < 1e-9 || l2 < 1e-9 {
+                            continue;
+                        }
+                        let cross = d1x * d2y - d1y * d2x;
+                        let sign = if cross > 0.0 { -1.0 } else { 1.0 };
+                        let n1 = (-d1y / l1 * half * sign, d1x / l1 * half * sign);
+                        let n2 = (-d2y / l2 * half * sign, d2x / l2 * half * sign);
+                        polygons.push(vec![p, (p.0 + n1.0, p.1 + n1.1), (p.0 + n2.0, p.1 + n2.1)]);
+                    }
+                }
+            }
+
+            if !closed && style.cap != LineCap::Butt {
+                let first = part[0];
+                let last = part[part.len() - 1];
+                if style.cap == LineCap::Round {
+                    polygons.push(circle_polygon(first, half, 12));
+                    polygons.push(circle_polygon(last, half, 12));
+                } else if part.len() >= 2 {
+                    let extend = |p: (f64, f64), from: (f64, f64)| {
+                        let (dx, dy) = (p.0 - from.0, p.1 - from.1);
+                        let len = (dx * dx + dy * dy).sqrt();
+                        if len < 1e-9 {
+                            p
+                        } else {
+                            (p.0 + dx / len * half, p.1 + dy / len * half)
+                        }
+                    };
+                    let start_ext = extend(first, part[1]);
+                    let end_ext = extend(last, part[part.len() - 2]);
+                    for (p0, p1) in [(start_ext, first), (last, end_ext)] {
+                        let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+                        let length = (dx * dx + dy * dy).sqrt();
+                        if length < 1e-9 {
+                            continue;
+                        }
+                        let nx = -dy / length * half;
+                        let ny = dx / length * half;
+                        polygons.push(vec![
+                            (p0.0 + nx, p0.1 + ny),
+                            (p1.0 + nx, p1.1 + ny),
+                            (p1.0 - nx, p1.1 - ny),
+                            (p0.0 - nx, p0.1 - ny),
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    polygons
+}
+
+fn circle_polygon(center: (f64, f64), radius: f64, segments: usize) -> Vec<(f64, f64)> {
+    let mut points = Vec::with_capacity(segments);
+    for index in 0..segments {
+        let angle = std::f64::consts::TAU * index as f64 / segments as f64;
+        points.push((
+            center.0 + radius * angle.cos(),
+            center.1 + radius * angle.sin(),
+        ));
+    }
+    points
+}
+
+fn dash_polyline(points: &[(f64, f64)], pattern: &[f64], phase: f64) -> Vec<Vec<(f64, f64)>> {
+    if pattern.is_empty() {
+        return vec![points.to_vec()];
+    }
+    let mut pattern = pattern.to_vec();
+    if pattern.len() % 2 == 1 {
+        let duplicate = pattern.clone();
+        pattern.extend(duplicate);
+    }
+    if pattern.iter().any(|value| *value < 0.0) {
+        return vec![points.to_vec()];
+    }
+    let total: f64 = pattern.iter().sum();
+    if total <= 0.0 {
+        return vec![points.to_vec()];
+    }
+
+    let mut index = 0usize;
+    let mut on = true;
+    let mut remaining = pattern[0];
+    let mut offset = phase.rem_euclid(total);
+    let mut guard = 0usize;
+    while offset > 0.0 && guard < pattern.len() * 4 {
+        if offset >= remaining {
+            offset -= remaining;
+            index = (index + 1) % pattern.len();
+            on = index % 2 == 0;
+            remaining = pattern[index];
+        } else {
+            remaining -= offset;
+            offset = 0.0;
+        }
+        guard += 1;
+    }
+
+    let mut result = Vec::new();
+    let mut current: Vec<(f64, f64)> = Vec::new();
+    for window in points.windows(2) {
+        let (p0, p1) = (window[0], window[1]);
+        let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+        let length = (dx * dx + dy * dy).sqrt();
+        if length < 1e-9 {
+            continue;
+        }
+        let mut position = 0.0;
+        let mut inner_guard = 0usize;
+        while position < length - 1e-9 && inner_guard < 10_000 {
+            inner_guard += 1;
+            if remaining <= 1e-9 {
+                if on && !current.is_empty() {
+                    result.push(std::mem::take(&mut current));
+                }
+                index = (index + 1) % pattern.len();
+                on = index % 2 == 0;
+                remaining = pattern[index];
+                if remaining <= 1e-9 {
+                    let mut skip = 0usize;
+                    while remaining <= 1e-9 && skip < pattern.len() {
+                        index = (index + 1) % pattern.len();
+                        on = index % 2 == 0;
+                        remaining = pattern[index];
+                        skip += 1;
+                    }
+                    if remaining <= 1e-9 {
+                        break;
+                    }
+                }
+                continue;
+            }
+            let step = remaining.min(length - position);
+            let a = (p0.0 + dx * position / length, p0.1 + dy * position / length);
+            let b = (
+                p0.0 + dx * (position + step) / length,
+                p0.1 + dy * (position + step) / length,
+            );
+            if on {
+                if current.is_empty() {
+                    current.push(a);
+                }
+                current.push(b);
+            }
+            position += step;
+            remaining -= step;
+        }
+    }
+    if on && !current.is_empty() {
+        result.push(current);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_a_rectangle() {
+        let mut canvas = Canvas::new(10, 10);
+        let polygon = vec![(2.0, 2.0), (8.0, 2.0), (8.0, 8.0), (2.0, 8.0)];
+        canvas.fill_polygons(&[polygon], [0, 0, 0], FillRule::NonZero);
+        assert_eq!(canvas.rgb[(5 * 10 + 5) * 3], 0);
+        assert_eq!(canvas.rgb[0], 255);
+    }
+
+    #[test]
+    fn even_odd_hole() {
+        let mut canvas = Canvas::new(12, 12);
+        let outer = vec![(0.0, 0.0), (12.0, 0.0), (12.0, 12.0), (0.0, 12.0)];
+        let inner = vec![(4.0, 4.0), (8.0, 4.0), (8.0, 8.0), (4.0, 8.0)];
+        canvas.fill_polygons(&[outer, inner], [0, 0, 0], FillRule::EvenOdd);
+        assert_eq!(canvas.rgb[39], 0);
+        assert_eq!(canvas.rgb[(6 * 12 + 6) * 3], 255);
+    }
+
+    #[test]
+    fn dashes_a_line() {
+        let points = [(0.0, 0.0), (10.0, 0.0)];
+        let parts = dash_polyline(&points, &[2.0, 2.0], 0.0);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].len(), 2);
+        assert_eq!(parts[1][0].0, 4.0);
+    }
+}

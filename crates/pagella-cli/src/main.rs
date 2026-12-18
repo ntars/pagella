@@ -4,6 +4,8 @@ mod error;
 mod help;
 
 use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use error::{CliError, EXIT_SUCCESS};
@@ -16,6 +18,158 @@ enum OutputMode {
     Human,
     Json,
     Pretty,
+}
+
+fn option_value(args: &[String], index: usize, option: &str) -> Result<String, CliError> {
+    args.get(index + 1)
+        .cloned()
+        .ok_or_else(|| CliError::Usage(format!("option `{option}` requires a value")))
+}
+
+fn run_render(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut dpi: f64 = 150.0;
+    let mut page_filter: Option<usize> = None;
+    let mut password: Option<String> = None;
+    let mut index = 0usize;
+
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--dpi" => {
+                let value = option_value(args, index, arg)?;
+                dpi = value
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid `--dpi` value `{value}`")))?;
+                index += 2;
+            }
+            "--page" => {
+                let value = option_value(args, index, arg)?;
+                let page: usize = value
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid `--page` value `{value}`")))?;
+                if page == 0 {
+                    return Err(CliError::Usage("`--page` is 1-based".to_owned()));
+                }
+                page_filter = Some(page);
+                index += 2;
+            }
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--dpi=") => {
+                let value = &other["--dpi=".len()..];
+                dpi = value
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid `--dpi` value `{value}`")))?;
+                index += 1;
+            }
+            other if other.starts_with("--page=") => {
+                let value = &other["--page=".len()..];
+                let page: usize = value
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid `--page` value `{value}`")))?;
+                if page == 0 {
+                    return Err(CliError::Usage("`--page` is 1-based".to_owned()));
+                }
+                page_filter = Some(page);
+                index += 1;
+            }
+            other if other.starts_with("-o=") => {
+                output = Some(other["-o=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `render`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`render` accepts exactly one input file".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+
+    let input =
+        input.ok_or_else(|| CliError::Usage("`render` requires an input PDF path".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`render` requires `-o <out-dir>`".to_owned()))?;
+
+    let bytes = fs::read(&input)
+        .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
+    let document = match pagella_pdf::Document::open(bytes) {
+        Ok(document) => document,
+        Err(pagella_pdf::PdfError::Encrypted) => {
+            if password.is_some() {
+                return Err(CliError::Runtime(
+                    "encrypted PDF: password decryption is not implemented yet".to_owned(),
+                ));
+            }
+            return Err(CliError::Runtime(
+                "PDF is encrypted: pass `--password` once decryption support lands".to_owned(),
+            ));
+        }
+        Err(error) => return Err(CliError::Runtime(format!("cannot parse PDF: {error}"))),
+    };
+
+    let pages = document
+        .pages()
+        .map_err(|error| CliError::Runtime(format!("cannot read page tree: {error}")))?;
+    if let Some(page) = page_filter {
+        if page > pages.len() {
+            return Err(CliError::Usage(format!(
+                "page {page} is out of range (document has {} page(s))",
+                pages.len()
+            )));
+        }
+    }
+
+    let out_dir = Path::new(&output);
+    fs::create_dir_all(out_dir).map_err(|error| {
+        CliError::Runtime(format!(
+            "cannot create output directory `{output}`: {error}"
+        ))
+    })?;
+
+    let mut rendered = 0usize;
+    for page in &pages {
+        let number = page.index + 1;
+        if page_filter.is_some_and(|selected| selected != number) {
+            continue;
+        }
+        let image = pagella_render::render_page(&document, page, dpi)
+            .map_err(|error| CliError::Runtime(format!("page {number}: {error}")))?;
+        let png = pagella_render::png::encode_rgb(image.width, image.height, &image.rgb);
+        let path: PathBuf = out_dir.join(format!("page-{number:04}.png"));
+        fs::write(&path, png).map_err(|error| {
+            CliError::Runtime(format!("cannot write `{}`: {error}", path.display()))
+        })?;
+        println!(
+            "{} ({}x{}, {dpi} dpi)",
+            path.display(),
+            image.width,
+            image.height
+        );
+        rendered += 1;
+    }
+    if rendered == 0 {
+        return Err(CliError::Runtime(
+            "document has no pages to render".to_owned(),
+        ));
+    }
+    Ok(EXIT_SUCCESS)
 }
 
 fn run_bench(args: &[String]) -> Result<u8, CliError> {
@@ -119,6 +273,9 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             }
             if name == "bench" {
                 return run_bench(rest);
+            }
+            if name == "render" {
+                return run_render(rest);
             }
             Err(CliError::Runtime(format!(
                 "`{name}` is not implemented yet (planned for {}); this build ships the M0 skeleton",

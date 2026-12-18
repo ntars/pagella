@@ -75,7 +75,8 @@ impl<'a> Lexer<'a> {
             if is_whitespace(byte) {
                 self.pos += 1;
             } else if byte == b'%' {
-                while self.pos < self.input.len() && !matches!(self.input[self.pos], b'\n' | b'\r') {
+                while self.pos < self.input.len() && !matches!(self.input[self.pos], b'\n' | b'\r')
+                {
                     self.pos += 1;
                 }
             } else {
@@ -168,9 +169,7 @@ impl<'a> Lexer<'a> {
         let mut index = 0;
         while index < digits.len() {
             let high = hex_value(digits[index]);
-            let low = digits
-                .get(index + 1)
-                .map_or(0, |digit| hex_value(*digit));
+            let low = digits.get(index + 1).map_or(0, |digit| hex_value(*digit));
             out.push((high << 4) | low);
             index += 2;
         }
@@ -209,7 +208,8 @@ impl<'a> Lexer<'a> {
                         b'0'..=b'7' => {
                             let mut value = u32::from(escaped - b'0');
                             for _ in 0..2 {
-                                if let Some(digit @ b'0'..=b'7') = self.input.get(self.pos).copied() {
+                                if let Some(digit @ b'0'..=b'7') = self.input.get(self.pos).copied()
+                                {
                                     value = value * 8 + u32::from(digit - b'0');
                                     self.pos += 1;
                                 } else {
@@ -383,10 +383,7 @@ mod tests {
         let tokens = tokenize(br"(line\nnext \(x\) \101)");
         assert_eq!(
             tokens,
-            vec![
-                Token::String(b"line\nnext (x) A".to_vec()),
-                Token::Eof
-            ]
+            vec![Token::String(b"line\nnext (x) A".to_vec()), Token::Eof]
         );
     }
 

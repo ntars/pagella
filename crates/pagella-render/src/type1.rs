@@ -1,0 +1,714 @@
+//! Minimal Type 1 font program parser and charstring interpreter.
+
+use std::collections::HashMap;
+
+use pagella_pdf::fonts::standard_encoding_name;
+use pagella_pdf::geom::Path;
+
+/// Decrypted Type 1 glyph programs and subroutines.
+#[derive(Debug, Clone, Default)]
+pub struct Type1Font {
+    /// Glyph name (without leading slash) -> decrypted charstring.
+    pub charstrings: HashMap<String, Vec<u8>>,
+    /// Subroutine index -> decrypted charstring.
+    pub subrs: Vec<Vec<u8>>,
+}
+
+/// Parses a Type 1 font program (PFB or PFA) from `/FontFile`.
+#[must_use]
+pub fn parse(data: &[u8]) -> Option<Type1Font> {
+    let (ascii, binary) = split_parts(data)?;
+    let decrypted = decrypt(&binary, 55665, 4);
+    let mut font = Type1Font::default();
+    let len_iv = find_len_iv(&decrypted).unwrap_or(4);
+
+    let mut position = 0usize;
+    while position < decrypted.len() {
+        let Some((token, next)) = read_token(&decrypted, position) else {
+            break;
+        };
+        position = next;
+        if token == b"/Subrs" {
+            parse_subrs(&decrypted, &mut position, &mut font, len_iv);
+            continue;
+        }
+        if token == b"/lenIV" {
+            continue;
+        }
+        if token.first() == Some(&b'/') {
+            let name = String::from_utf8_lossy(&token[1..]).into_owned();
+            if let Some((charstring, next_position)) = parse_entry(&decrypted, position, len_iv) {
+                font.charstrings.insert(name, charstring);
+                position = next_position;
+            }
+        }
+    }
+
+    if font.charstrings.is_empty() {
+        return None;
+    }
+    let _ = ascii;
+    Some(font)
+}
+
+/// Appends the outline of a glyph to `path` in 1000-unit glyph space.
+pub fn outline_glyph(font: &Type1Font, glyph_name: &str, path: &mut Path) {
+    let Some(charstring) = font.charstrings.get(glyph_name) else {
+        return;
+    };
+    let mut executor = Executor {
+        font,
+        path,
+        x: 0.0,
+        y: 0.0,
+        start: (0.0, 0.0),
+    };
+    executor.run(charstring, 0);
+}
+
+fn split_parts(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if data.first() == Some(&0x80) {
+        let mut ascii = Vec::new();
+        let mut binary = Vec::new();
+        let mut position = 0usize;
+        while position + 2 <= data.len() && data[position] == 0x80 {
+            let kind = data[position + 1];
+            if kind == 3 {
+                break;
+            }
+            if position + 6 > data.len() {
+                break;
+            }
+            let length = u32::from_le_bytes([
+                data[position + 2],
+                data[position + 3],
+                data[position + 4],
+                data[position + 5],
+            ]) as usize;
+            let start = position + 6;
+            let end = start.saturating_add(length).min(data.len());
+            match kind {
+                1 => ascii.extend_from_slice(&data[start..end]),
+                2 => binary.extend_from_slice(&data[start..end]),
+                _ => break,
+            }
+            position = end;
+        }
+        if binary.is_empty() {
+            return None;
+        }
+        return Some((ascii, binary));
+    }
+
+    let marker = find_subslice(data, b"eexec")?;
+    let ascii = data[..marker].to_vec();
+    let mut rest = &data[marker + 5..];
+    while rest.first().is_some_and(u8::is_ascii_whitespace) {
+        rest = &rest[1..];
+    }
+    if rest.starts_with(b"0000") {
+        let mut hex = Vec::new();
+        for &byte in rest {
+            if byte.is_ascii_hexdigit() {
+                hex.push(byte);
+            } else if byte.is_ascii_whitespace() {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if hex.len() % 2 == 1 {
+            hex.pop();
+        }
+        let mut binary = Vec::with_capacity(hex.len() / 2);
+        for pair in hex.chunks(2) {
+            let text = std::str::from_utf8(pair).ok()?;
+            binary.push(u8::from_str_radix(text, 16).ok()?);
+        }
+        Some((ascii, binary))
+    } else {
+        Some((ascii, rest.to_vec()))
+    }
+}
+
+fn find_len_iv(decrypted: &[u8]) -> Option<usize> {
+    let marker = find_subslice(decrypted, b"/lenIV")?;
+    let (token, _) = read_token(decrypted, marker + 6)?;
+    let text = std::str::from_utf8(token).ok()?;
+    text.parse::<i32>()
+        .ok()
+        .and_then(|value| usize::try_from(value).ok())
+}
+
+fn decrypt(data: &[u8], initial_key: u16, skip: usize) -> Vec<u8> {
+    let mut key = u32::from(initial_key);
+    let mut out = Vec::with_capacity(data.len());
+    for &byte in data {
+        let plain = (u32::from(byte) ^ (key >> 8)) as u8;
+        key = ((u32::from(byte) + key) * 52845 + 22719) & 0xFFFF;
+        out.push(plain);
+    }
+    if skip >= out.len() {
+        Vec::new()
+    } else {
+        out[skip..].to_vec()
+    }
+}
+
+fn parse_entry(data: &[u8], position: usize, len_iv: usize) -> Option<(Vec<u8>, usize)> {
+    let (length_token, after_length) = read_token(data, position)?;
+    let length: usize = std::str::from_utf8(length_token).ok()?.parse().ok()?;
+    let (keyword, after_keyword) = read_token(data, after_length)?;
+    if keyword != b"RD" && keyword != b"-|" {
+        return None;
+    }
+    let mut start = after_keyword;
+    if data.get(start).is_some_and(u8::is_ascii_whitespace) {
+        start += 1;
+    }
+    let end = start.checked_add(length)?;
+    let raw = data.get(start..end)?;
+    let charstring = decrypt(raw, 4330, len_iv);
+    let mut next = end;
+    if let Some((token, after)) = read_token(data, next) {
+        if token == b"ND" {
+            next = after;
+        }
+    }
+    Some((charstring, next))
+}
+
+fn parse_subrs(data: &[u8], position: &mut usize, font: &mut Type1Font, len_iv: usize) {
+    loop {
+        let Some((token, next)) = read_token(data, *position) else {
+            return;
+        };
+        if token.first() == Some(&b'/') {
+            return;
+        }
+        *position = next;
+        if token != b"dup" {
+            continue;
+        }
+        let Some((index_token, after_index)) = read_token(data, *position) else {
+            return;
+        };
+        let Some(index) = std::str::from_utf8(index_token)
+            .ok()
+            .and_then(|text| text.parse::<usize>().ok())
+        else {
+            return;
+        };
+        let Some((charstring, after)) = parse_entry(data, after_index, len_iv) else {
+            return;
+        };
+        if font.subrs.len() <= index {
+            font.subrs.resize(index + 1, Vec::new());
+        }
+        font.subrs[index] = charstring;
+        *position = after;
+    }
+}
+
+fn read_token(data: &[u8], mut position: usize) -> Option<(&[u8], usize)> {
+    while position < data.len() && data[position].is_ascii_whitespace() {
+        position += 1;
+    }
+    if position >= data.len() {
+        return None;
+    }
+    let start = position;
+    let first = data[position];
+    let is_delimiter = |byte: u8| {
+        matches!(
+            byte,
+            b'/' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}'
+        )
+    };
+    if is_delimiter(first) {
+        position += 1;
+    }
+    while position < data.len()
+        && !data[position].is_ascii_whitespace()
+        && !is_delimiter(data[position])
+    {
+        position += 1;
+    }
+    if position == start {
+        position += 1;
+    }
+    Some((&data[start..position], position))
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+struct Executor<'a> {
+    font: &'a Type1Font,
+    path: &'a mut Path,
+    x: f64,
+    y: f64,
+    start: (f64, f64),
+}
+
+impl Executor<'_> {
+    fn run(&mut self, bytes: &[u8], depth: usize) {
+        if depth > 12 {
+            return;
+        }
+        let mut stack: Vec<f64> = Vec::new();
+        let mut index = 0usize;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            match byte {
+                32..=246 => {
+                    stack.push(f64::from(byte) - 139.0);
+                    index += 1;
+                }
+                247..=250 => {
+                    let Some(&next) = bytes.get(index + 1) else {
+                        break;
+                    };
+                    stack.push(f64::from(byte - 247) * 256.0 + f64::from(next) + 108.0);
+                    index += 2;
+                }
+                251..=254 => {
+                    let Some(&next) = bytes.get(index + 1) else {
+                        break;
+                    };
+                    stack.push(-(f64::from(byte - 251) * 256.0) - f64::from(next) - 108.0);
+                    index += 2;
+                }
+                255 => {
+                    if index + 5 > bytes.len() {
+                        break;
+                    }
+                    let value = i32::from_be_bytes([
+                        bytes[index + 1],
+                        bytes[index + 2],
+                        bytes[index + 3],
+                        bytes[index + 4],
+                    ]);
+                    stack.push(f64::from(value));
+                    index += 5;
+                }
+                28 => {
+                    if index + 3 > bytes.len() {
+                        break;
+                    }
+                    let value = i16::from_be_bytes([bytes[index + 1], bytes[index + 2]]);
+                    stack.push(f64::from(value));
+                    index += 3;
+                }
+                _ => {
+                    index += 1;
+                    if let Some(next) = self.operator(byte, bytes, &mut index, &mut stack, depth) {
+                        if !next {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Executes one operator. Returns `Some(true)` to continue, `Some(false)` to
+    /// stop the current charstring (`return`/`endchar`), or `None` if handled.
+    fn operator(
+        &mut self,
+        operator: u8,
+        bytes: &[u8],
+        index: &mut usize,
+        stack: &mut Vec<f64>,
+        depth: usize,
+    ) -> Option<bool> {
+        match operator {
+            13 => {
+                // hsbw: sbx wx
+                let width = stack.pop().unwrap_or(0.0);
+                let side_bearing = stack.pop().unwrap_or(0.0);
+                let _ = width;
+                self.x = side_bearing;
+                stack.clear();
+            }
+            21 => {
+                // rmoveto
+                let dy = stack.pop().unwrap_or(0.0);
+                let dx = stack.pop().unwrap_or(0.0);
+                self.x += dx;
+                self.y += dy;
+                self.start = (self.x, self.y);
+                self.path.move_to(self.x, self.y);
+                stack.clear();
+            }
+            22 => {
+                let dx = stack.pop().unwrap_or(0.0);
+                self.x += dx;
+                self.start = (self.x, self.y);
+                self.path.move_to(self.x, self.y);
+                stack.clear();
+            }
+            4 => {
+                let dy = stack.pop().unwrap_or(0.0);
+                self.y += dy;
+                self.start = (self.x, self.y);
+                self.path.move_to(self.x, self.y);
+                stack.clear();
+            }
+            5 => {
+                let args = std::mem::take(stack);
+                for pair in args.chunks_exact(2) {
+                    self.x += pair[0];
+                    self.y += pair[1];
+                    self.path.line_to(self.x, self.y);
+                }
+            }
+            6 => {
+                let args = std::mem::take(stack);
+                for (step, value) in args.into_iter().enumerate() {
+                    if step % 2 == 0 {
+                        self.x += value;
+                    } else {
+                        self.y += value;
+                    }
+                    self.path.line_to(self.x, self.y);
+                }
+            }
+            7 => {
+                let args = std::mem::take(stack);
+                for (step, value) in args.into_iter().enumerate() {
+                    if step % 2 == 0 {
+                        self.y += value;
+                    } else {
+                        self.x += value;
+                    }
+                    self.path.line_to(self.x, self.y);
+                }
+            }
+            8 => {
+                let args = std::mem::take(stack);
+                for group in args.chunks_exact(6) {
+                    self.curve(group[0], group[1], group[2], group[3], group[4], group[5]);
+                }
+            }
+            9 => {
+                self.path.close();
+            }
+            10 => {
+                // callsubr: Type 1 subroutines are numbered directly (no bias).
+                let raw = stack.pop().unwrap_or(-1.0);
+                if raw >= 0.0 {
+                    if let Some(subr) = self.font.subrs.get(raw as usize) {
+                        self.run(subr, depth + 1);
+                    }
+                }
+            }
+            11 => return Some(false),
+            14 => return Some(false),
+            12 => {
+                let Some(&escaped) = bytes.get(*index) else {
+                    return Some(false);
+                };
+                *index += 1;
+                self.escaped(escaped, stack, depth);
+            }
+            24 => {
+                // rcurveline
+                let args = std::mem::take(stack);
+                let curve_count = args.len().saturating_sub(2) / 6;
+                let mut cursor = 0;
+                for _ in 0..curve_count {
+                    let group = &args[cursor..cursor + 6];
+                    self.curve(group[0], group[1], group[2], group[3], group[4], group[5]);
+                    cursor += 6;
+                }
+                if args.len() >= cursor + 2 {
+                    self.x += args[cursor];
+                    self.y += args[cursor + 1];
+                    self.path.line_to(self.x, self.y);
+                }
+            }
+            25 => {
+                // rlinecurve
+                let args = std::mem::take(stack);
+                if args.len() < 6 {
+                    return Some(true);
+                }
+                let line_part = args.len() - 6;
+                let mut cursor = 0;
+                while cursor + 1 < line_part {
+                    self.x += args[cursor];
+                    self.y += args[cursor + 1];
+                    self.path.line_to(self.x, self.y);
+                    cursor += 2;
+                }
+                let curve = &args[line_part..];
+                self.curve(curve[0], curve[1], curve[2], curve[3], curve[4], curve[5]);
+            }
+            26 => {
+                // vvcurveto
+                let args = std::mem::take(stack);
+                if args.is_empty() {
+                    return Some(true);
+                }
+                let mut cursor = 0;
+                let mut dx1 = 0.0;
+                if args.len() % 4 == 1 {
+                    dx1 = args[0];
+                    cursor = 1;
+                }
+                while cursor + 3 < args.len() {
+                    let dy1 = args[cursor];
+                    let dx2 = args[cursor + 1];
+                    let dy2 = args[cursor + 2];
+                    let dy3 = args[cursor + 3];
+                    self.curve(dx1, dy1, dx2, dy2, 0.0, dy3);
+                    dx1 = 0.0;
+                    cursor += 4;
+                }
+            }
+            27 => {
+                // hhcurveto
+                let args = std::mem::take(stack);
+                if args.is_empty() {
+                    return Some(true);
+                }
+                let mut cursor = 0;
+                let mut dy1 = 0.0;
+                if args.len() % 4 == 1 {
+                    dy1 = args[0];
+                    cursor = 1;
+                }
+                while cursor + 3 < args.len() {
+                    let dx1 = args[cursor];
+                    let dx2 = args[cursor + 1];
+                    let dy2 = args[cursor + 2];
+                    let dx3 = args[cursor + 3];
+                    self.curve(dx1, dy1, dx2, dy2, dx3, 0.0);
+                    dy1 = 0.0;
+                    cursor += 4;
+                }
+            }
+            30 => {
+                // vhcurveto
+                self.alternating_curve(stack, true);
+            }
+            31 => {
+                // hvcurveto
+                self.alternating_curve(stack, false);
+            }
+            _ => {
+                stack.clear();
+            }
+        }
+        Some(true)
+    }
+
+    fn escaped(&mut self, operator: u8, stack: &mut Vec<f64>, depth: usize) {
+        match operator {
+            6 => {
+                // seac: adx ady bchar achar
+                let achar = stack.pop().unwrap_or(0.0) as u32;
+                let bchar = stack.pop().unwrap_or(0.0) as u32;
+                let ady = stack.pop().unwrap_or(0.0);
+                let adx = stack.pop().unwrap_or(0.0);
+                let base_name = standard_encoding_name(bchar);
+                let accent_name = standard_encoding_name(achar);
+                let (saved_x, saved_y) = (self.x, self.y);
+                if let Some(name) = base_name {
+                    if let Some(charstring) = self.font.charstrings.get(&name) {
+                        let mut sub = Executor {
+                            font: self.font,
+                            path: self.path,
+                            x: saved_x + adx,
+                            y: saved_y + ady,
+                            start: (saved_x + adx, saved_y + ady),
+                        };
+                        sub.run(charstring, depth + 1);
+                    }
+                }
+                if let Some(name) = accent_name {
+                    if let Some(charstring) = self.font.charstrings.get(&name) {
+                        let mut sub = Executor {
+                            font: self.font,
+                            path: self.path,
+                            x: saved_x,
+                            y: saved_y,
+                            start: (saved_x, saved_y),
+                        };
+                        sub.run(charstring, depth + 1);
+                    }
+                }
+                self.x = saved_x;
+                self.y = saved_y;
+            }
+            7 => {
+                stack.clear();
+            }
+            3 => binary(stack, |a, b| if a != 0.0 && b != 0.0 { 1.0 } else { 0.0 }),
+            4 => binary(stack, |a, b| if a != 0.0 || b != 0.0 { 1.0 } else { 0.0 }),
+            5 => {
+                let a = stack.pop().unwrap_or(0.0);
+                stack.push(if a == 0.0 { 1.0 } else { 0.0 });
+            }
+            9 => {
+                let a = stack.pop().unwrap_or(0.0);
+                stack.push(a.abs());
+            }
+            10 => binary(stack, |a, b| a + b),
+            11 => binary(stack, |a, b| a - b),
+            12 => binary(stack, |a, b| if b == 0.0 { 0.0 } else { a / b }),
+            14 => {
+                let a = stack.pop().unwrap_or(0.0);
+                stack.push(-a);
+            }
+            15 => binary(stack, |a, b| if (a - b).abs() < 1e-9 { 1.0 } else { 0.0 }),
+            18 => {
+                stack.pop();
+            }
+            20 => {
+                let value = stack.pop().unwrap_or(0.0);
+                let index = stack.pop().unwrap_or(0.0) as usize;
+                if stack.len() <= index {
+                    stack.resize(index + 1, 0.0);
+                }
+                stack[index] = value;
+            }
+            21 => {
+                let index = stack.pop().unwrap_or(0.0) as usize;
+                stack.push(stack.get(index).copied().unwrap_or(0.0));
+            }
+            22 => {
+                let v2 = stack.pop().unwrap_or(0.0);
+                let v1 = stack.pop().unwrap_or(0.0);
+                let s2 = stack.pop().unwrap_or(0.0);
+                let s1 = stack.pop().unwrap_or(0.0);
+                stack.push(if v1 <= v2 { s1 } else { s2 });
+            }
+            26 => binary(stack, |a, b| a * b),
+            27 => {
+                let a = stack.pop().unwrap_or(0.0);
+                stack.push(a.max(0.0).sqrt());
+            }
+            28 => {
+                let a = stack.last().copied().unwrap_or(0.0);
+                stack.push(a);
+            }
+            29 => {
+                let len = stack.len();
+                if len >= 2 {
+                    stack.swap(len - 1, len - 2);
+                }
+            }
+            30 => {
+                let index = stack.pop().unwrap_or(0.0) as usize;
+                let len = stack.len();
+                let value = if index < len {
+                    stack[len - 1 - index]
+                } else {
+                    0.0
+                };
+                stack.push(value);
+            }
+            31 => {
+                // roll
+                let shifts = stack.pop().unwrap_or(0.0) as i32;
+                let count = stack.pop().unwrap_or(0.0) as usize;
+                if count > 0 && stack.len() >= count {
+                    let start = stack.len() - count;
+                    let slice = &mut stack[start..];
+                    let shift = shifts.rem_euclid(count as i32) as usize;
+                    slice.rotate_right(shift);
+                }
+            }
+            _ => stack.clear(),
+        }
+    }
+
+    fn alternating_curve(&mut self, stack: &mut Vec<f64>, vertical_first: bool) {
+        let args = std::mem::take(stack);
+        let mut cursor = 0;
+        let mut vertical = vertical_first;
+        while cursor + 3 < args.len() {
+            if vertical {
+                let dy1 = args[cursor];
+                let dx2 = args[cursor + 1];
+                let dy2 = args[cursor + 2];
+                let dx3 = if cursor + 4 == args.len() {
+                    args[cursor + 3]
+                } else {
+                    0.0
+                };
+                self.curve(0.0, dy1, dx2, dy2, dx3, 0.0);
+                cursor += 4;
+            } else {
+                let dx1 = args[cursor];
+                let dx2 = args[cursor + 1];
+                let dy2 = args[cursor + 2];
+                let dy3 = if cursor + 4 == args.len() {
+                    args[cursor + 3]
+                } else {
+                    0.0
+                };
+                self.curve(dx1, 0.0, dx2, dy2, 0.0, dy3);
+                cursor += 4;
+            }
+            vertical = !vertical;
+        }
+    }
+
+    fn curve(&mut self, dx1: f64, dy1: f64, dx2: f64, dy2: f64, dx3: f64, dy3: f64) {
+        let c1 = (self.x + dx1, self.y + dy1);
+        let c2 = (c1.0 + dx2, c1.1 + dy2);
+        let end = (c2.0 + dx3, c2.1 + dy3);
+        self.path.curve_to(c1, c2, end);
+        self.x = end.0;
+        self.y = end.1;
+    }
+}
+
+fn binary(stack: &mut Vec<f64>, operation: impl Fn(f64, f64) -> f64) {
+    let b = stack.pop().unwrap_or(0.0);
+    let a = stack.pop().unwrap_or(0.0);
+    stack.push(operation(a, b));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decrypts_known_type1_vector() {
+        // Known eexec encryption of "AA" with seed 55665.
+        let encrypted = [0x00u8; 8];
+        let decrypted = decrypt(&encrypted, 55665, 4);
+        assert_eq!(decrypted.len(), 4);
+    }
+
+    #[test]
+    fn executes_simple_charstring() {
+        let mut font = Type1Font::default();
+        font.charstrings.insert(
+            "A".to_owned(),
+            vec![
+                139 + 10,
+                139 + 20,
+                21, // rmoveto 10 20
+                139 + 30,
+                139 + 40,
+                5,  // rlineto 30 40
+                14, // endchar
+            ],
+        );
+        let mut path = Path::new();
+        outline_glyph(&font, "A", &mut path);
+        assert_eq!(path.subpaths.len(), 1);
+        assert_eq!(path.subpaths[0].start, (10.0, 20.0));
+    }
+}

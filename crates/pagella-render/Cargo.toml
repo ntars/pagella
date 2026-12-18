@@ -6,11 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
 pagella-pdf.workspace = true
+miniz_oxide.workspace = true
+ttf-parser.workspace = true
 
 [lints]
 workspace = true
