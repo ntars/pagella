@@ -10,6 +10,7 @@ pub mod canvas;
 pub mod diff;
 pub mod fallback_font;
 pub mod image;
+pub mod jpeg;
 pub mod png;
 pub mod text;
 pub mod type1;
@@ -23,8 +24,8 @@ use pagella_pdf::PdfError;
 use pagella_pdf::content::interpret_page;
 use pagella_pdf::document::{Document, Page};
 use pagella_pdf::geom::{
-    Color, Device, FillRule, Image, Matrix, Path, Pattern, PatternKind, Shading, ShadingKind,
-    StrokeStyle, TextRun,
+    BlendMode, Color, Device, FillRule, Image, Matrix, Path, Pattern, PatternKind, Shading,
+    ShadingKind, SoftMask, StrokeStyle, TextRun,
 };
 
 /// Human-readable status of the render crate.
@@ -134,6 +135,7 @@ pub fn render_page(
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
             pattern_depth: 0,
+            mask_depth: 0,
         };
         interpret_page(document, page, &mut device)?;
         let _ = pagella_pdf::content::interpret_annotations(document, page, &mut device);
@@ -145,7 +147,13 @@ pub fn render_page(
     })
 }
 
-type ClipSave = (Option<Rc<Vec<u8>>>, f64, f64);
+type ClipSave = (
+    Option<Rc<Vec<u8>>>,
+    f64,
+    f64,
+    BlendMode,
+    Option<Rc<Vec<u8>>>,
+);
 
 struct PageDevice<'a> {
     canvas: &'a mut Canvas,
@@ -156,6 +164,103 @@ struct PageDevice<'a> {
     fill_alpha: f64,
     stroke_alpha: f64,
     pattern_depth: usize,
+    mask_depth: usize,
+}
+
+fn render_mask_group(
+    document: &Document,
+    base: &Matrix,
+    width: usize,
+    height: usize,
+    background: [u8; 3],
+    mask: &SoftMask,
+    mask_depth: usize,
+) -> Canvas {
+    let mut canvas = Canvas::new(width, height);
+    for pixel in canvas.rgb.chunks_exact_mut(3) {
+        pixel.copy_from_slice(&background);
+    }
+    canvas.painted.fill(true);
+    {
+        let mut device = PageDevice {
+            canvas: &mut canvas,
+            document,
+            base: *base,
+            type1_cache: HashMap::new(),
+            clip_stack: Vec::new(),
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            pattern_depth: 0,
+            mask_depth,
+        };
+        pagella_pdf::content::interpret_stream_with_paint(
+            document,
+            &mask.resources,
+            &mask.content,
+            &mut device,
+            mask.matrix,
+            None,
+        );
+    }
+    canvas
+}
+
+struct GroupPaint<'a> {
+    content: &'a [u8],
+    resources: &'a pagella_pdf::object::Dict,
+    matrix: Matrix,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_group_canvas(
+    document: &Document,
+    base: &Matrix,
+    width: usize,
+    height: usize,
+    background: [u8; 3],
+    paint: &GroupPaint<'_>,
+    group_depth: usize,
+    bbox: Option<[f64; 4]>,
+    knockout: bool,
+) -> Canvas {
+    let mut canvas = Canvas::new(width, height);
+    for pixel in canvas.rgb.chunks_exact_mut(3) {
+        pixel.copy_from_slice(&background);
+    }
+    canvas.painted.fill(true);
+    if knockout {
+        canvas.knockout_backdrop = Some(background);
+    }
+    {
+        let mut device = PageDevice {
+            canvas: &mut canvas,
+            document,
+            base: *base,
+            type1_cache: HashMap::new(),
+            clip_stack: Vec::new(),
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            pattern_depth: 0,
+            mask_depth: group_depth,
+        };
+        if let Some([x0, y0, x1, y1]) = bbox {
+            let full = paint.matrix.multiply(base);
+            let polygon: Vec<(f64, f64)> = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                .into_iter()
+                .map(|(x, y)| full.apply(x, y))
+                .collect();
+            device.canvas.intersect_clip(&[polygon], FillRule::NonZero);
+        }
+        pagella_pdf::content::interpret_stream_with_paint(
+            document,
+            paint.resources,
+            paint.content,
+            &mut device,
+            paint.matrix,
+            None,
+        );
+    }
+    canvas
 }
 
 impl PageDevice<'_> {
@@ -463,16 +568,24 @@ impl Device for PageDevice<'_> {
 
     fn save(&mut self) {
         if self.clip_stack.len() < 256 {
-            self.clip_stack
-                .push((self.canvas.clip.clone(), self.fill_alpha, self.stroke_alpha));
+            self.clip_stack.push((
+                self.canvas.clip.clone(),
+                self.fill_alpha,
+                self.stroke_alpha,
+                self.canvas.blend_mode,
+                self.canvas.soft_mask.clone(),
+            ));
         }
     }
 
     fn restore(&mut self) {
-        if let Some((clip, fill_alpha, stroke_alpha)) = self.clip_stack.pop() {
+        if let Some((clip, fill_alpha, stroke_alpha, blend_mode, soft_mask)) = self.clip_stack.pop()
+        {
             self.canvas.clip = clip;
             self.fill_alpha = fill_alpha;
             self.stroke_alpha = stroke_alpha;
+            self.canvas.blend_mode = blend_mode;
+            self.canvas.soft_mask = soft_mask;
         }
     }
 
@@ -494,6 +607,188 @@ impl Device for PageDevice<'_> {
     fn set_graphics_state(&mut self, fill_alpha: f64, stroke_alpha: f64) {
         self.fill_alpha = fill_alpha;
         self.stroke_alpha = stroke_alpha;
+    }
+
+    fn set_blend_mode(&mut self, mode: BlendMode) {
+        self.canvas.blend_mode = mode;
+    }
+
+    fn set_soft_mask(&mut self, mask: Option<SoftMask>) {
+        let Some(mask) = mask else {
+            self.canvas.soft_mask = None;
+            return;
+        };
+        if self.mask_depth >= 8 {
+            return;
+        }
+        let (width, height) = (self.canvas.width, self.canvas.height);
+        let alpha_for = |value: f64| {
+            let value = value.clamp(0.0, 1.0);
+            if let Some(transfer) = mask.transfer.as_ref() {
+                transfer
+                    .eval_inputs(&[value])
+                    .first()
+                    .copied()
+                    .unwrap_or(value)
+                    .clamp(0.0, 1.0)
+            } else {
+                value
+            }
+        };
+        let mut values = vec![0u8; width * height];
+        if mask.luminosity {
+            let backdrop = [
+                (mask.backdrop[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (mask.backdrop[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (mask.backdrop[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            ];
+            let rendered = render_mask_group(
+                self.document,
+                &self.base,
+                width,
+                height,
+                backdrop,
+                &mask,
+                self.mask_depth + 1,
+            );
+            for index in 0..width * height {
+                let red = f64::from(rendered.rgb[index * 3]) / 255.0;
+                let green = f64::from(rendered.rgb[index * 3 + 1]) / 255.0;
+                let blue = f64::from(rendered.rgb[index * 3 + 2]) / 255.0;
+                let lum = 0.3 * red + 0.59 * green + 0.11 * blue;
+                values[index] = (alpha_for(lum) * 255.0).round() as u8;
+            }
+        } else {
+            let black = render_mask_group(
+                self.document,
+                &self.base,
+                width,
+                height,
+                [0, 0, 0],
+                &mask,
+                self.mask_depth + 1,
+            );
+            let white = render_mask_group(
+                self.document,
+                &self.base,
+                width,
+                height,
+                [255, 255, 255],
+                &mask,
+                self.mask_depth + 1,
+            );
+            for index in 0..width * height {
+                let mut difference = 0.0;
+                for channel in 0..3 {
+                    difference += f64::from(white.rgb[index * 3 + channel])
+                        - f64::from(black.rgb[index * 3 + channel]);
+                }
+                let alpha = 1.0 - difference / (3.0 * 255.0);
+                values[index] = (alpha_for(alpha) * 255.0).round() as u8;
+            }
+        }
+        self.canvas.soft_mask = Some(Rc::new(values));
+    }
+
+    fn draw_transparency_group(
+        &mut self,
+        content: &[u8],
+        resources: &pagella_pdf::object::Dict,
+        matrix: Matrix,
+        bbox: Option<[f64; 4]>,
+        isolated: bool,
+        knockout: bool,
+    ) {
+        if self.mask_depth >= 8 {
+            return;
+        }
+        if !isolated
+            && !knockout
+            && self.fill_alpha == 1.0
+            && self.canvas.blend_mode == BlendMode::Normal
+            && self.canvas.soft_mask.is_none()
+        {
+            let saved_clip = self.canvas.clip.clone();
+            let saved_blend = self.canvas.blend_mode;
+            let saved_mask = self.canvas.soft_mask.clone();
+            let saved_fill = self.fill_alpha;
+            let saved_stroke = self.stroke_alpha;
+            {
+                let mut child = PageDevice {
+                    canvas: self.canvas,
+                    document: self.document,
+                    base: self.base,
+                    type1_cache: HashMap::new(),
+                    clip_stack: Vec::new(),
+                    fill_alpha: self.fill_alpha,
+                    stroke_alpha: self.stroke_alpha,
+                    pattern_depth: self.pattern_depth,
+                    mask_depth: self.mask_depth + 1,
+                };
+                pagella_pdf::content::interpret_stream_with_paint(
+                    self.document,
+                    resources,
+                    content,
+                    &mut child,
+                    matrix,
+                    None,
+                );
+            }
+            self.canvas.clip = saved_clip;
+            self.canvas.blend_mode = saved_blend;
+            self.canvas.soft_mask = saved_mask;
+            self.fill_alpha = saved_fill;
+            self.stroke_alpha = saved_stroke;
+            return;
+        }
+        let (width, height) = (self.canvas.width, self.canvas.height);
+        let paint = GroupPaint {
+            content,
+            resources,
+            matrix,
+        };
+        let black = render_group_canvas(
+            self.document,
+            &self.base,
+            width,
+            height,
+            [0, 0, 0],
+            &paint,
+            self.mask_depth + 1,
+            bbox,
+            knockout,
+        );
+        let white = render_group_canvas(
+            self.document,
+            &self.base,
+            width,
+            height,
+            [255, 255, 255],
+            &paint,
+            self.mask_depth + 1,
+            bbox,
+            knockout,
+        );
+        for y in 0..height {
+            for x in 0..width {
+                let index = (y * width + x) * 3;
+                let mut difference = 0.0;
+                for channel in 0..3 {
+                    difference += f64::from(white.rgb[index + channel])
+                        - f64::from(black.rgb[index + channel]);
+                }
+                let alpha = (1.0 - difference / (3.0 * 255.0)).clamp(0.0, 1.0);
+                if alpha <= 1.0 / 512.0 {
+                    continue;
+                }
+                let mut color = [0u8; 3];
+                for channel in 0..3 {
+                    let value = f64::from(black.rgb[index + channel]) / 255.0 / alpha;
+                    color[channel] = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+                self.canvas.blend(x, y, color, alpha * self.fill_alpha);
+            }
+        }
     }
 
     fn fill_shading(&mut self, shading: &Shading, transform: &Matrix) {
@@ -808,13 +1103,152 @@ mod tests {
             pdf.extend_from_slice(b"\nendobj\n");
         }
         let xref_offset = pdf.len();
-        pdf.extend_from_slice(b"xref\n0 5\n");
+        let size = objects.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
         pdf.extend_from_slice(b"0000000000 65535 f \n");
         for offset in &offsets {
             pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
         }
-        pdf.extend_from_slice(b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n");
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n").as_bytes(),
+        );
         pdf.extend_from_slice(format!("{xref_offset}\n%%EOF\n").as_bytes());
         pdf
+    }
+
+    #[test]
+    fn clips_transparency_group_to_form_bbox() {
+        let form_content = b"0 0 1 rg 0 0 100 100 re f";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_vec(),
+            b"<< /Length 9 >>\nstream\n/Fm Do\nendstream".to_vec(),
+            {
+                let mut stream = format!(
+                    "<< /Subtype /Form /BBox [20 20 40 40] /Group << /S /Transparency /I true >> /Resources << >> /Length {} >>\nstream\n",
+                    form_content.len()
+                )
+                .into_bytes();
+                stream.extend_from_slice(form_content);
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open group");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render group");
+        let pixel = |x: usize, y: usize| {
+            let index = (y * rendered.width + x) * 3;
+            [
+                rendered.rgb[index],
+                rendered.rgb[index + 1],
+                rendered.rgb[index + 2],
+            ]
+        };
+        assert_eq!(pixel(30, 70), [0, 0, 255], "inside group BBox");
+        assert_eq!(pixel(50, 50), [255, 255, 255], "outside group BBox");
+        assert_eq!(pixel(10, 10), [255, 255, 255], "page corner outside BBox");
+    }
+
+    #[test]
+    fn knockout_group_replaces_prior_fill_alpha() {
+        let form_content = b"1 0 0 rg 0 0 100 100 re f /GS1 gs 0 1 0 rg 0 0 100 100 re f";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_vec(),
+            b"<< /Length 9 >>\nstream\n/Fm Do\nendstream".to_vec(),
+            {
+                let mut stream = format!(
+                    "<< /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true /K true >> /Resources << /ExtGState << /GS1 << /ca 0.5 >> >> >> /Length {} >>\nstream\n{}",
+                    form_content.len(),
+                    String::from_utf8_lossy(form_content)
+                )
+                .into_bytes();
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open knockout group");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render knockout");
+        let index = (50 * rendered.width + 50) * 3;
+        assert_eq!(
+            &rendered.rgb[index..index + 3],
+            &[128, 255, 128],
+            "knockout green 50% over transparent group backdrop"
+        );
+    }
+
+    #[test]
+    fn knockout_group_image_replaces_prior_fill() {
+        let form_content = b"1 0 0 rg 0 0 100 100 re f /GS1 gs q 100 0 0 100 0 0 cm /Im1 Do Q";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_vec(),
+            b"<< /Length 9 >>\nstream\n/Fm Do\nendstream".to_vec(),
+            {
+                let mut stream = format!(
+                    "<< /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true /K true >> /Resources << /ExtGState << /GS1 << /ca 0.5 >> >> /XObject << /Im1 6 0 R >> >> /Length {} >>\nstream\n{}",
+                    form_content.len(),
+                    String::from_utf8_lossy(form_content)
+                )
+                .into_bytes();
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+            {
+                let mut stream =
+                    b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n".to_vec();
+                stream.extend_from_slice(&[0, 255, 0]);
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open knockout image");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render knockout image");
+        let index = (50 * rendered.width + 50) * 3;
+        assert_eq!(
+            &rendered.rgb[index..index + 3],
+            &[128, 255, 128],
+            "knockout image must replace prior opaque red fill"
+        );
+    }
+
+    #[test]
+    fn non_isolated_group_blends_with_page_backdrop() {
+        let form_content = b"/GS1 gs 1 0 0 rg 0 0 100 100 re f";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_vec(),
+            b"<< /Length 32 >>\nstream\n0 0 1 rg 0 0 100 100 re f /Fm Do\nendstream".to_vec(),
+            {
+                let mut stream = format!(
+                    "<< /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I false /K false >> /Resources << /ExtGState << /GS1 << /BM /Multiply >> >> >> /Length {} >>\nstream\n{}",
+                    form_content.len(),
+                    String::from_utf8_lossy(form_content)
+                )
+                .into_bytes();
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open non-isolated group");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render non-isolated group");
+        let index = (50 * rendered.width + 50) * 3;
+        assert_eq!(
+            &rendered.rgb[index..index + 3],
+            &[0, 0, 0],
+            "Multiply red inside non-isolated group must blend with blue page backdrop"
+        );
     }
 }

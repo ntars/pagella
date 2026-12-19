@@ -45,6 +45,7 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 | One binary, no Python | CLI and library are native Rust with no runtime service | `cargo run -p pagella-cli -- --version` |
 | Permissive licensing | Project is MIT; dependencies are audited against an allowlist | `make deny` (`deny.toml`) |
 | Benchmark-first delivery | Every layer is gated by an executable benchmark suite | `make bench` |
+| Reproducible oracle reports | Format-equivalence reports use a frozen schema and deterministic metric ordering | `pagella oracle run --suite smoke --json` · `pagella oracle baseline --baseline corpus/oracle/baseline-smoke.json` |
 
 **Limitations**
 

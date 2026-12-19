@@ -1,0 +1,16 @@
+[package]
+name = "pagella-oracle"
+description = "Format-equivalence oracle adapters and report schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true

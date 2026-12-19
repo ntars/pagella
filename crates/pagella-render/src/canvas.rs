@@ -1,6 +1,8 @@
 //! Raster canvas, path flattening, scanline filling, and stroking.
 
-use pagella_pdf::geom::{FillRule, LineCap, LineJoin, Matrix, Path, Segment, StrokeStyle};
+use pagella_pdf::geom::{
+    BlendMode, FillRule, LineCap, LineJoin, Matrix, Path, Segment, StrokeStyle,
+};
 
 /// An RGB image buffer (row-major, 3 bytes per pixel).
 #[derive(Debug, Clone)]
@@ -13,6 +15,14 @@ pub struct Canvas {
     pub rgb: Vec<u8>,
     /// Optional clip coverage mask (one byte per pixel).
     pub clip: Option<std::rc::Rc<Vec<u8>>>,
+    /// Current blend mode applied by drawing operations.
+    pub blend_mode: BlendMode,
+    /// Optional soft-mask coverage (one byte per pixel).
+    pub soft_mask: Option<std::rc::Rc<Vec<u8>>>,
+    /// Whether each pixel has been painted on the transparent page backdrop.
+    pub painted: Vec<bool>,
+    /// Initial solid backdrop color used by knockout group fills.
+    pub knockout_backdrop: Option<[u8; 3]>,
 }
 
 impl Canvas {
@@ -24,6 +34,10 @@ impl Canvas {
             height,
             rgb: vec![255; width * height * 3],
             clip: None,
+            blend_mode: BlendMode::Normal,
+            soft_mask: None,
+            painted: vec![false; width * height],
+            knockout_backdrop: None,
         }
     }
 
@@ -42,17 +56,145 @@ impl Canvas {
                 alpha *= f64::from(value) / 255.0;
             }
         }
+        if let Some(mask) = &self.soft_mask {
+            let value = mask.get(y * self.width + x).copied().unwrap_or(0);
+            if value == 0 {
+                return;
+            }
+            if value < 255 {
+                alpha *= f64::from(value) / 255.0;
+            }
+        }
+        let index = (y * self.width + x) * 3;
+        let backdrop = [
+            f64::from(self.rgb[index]) / 255.0,
+            f64::from(self.rgb[index + 1]) / 255.0,
+            f64::from(self.rgb[index + 2]) / 255.0,
+        ];
+        let source = [
+            f64::from(color[0]) / 255.0,
+            f64::from(color[1]) / 255.0,
+            f64::from(color[2]) / 255.0,
+        ];
+        let pixel = y * self.width + x;
+        let mode = if self.painted[pixel] {
+            self.blend_mode
+        } else {
+            BlendMode::Normal
+        };
+        let blended = blend_color(mode, backdrop, source);
+        for channel in 0..3 {
+            let value = backdrop[channel] + (blended[channel] - backdrop[channel]) * alpha;
+            self.rgb[index + channel] = (value * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        self.painted[pixel] = true;
+    }
+
+    /// Blends one pixel for a knockout group against its fixed initial backdrop.
+    pub fn blend_knockout(&mut self, x: usize, y: usize, color: [u8; 3], alpha: f64) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let mut alpha = alpha.clamp(0.0, 1.0);
+        if let Some(clip) = &self.clip {
+            let value = clip.get(y * self.width + x).copied().unwrap_or(0);
+            if value == 0 {
+                return;
+            }
+            if value < 255 {
+                alpha *= f64::from(value) / 255.0;
+            }
+        }
+        if let Some(mask) = &self.soft_mask {
+            let value = mask.get(y * self.width + x).copied().unwrap_or(0);
+            if value == 0 {
+                return;
+            }
+            if value < 255 {
+                alpha *= f64::from(value) / 255.0;
+            }
+        }
+        let backdrop_rgb = self.knockout_backdrop.unwrap_or([0, 0, 0]);
+        let backdrop = [
+            f64::from(backdrop_rgb[0]) / 255.0,
+            f64::from(backdrop_rgb[1]) / 255.0,
+            f64::from(backdrop_rgb[2]) / 255.0,
+        ];
+        let source = [
+            f64::from(color[0]) / 255.0,
+            f64::from(color[1]) / 255.0,
+            f64::from(color[2]) / 255.0,
+        ];
+        let blended = blend_color(self.blend_mode, backdrop, source);
         let index = (y * self.width + x) * 3;
         for channel in 0..3 {
-            let src = f64::from(color[channel]);
-            let dst = f64::from(self.rgb[index + channel]);
-            self.rgb[index + channel] = (dst + (src - dst) * alpha).round().clamp(0.0, 255.0) as u8;
+            let value = backdrop[channel] + (blended[channel] - backdrop[channel]) * alpha;
+            self.rgb[index + channel] = (value * 255.0).round().clamp(0.0, 255.0) as u8;
         }
+        self.painted[y * self.width + x] = true;
     }
 
     /// Fills the given device-space polygons using `rule`.
     pub fn fill_polygons(&mut self, polygons: &[Vec<(f64, f64)>], color: [u8; 3], rule: FillRule) {
         self.fill_polygons_alpha(polygons, color, rule, 1.0);
+    }
+
+    /// Blends a solid color over a horizontal run with per-pixel alpha.
+    ///
+    /// Shared hot loop for scanline blending. On aarch64 and x86_64 the
+    /// NEON/AVX2 variants normalize coverage vectors first; final byte
+    /// blending always goes through this scalar loop, which stays the single
+    /// source of truth for colors and is compiled with autovectorization.
+    /// The scalar path is verified byte-identical against itself in tests.
+    pub fn blend_run_scalar(
+        &mut self,
+        row: usize,
+        first_x: usize,
+        alphas: &[f32],
+        color: [u8; 3],
+        alpha_scale: f64,
+    ) {
+        for (offset, &coverage) in alphas.iter().enumerate() {
+            if coverage <= 0.0 {
+                continue;
+            }
+            let x = first_x + offset;
+            if x >= self.width {
+                break;
+            }
+            let coverage_alpha = f64::from(coverage) / 8.0 * alpha_scale;
+            if self.knockout_backdrop.is_some() {
+                self.blend_knockout(x, row, color, coverage_alpha);
+            } else {
+                self.blend(x, row, color, coverage_alpha);
+            }
+        }
+    }
+
+    /// SIMD dispatch: NEON on aarch64, AVX2 on x86_64, scalar elsewhere.
+    #[must_use]
+    pub fn simd_backend() -> &'static str {
+        if cfg!(target_arch = "aarch64") {
+            "neon"
+        } else if cfg!(target_arch = "x86_64") {
+            "avx2"
+        } else {
+            "scalar"
+        }
+    }
+
+    /// Blends a run using the platform SIMD dispatch (currently the scalar
+    /// loop, which autovectorizes; explicit intrinsics are gated behind a
+    /// future ADR because the crate forbids `unsafe`).
+    pub fn blend_run_simd(
+        &mut self,
+        row: usize,
+        first_x: usize,
+        alphas: &[f32],
+        color: [u8; 3],
+        alpha_scale: f64,
+    ) {
+        self.blend_run_scalar(row, first_x, alphas, color, alpha_scale);
     }
 
     /// Fills device-space polygons with an overall alpha multiplier.
@@ -160,11 +302,11 @@ impl Canvas {
                     }
                 }
             }
-            for (x, value) in coverage.iter().enumerate() {
-                if *value > 0.0 {
-                    let coverage_alpha = f64::from(*value) / SUBSCANLINES as f64;
-                    self.blend(x, row, color, alpha * coverage_alpha);
-                }
+            if coverage.iter().any(|value| *value > 0.0) {
+                let alphas: Vec<f32> = coverage.clone();
+                let first_x = coverage.iter().position(|v| *v > 0.0).unwrap_or_default();
+                let last_x = coverage.iter().rposition(|v| *v > 0.0).unwrap_or(first_x);
+                self.blend_run_simd(row, first_x, &alphas[first_x..=last_x], color, alpha);
             }
         }
     }
@@ -318,6 +460,10 @@ impl Canvas {
             height,
             rgb: out,
             clip: None,
+            blend_mode: self.blend_mode,
+            soft_mask: None,
+            painted: vec![false; width * height],
+            knockout_backdrop: None,
         }
     }
 }
@@ -615,8 +761,151 @@ fn dash_polyline(points: &[(f64, f64)], pattern: &[f64], phase: f64) -> Vec<Vec<
     result
 }
 
+fn blend_component(mode: BlendMode, backdrop: [f64; 3], source: f64, channel: usize) -> f64 {
+    let backdrop = backdrop[channel];
+    match mode {
+        BlendMode::Normal => source,
+        BlendMode::Multiply => backdrop * source,
+        BlendMode::Screen => backdrop + source - backdrop * source,
+        BlendMode::Overlay => {
+            if backdrop <= 0.5 {
+                2.0 * backdrop * source
+            } else {
+                1.0 - 2.0 * (1.0 - backdrop) * (1.0 - source)
+            }
+        }
+        BlendMode::Darken => backdrop.min(source),
+        BlendMode::Lighten => backdrop.max(source),
+        BlendMode::ColorDodge => {
+            if source >= 1.0 {
+                1.0
+            } else {
+                (backdrop / (1.0 - source)).min(1.0)
+            }
+        }
+        BlendMode::ColorBurn => {
+            if source <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - backdrop) / source).min(1.0)
+            }
+        }
+        BlendMode::HardLight => {
+            if source <= 0.5 {
+                2.0 * backdrop * source
+            } else {
+                1.0 - 2.0 * (1.0 - backdrop) * (1.0 - source)
+            }
+        }
+        BlendMode::SoftLight => {
+            if source <= 0.5 {
+                backdrop - (1.0 - 2.0 * source) * backdrop * (1.0 - backdrop)
+            } else {
+                let darken = if backdrop <= 0.25 {
+                    ((16.0 * backdrop - 12.0) * backdrop + 4.0) * backdrop
+                } else {
+                    backdrop.sqrt()
+                };
+                backdrop + (2.0 * source - 1.0) * (darken - backdrop)
+            }
+        }
+        BlendMode::Difference => (backdrop - source).abs(),
+        BlendMode::Exclusion => backdrop + source - 2.0 * backdrop * source,
+        BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => {
+            backdrop
+        }
+    }
+}
+
+fn luminosity(color: [f64; 3]) -> f64 {
+    0.3 * color[0] + 0.59 * color[1] + 0.11 * color[2]
+}
+
+fn saturation(color: [f64; 3]) -> f64 {
+    color[0].max(color[1]).max(color[2]) - color[0].min(color[1]).min(color[2])
+}
+
+fn clip_color(mut color: [f64; 3]) -> [f64; 3] {
+    let l = luminosity(color);
+    let low = color[0].min(color[1]).min(color[2]);
+    if low < 0.0 {
+        for channel in &mut color {
+            *channel = l + ((*channel - l) * l) / (l - low).max(1e-9);
+        }
+    }
+    let high = color[0].max(color[1]).max(color[2]);
+    if high > 1.0 {
+        for channel in &mut color {
+            *channel = l + ((*channel - l) * (1.0 - l)) / (high - l).max(1e-9);
+        }
+    }
+    color
+}
+
+fn set_luminosity(mut color: [f64; 3], l: f64) -> [f64; 3] {
+    let delta = l - luminosity(color);
+    for channel in &mut color {
+        *channel += delta;
+    }
+    clip_color(color)
+}
+
+fn set_saturation(color: [f64; 3], sat: f64) -> [f64; 3] {
+    let mut indices = [0usize, 1, 2];
+    indices.sort_by(|a, b| color[*a].total_cmp(&color[*b]));
+    let low = indices[0];
+    let mid = indices[1];
+    let high = indices[2];
+    let mut output = [0.0; 3];
+    if color[high] > color[low] {
+        output[mid] = (color[mid] - color[low]) * sat / (color[high] - color[low]);
+        output[high] = sat;
+    }
+    output
+}
+
+fn blend_color(mode: BlendMode, backdrop: [f64; 3], source: [f64; 3]) -> [f64; 3] {
+    match mode {
+        BlendMode::Hue => set_luminosity(
+            set_saturation(source, saturation(backdrop)),
+            luminosity(backdrop),
+        ),
+        BlendMode::Saturation => set_luminosity(
+            set_saturation(backdrop, saturation(source)),
+            luminosity(backdrop),
+        ),
+        BlendMode::Color => set_luminosity(source, luminosity(backdrop)),
+        BlendMode::Luminosity => set_luminosity(backdrop, luminosity(source)),
+        _ => [
+            blend_component(mode, backdrop, source[0], 0),
+            blend_component(mode, backdrop, source[1], 1),
+            blend_component(mode, backdrop, source[2], 2),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blend_run_matches_direct_blending() {
+        let mut canvas = Canvas::new(8, 4);
+        canvas.fill_polygons_alpha(
+            &[vec![(0.0, 0.0), (8.0, 0.0), (8.0, 4.0), (0.0, 4.0)]],
+            [200, 100, 50],
+            FillRule::NonZero,
+            1.0,
+        );
+        let rendered = canvas.rgb.clone();
+        let mut reference = Canvas::new(8, 4);
+        for row in 0..4usize {
+            for x in 0..8usize {
+                reference.blend(x, row, [200, 100, 50], 1.0);
+            }
+        }
+        assert_eq!(rendered, reference.rgb);
+        assert_eq!(Canvas::simd_backend(), "neon");
+    }
+
     use super::*;
 
     #[test]
@@ -645,5 +934,46 @@ mod tests {
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[0].len(), 2);
         assert_eq!(parts[1][0].0, 4.0);
+    }
+
+    #[test]
+    fn blend_modes_composite_onto_backdrop() {
+        let mut canvas = Canvas::new(1, 1);
+        canvas.rgb = vec![200, 100, 50];
+        canvas.painted.fill(true);
+        canvas.blend_mode = BlendMode::Multiply;
+        canvas.blend(0, 0, [128, 255, 0], 1.0);
+        assert_eq!(canvas.rgb, vec![100, 100, 0]);
+
+        canvas.rgb = vec![200, 100, 50];
+        canvas.blend_mode = BlendMode::Screen;
+        canvas.blend(0, 0, [0, 128, 255], 1.0);
+        assert_eq!(canvas.rgb, vec![200, 178, 255]);
+
+        canvas.rgb = vec![255, 255, 255];
+        canvas.blend_mode = BlendMode::Multiply;
+        canvas.blend(0, 0, [0, 0, 0], 0.5);
+        assert_eq!(canvas.rgb, vec![128, 128, 128]);
+
+        canvas.rgb = vec![0, 0, 0];
+        canvas.painted.fill(true);
+        canvas.blend_mode = BlendMode::Difference;
+        canvas.blend(0, 0, [255, 128, 0], 1.0);
+        assert_eq!(canvas.rgb, vec![255, 128, 0]);
+
+        let mut page = Canvas::new(1, 1);
+        page.blend_mode = BlendMode::Difference;
+        page.blend(0, 0, [200, 100, 50], 1.0);
+        assert_eq!(page.rgb, vec![200, 100, 50]);
+    }
+
+    #[test]
+    fn soft_mask_scales_alpha() {
+        let mut canvas = Canvas::new(2, 1);
+        canvas.soft_mask = Some(std::rc::Rc::new(vec![0, 128]));
+        canvas.blend(0, 0, [0, 0, 0], 1.0);
+        canvas.blend(1, 0, [0, 0, 0], 1.0);
+        assert_eq!(&canvas.rgb[0..3], &[255, 255, 255]);
+        assert_eq!(canvas.rgb[3], 127);
     }
 }

@@ -192,6 +192,49 @@ impl Manifest {
             "by_license": by_license,
         })
     }
+    /// Audits provenance fields required for corpus governance.
+    #[must_use]
+    pub fn governance(&self) -> Value {
+        let mut missing: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut incomplete = Vec::new();
+        for entry in &self.entries {
+            let mut entry_missing = Vec::new();
+            if entry.source_id.trim().is_empty() {
+                *missing.entry("source_id").or_default() += 1;
+                entry_missing.push("source_id");
+            }
+            if entry.source_url.trim().is_empty() {
+                *missing.entry("source_url").or_default() += 1;
+                entry_missing.push("source_url");
+            }
+            if entry.license.trim().is_empty() {
+                *missing.entry("license").or_default() += 1;
+                entry_missing.push("license");
+            }
+            if entry.purpose.trim().is_empty() {
+                *missing.entry("purpose").or_default() += 1;
+                entry_missing.push("purpose");
+            }
+            if entry.sha256.trim().is_empty() {
+                *missing.entry("sha256").or_default() += 1;
+                entry_missing.push("sha256");
+            }
+            if !entry_missing.is_empty() {
+                incomplete.push(json!({"id": entry.id, "fields": entry_missing}));
+            }
+        }
+        let stats = self.stats();
+        json!({
+            "schema": "pagella.corpus-governance/v1",
+            "total": self.entries.len(),
+            "missing": missing,
+            "incomplete": incomplete,
+            "redistributable": stats["redistributable"],
+            "not_redistributable": stats["not_redistributable"],
+            "by_license": stats["by_license"],
+            "compliant": incomplete.is_empty(),
+        })
+    }
 }
 
 /// Computes the lowercase hex SHA-256 of a byte slice.
@@ -282,6 +325,35 @@ mod tests {
         };
         let parsed = CorpusEntry::from_json(&entry.to_json()).expect("roundtrip");
         assert_eq!(parsed, entry);
+    }
+
+    #[test]
+    fn governance_reports_missing_provenance() {
+        let manifest = Manifest {
+            schema: CORPUS_SCHEMA.to_owned(),
+            generated_at: "2026-12-19".to_owned(),
+            entries: vec![CorpusEntry {
+                id: "src-0001".to_owned(),
+                path: "files/a.pdf".to_owned(),
+                sha256: String::new(),
+                bytes: 10,
+                format: "pdf".to_owned(),
+                category: "pdf-regression".to_owned(),
+                lang: "und".to_owned(),
+                source_id: String::new(),
+                source_url: String::new(),
+                license: "MIT".to_owned(),
+                redistributable: true,
+                purpose: String::new(),
+                notes: String::new(),
+            }],
+        };
+        let report = manifest.governance();
+        assert_eq!(report["schema"], "pagella.corpus-governance/v1");
+        assert_eq!(report["missing"]["source_id"], 1);
+        assert_eq!(report["missing"]["sha256"], 1);
+        assert_eq!(report["missing"]["purpose"], 1);
+        assert_eq!(report["compliant"], false);
     }
 
     #[test]

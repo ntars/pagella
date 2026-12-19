@@ -1,0 +1,1 @@
+{"case_id":"smoke-docx","metrics":{"geometry_max_delta":0.0,"pixel_ssim":0.0,"structural_pages":0.0},"oracle":{"app":"pagella-oracle","build":"smoke","version":"1"},"schema":"pagella-oracle/report@1","sha256":"08f3f3a631c7074fce1ddbe6eaa848e72f81dd8a8b883c8e8c63ae9704f6801e","suite":"smoke","tolerance":1e-06,"verdict":"pass"}

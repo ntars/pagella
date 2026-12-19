@@ -1,0 +1,5 @@
+[
+  {"oracle":{"app":"smoke-fixture","version":"1","build":"stable"},"suite":"smoke","case_id":"smoke-docx","metrics":{"geometry_max_delta":0.0,"pixel_ssim":1.0,"structural_pages":1.0},"verdict":"pass","tolerance":0.000001,"schema":"pagella-oracle/report@1","sha256":"auto"},
+  {"oracle":{"app":"smoke-fixture","version":"1","build":"stable"},"suite":"smoke","case_id":"smoke-xlsx","metrics":{"geometry_max_delta":0.0,"pixel_ssim":1.0,"structural_pages":1.0},"verdict":"pass","tolerance":0.000001,"schema":"pagella-oracle/report@1","sha256":"auto"},
+  {"oracle":{"app":"smoke-fixture","version":"1","build":"stable"},"suite":"smoke","case_id":"smoke-pptx","metrics":{"geometry_max_delta":0.0,"pixel_ssim":1.0,"structural_pages":1.0},"verdict":"pass","tolerance":0.000001,"schema":"pagella-oracle/report@1","sha256":"auto"}
+]

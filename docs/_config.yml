@@ -1,0 +1,9 @@
+title: Pagella
+description: CJK-first document engine in one binary: read, typeset, write, rasterize.
+theme: jekyll-theme-primer
+markdown: kramdown
+exclude:
+  - adr
+include:
+  - index.md
+  - quickstart.md

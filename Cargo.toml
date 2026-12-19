@@ -12,6 +12,7 @@ members = [
     "crates/pagella-render",
     "crates/pagella-bench",
     "crates/pagella-cli",
+    "crates/oracle",
 ]
 default-members = ["crates/pagella-cli"]
 
@@ -25,11 +26,22 @@ authors = ["Pagella contributors"]
 
 [workspace.dependencies]
 pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.2" }
+pagella-oracle = { path = "crates/oracle", version = "1.0.0-alpha.2" }
+roxmltree = "0.20"
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
 pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.2" }
 pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.2" }
 pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.2" }
+pagella-write = { path = "crates/pagella-write", version = "1.0.0-alpha.2" }
+pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.2" }
+pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.2" }
+pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-alpha.2" }
+pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-alpha.2" }
+pagella-understand = { path = "crates/pagella-understand", version = "1.0.0-alpha.2" }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
+rsa = { version = "0.9.10", features = ["sha2", "getrandom"] }
+rand = "0.8.8"
 miniz_oxide = "0.9.1"
 ttf-parser = "0.25.1"
 jpeg-decoder = "0.3.2"
@@ -40,6 +52,7 @@ md5 = "0.7.0"
 aes = "0.8.4"
 cbc = "0.1.2"
 cipher = "0.4.4"
+encoding_rs = "=0.8.35"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

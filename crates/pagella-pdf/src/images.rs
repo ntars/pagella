@@ -7,7 +7,7 @@ use jpeg_decoder::PixelFormat;
 
 use crate::document::Document;
 use crate::filters::decode_stream;
-use crate::geom::{Function, Image};
+use crate::geom::{ColorSpace as CalibratedSpace, Function, Image};
 use crate::object::{Dict, Object};
 
 #[derive(Debug, Clone)]
@@ -29,6 +29,7 @@ enum ColorSpace {
         alternate: Box<ColorSpace>,
         tint: Box<Function>,
     },
+    Calibrated(Box<CalibratedSpace>),
 }
 
 impl ColorSpace {
@@ -40,6 +41,7 @@ impl ColorSpace {
             Self::Indexed { .. } => 1,
             Self::Separation { .. } => 1,
             Self::DeviceN { count, .. } => *count,
+            Self::Calibrated(space) => space.components(),
         }
     }
 }
@@ -225,6 +227,11 @@ fn sample_smask(
     if let Some(color_space) = get(dict, &["ColorSpace", "CS"]) {
         match parse_color_space(document, color_space, resources, 0)? {
             ColorSpace::Gray => {}
+            ColorSpace::Calibrated(space)
+                if matches!(
+                    space.as_ref(),
+                    CalibratedSpace::DeviceGray | CalibratedSpace::CalGray { .. }
+                ) => {}
             _ => return None,
         }
     }
@@ -1154,6 +1161,134 @@ fn resolve_array(document: &Document, object: &Object) -> Vec<f64> {
     }
 }
 
+fn color_space_dict(document: &Document, object: Option<&Object>) -> Option<Dict> {
+    match document.resolve(object?) {
+        Object::Dict(dict) => Some(dict),
+        _ => None,
+    }
+}
+
+fn color_space_numbers(document: &Document, object: Option<&Object>) -> Vec<f64> {
+    if let Some(object) = object {
+        if let Object::Array(items) = document.resolve(object) {
+            return items
+                .iter()
+                .filter_map(|item| document.resolve(item).as_f64())
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn parse_calibrated(document: &Document, kind: &str, items: &[Object]) -> Option<ColorSpace> {
+    let dict = color_space_dict(document, items.get(1));
+    match kind {
+        "CalGray" => {
+            let white = dict
+                .as_ref()
+                .map(|dict| {
+                    let values = color_space_numbers(document, dict.get("WhitePoint"));
+                    if values.len() >= 3 {
+                        [values[0], values[1], values[2]]
+                    } else {
+                        [0.9505, 1.0, 1.089]
+                    }
+                })
+                .unwrap_or([0.9505, 1.0, 1.089]);
+            let gamma = dict
+                .as_ref()
+                .and_then(|dict| {
+                    color_space_numbers(document, dict.get("Gamma"))
+                        .first()
+                        .copied()
+                })
+                .unwrap_or(1.0);
+            Some(ColorSpace::Calibrated(Box::new(CalibratedSpace::CalGray {
+                gamma,
+                white_point: white,
+            })))
+        }
+        "CalRGB" => {
+            let white = dict
+                .as_ref()
+                .map(|dict| {
+                    let values = color_space_numbers(document, dict.get("WhitePoint"));
+                    if values.len() >= 3 {
+                        [values[0], values[1], values[2]]
+                    } else {
+                        [0.9505, 1.0, 1.089]
+                    }
+                })
+                .unwrap_or([0.9505, 1.0, 1.089]);
+            let gamma_values = dict
+                .as_ref()
+                .map(|dict| color_space_numbers(document, dict.get("Gamma")))
+                .unwrap_or_default();
+            let gamma = if gamma_values.len() >= 3 {
+                [gamma_values[0], gamma_values[1], gamma_values[2]]
+            } else {
+                [1.0, 1.0, 1.0]
+            };
+            let matrix_values = dict
+                .as_ref()
+                .map(|dict| color_space_numbers(document, dict.get("Matrix")))
+                .unwrap_or_default();
+            let matrix = if matrix_values.len() >= 9 {
+                [
+                    matrix_values[0],
+                    matrix_values[3],
+                    matrix_values[6],
+                    matrix_values[1],
+                    matrix_values[4],
+                    matrix_values[7],
+                    matrix_values[2],
+                    matrix_values[5],
+                    matrix_values[8],
+                ]
+            } else {
+                [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+            };
+            Some(ColorSpace::Calibrated(Box::new(CalibratedSpace::CalRgb {
+                gamma,
+                matrix,
+                white_point: white,
+            })))
+        }
+        "Lab" => {
+            let white = dict
+                .as_ref()
+                .map(|dict| {
+                    let values = color_space_numbers(document, dict.get("WhitePoint"));
+                    if values.len() >= 3 {
+                        [values[0], values[1], values[2]]
+                    } else {
+                        [0.9642, 1.0, 0.8249]
+                    }
+                })
+                .unwrap_or([0.9642, 1.0, 0.8249]);
+            let range_values = dict
+                .as_ref()
+                .map(|dict| color_space_numbers(document, dict.get("Range")))
+                .unwrap_or_default();
+            let range = if range_values.len() >= 4 {
+                [
+                    range_values[0],
+                    range_values[1],
+                    range_values[2],
+                    range_values[3],
+                ]
+            } else {
+                [-100.0, 100.0, -100.0, 100.0]
+            };
+            Some(ColorSpace::Calibrated(Box::new(CalibratedSpace::Lab {
+                white_point: white,
+                range,
+            })))
+        }
+        _ => None,
+    }
+}
+
 fn parse_color_space(
     document: &Document,
     object: &Object,
@@ -1168,6 +1303,10 @@ fn parse_color_space(
             "DeviceGray" | "G" | "CalGray" => Some(ColorSpace::Gray),
             "DeviceRGB" | "RGB" | "CalRGB" => Some(ColorSpace::Rgb),
             "DeviceCMYK" | "CMYK" => Some(ColorSpace::Cmyk),
+            "Lab" => Some(ColorSpace::Calibrated(Box::new(CalibratedSpace::Lab {
+                white_point: [0.9642, 1.0, 0.8249],
+                range: [-100.0, 100.0, -100.0, 100.0],
+            }))),
             other => {
                 let resources = resources?;
                 let color_spaces = match document.resolve(resources.get("ColorSpace")?) {
@@ -1189,7 +1328,13 @@ fn parse_color_space(
                     let Object::Stream(stream) = stream else {
                         return None;
                     };
-                    match stream.dict.get_int("N").unwrap_or(3) {
+                    let components = stream.dict.get_int("N").unwrap_or(3);
+                    if let Ok(data) = decode_stream(&stream.dict, &stream.data) {
+                        if let Some(space) = crate::geom::parse_icc_color_space(&data, components) {
+                            return Some(ColorSpace::Calibrated(Box::new(space)));
+                        }
+                    }
+                    match components {
                         1 => Some(ColorSpace::Gray),
                         4 => Some(ColorSpace::Cmyk),
                         _ => Some(ColorSpace::Rgb),
@@ -1232,8 +1377,7 @@ fn parse_color_space(
                         tint: Box::new(tint),
                     })
                 }
-                "CalGray" => Some(ColorSpace::Gray),
-                "CalRGB" | "Lab" => Some(ColorSpace::Rgb),
+                "CalGray" | "CalRGB" | "Lab" => parse_calibrated(document, &family, &items),
                 "Pattern" => None,
                 _ => None,
             }
@@ -1298,6 +1442,22 @@ fn to_rgb(color_space: &ColorSpace, values: &[f64]) -> (f64, f64, f64) {
             }
             let outputs = tint.eval_inputs(&inputs);
             to_rgb(alternate, &outputs)
+        }
+        ColorSpace::Calibrated(space) => {
+            let converted;
+            let components = match space.as_ref() {
+                CalibratedSpace::Lab { range, .. } => {
+                    let l = values.first().copied().unwrap_or(0.0) * 100.0;
+                    let a =
+                        range[0] + values.get(1).copied().unwrap_or(0.0) * (range[1] - range[0]);
+                    let b =
+                        range[2] + values.get(2).copied().unwrap_or(0.0) * (range[3] - range[2]);
+                    converted = [l, a, b];
+                    &converted[..]
+                }
+                _ => values,
+            };
+            space.to_color(components).to_rgb()
         }
         ColorSpace::Indexed {
             base,

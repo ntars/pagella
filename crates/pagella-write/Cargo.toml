@@ -10,3 +10,14 @@ authors.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+pagella-ir.workspace = true
+pagella-typeset.workspace = true
+pagella-pdf.workspace = true
+rsa.workspace = true
+ttf-parser.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

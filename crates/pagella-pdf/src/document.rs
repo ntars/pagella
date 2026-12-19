@@ -172,6 +172,30 @@ impl Document {
         self.xref.len()
     }
 
+    /// Returns all known object numbers in ascending order.
+    #[must_use]
+    pub fn object_numbers(&self) -> Vec<u32> {
+        let mut numbers: Vec<u32> = self.xref.keys().copied().collect();
+        numbers.sort_unstable();
+        numbers
+    }
+
+    /// Returns the generation number of an objects' xref entry.
+    #[must_use]
+    pub fn object_generation(&self, num: u32) -> Option<u16> {
+        match self.xref.get(&num) {
+            Some(XrefEntry::InUse { generation, .. }) => Some(*generation),
+            Some(XrefEntry::Compressed { .. }) => Some(0),
+            Some(XrefEntry::Free) | None => None,
+        }
+    }
+
+    /// Returns `true` when the document declares an encryption dictionary.
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.encryption.is_some()
+    }
+
     /// Loads an indirect object by number.
     pub fn get_object(&self, num: u32) -> Result<Object, PdfError> {
         self.get_object_depth(num, 0)
@@ -294,20 +318,32 @@ impl Document {
 
     /// Walks the page tree and returns all pages.
     pub fn pages(&self) -> Result<Vec<Page>, PdfError> {
+        Ok(self
+            .pages_with_refs()?
+            .into_iter()
+            .map(|(_, page)| page)
+            .collect())
+    }
+
+    /// Walks the page tree and returns each page together with its indirect
+    /// object reference when present.
+    pub fn pages_with_refs(&self) -> Result<Vec<(Option<ObjRef>, Page)>, PdfError> {
         let catalog = self.catalog()?;
         let pages_root = catalog
             .get("Pages")
             .ok_or_else(|| PdfError::NotFound("page tree (/Pages)".to_owned()))?;
         let mut pages = Vec::new();
+        let mut refs = Vec::new();
         let mut visited = HashSet::new();
         self.walk_pages(
             pages_root,
             &Inherited::default(),
             &mut pages,
+            &mut refs,
             &mut visited,
             0,
         );
-        Ok(pages)
+        Ok(refs.into_iter().zip(pages).collect())
     }
 
     /// Returns the number of pages.
@@ -320,6 +356,7 @@ impl Document {
         node: &Object,
         inherited: &Inherited,
         out: &mut Vec<Page>,
+        refs: &mut Vec<Option<ObjRef>>,
         visited: &mut HashSet<u32>,
         depth: usize,
     ) {
@@ -379,7 +416,7 @@ impl Document {
         if is_page_tree {
             if let Some(kids) = kids {
                 for kid in &kids {
-                    self.walk_pages(kid, &inherited, out, visited, depth + 1);
+                    self.walk_pages(kid, &inherited, out, refs, visited, depth + 1);
                 }
             }
             return;
@@ -412,6 +449,7 @@ impl Document {
             }
         }
 
+        refs.push(node.as_ref());
         out.push(Page {
             index: out.len(),
             dict: dict.clone(),

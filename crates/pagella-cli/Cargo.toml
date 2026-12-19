@@ -13,13 +13,22 @@ workspace = true
 
 [dependencies]
 pagella-bench.workspace = true
+pagella-docx.workspace = true
+pagella-epub.workspace = true
 pagella-ir.workspace = true
+pagella-ofd.workspace = true
+pagella-oracle.workspace = true
 pagella-pdf.workspace = true
 pagella-render.workspace = true
-
-[dev-dependencies]
+pagella-typeset.workspace = true
+pagella-understand.workspace = true
+pagella-write.workspace = true
 serde_json.workspace = true
 
 [[bin]]
 name = "pagella"
 path = "src/main.rs"
+
+[dev-dependencies]
+jpeg-decoder.workspace = true
+zip.workspace = true

@@ -68,10 +68,15 @@ pub fn draw_image(
                 continue;
             }
             let alpha_f = f64::from(alpha) / 255.0 * overall_alpha;
-            if image.is_mask {
-                canvas.blend(pixel_x, pixel_y, fill_rgb, alpha_f);
+            let color = if image.is_mask {
+                fill_rgb
             } else {
-                canvas.blend(pixel_x, pixel_y, [red, green, blue], alpha_f);
+                [red, green, blue]
+            };
+            if canvas.knockout_backdrop.is_some() {
+                canvas.blend_knockout(pixel_x, pixel_y, color, alpha_f);
+            } else {
+                canvas.blend(pixel_x, pixel_y, color, alpha_f);
             }
         }
     }

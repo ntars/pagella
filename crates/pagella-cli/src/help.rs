@@ -18,25 +18,55 @@ pub struct CommandSpec {
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "render",
-        usage: "pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>] [--password <pw>]",
+        usage: "pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>] [--format png|jpeg|raw] [--quality <1-100>] [--password <pw>]",
         summary: "Rasterize PDF pages to images.",
         milestone: "M1",
         options: &[
             ("-o, --output <dir>", "Output directory for page images."),
             ("--dpi <n>", "Rasterization resolution (default 150)."),
             ("--page <n>", "Render only the 1-based page number <n>."),
+            (
+                "--format <fmt>",
+                "Output format: png (default), jpeg (.jpg), or raw 8-bit RGB (.rgb).",
+            ),
+            (
+                "--quality <1-100>",
+                "JPEG quality for `--format jpeg` (default 85).",
+            ),
+            ("--password <pw>", "Password for encrypted PDFs."),
+        ],
+    },
+    CommandSpec {
+        name: "text",
+        usage: "pagella text <in.pdf> [--page <n>] [--json] [--password <pw>]",
+        summary: "Extract text runs with page-space coordinates.",
+        milestone: "M2",
+        options: &[
+            ("--page <n>", "Extract only the 1-based page number <n>."),
+            (
+                "--json",
+                "Emit pagella.text/v1 JSON with spans and coordinates.",
+            ),
             ("--password <pw>", "Password for encrypted PDFs."),
         ],
     },
     CommandSpec {
         name: "diff",
-        usage: "pagella diff <reference.png> <actual.png> [--threshold <n>] [--min-ssim <x>]",
+        usage: "pagella diff <reference.png> <actual.png> [--threshold <n>] [--min-ssim <x>] [--regions] [--heatmap]",
         summary: "Compare two rendered PNG images (SSIM and pixel difference).",
         milestone: "M1",
         options: &[
             (
                 "--threshold <n>",
                 "Per-channel difference threshold (default 16).",
+            ),
+            (
+                "--regions",
+                "Print changed-pixel bounding-box regions (merge gap 4).",
+            ),
+            (
+                "--heatmap",
+                "Print an 8x8-cell ASCII heatmap of changed pixels.",
             ),
             (
                 "--min-ssim <x>",
@@ -55,13 +85,30 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "math",
+        usage: "pagella math <expr> -o <out.pdf> [--math latex|omml]",
+        summary: "Typeset a LaTeX or OMML formula and write a PDF.",
+        milestone: "M4",
+        options: &[
+            ("-o, --output <file>", "Output PDF file."),
+            (
+                "--math <mode>",
+                "Formula input syntax: latex (default) or omml.",
+            ),
+        ],
+    },
+    CommandSpec {
         name: "ocr",
-        usage: "pagella ocr <scan.pdf> -o <out.md> [--lang <tag>]",
+        usage: "pagella ocr <scan.pdf|ocr.json> -o <out.md> [--lang <tag>] [--coordinates]",
         summary: "Run layout analysis and OCR on scanned documents.",
         milestone: "M5",
         options: &[
-            ("-o, --output <file>", "Output file."),
+            ("-o, --output <file>", "Markdown output file."),
             ("--lang <tag>", "Language hint, e.g. zh or en."),
+            (
+                "--coordinates",
+                "Include HTML bbox comments in Markdown output.",
+            ),
         ],
     },
     CommandSpec {
@@ -70,20 +117,45 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Apply structured edits to a PDF and save the result.",
         milestone: "M2",
         options: &[
-            ("--ops <file>", "Edit operations as JSON."),
+            (
+                "--ops <file>",
+                "Edit operations as JSON (info, remove_info, xmp, remove_xmp, rotate, pages, form, insert, annotations, text_block, replace_text, remove_text, image, attach, detach).",
+            ),
             ("-o, --output <file>", "Output file."),
-            ("--reflow <mode>", "Reflow mode (default off)."),
+            (
+                "--reflow <mode>",
+                "Replacement fit check: off (default), error, or shrink.",
+            ),
         ],
     },
     CommandSpec {
         name: "sign",
-        usage: "pagella sign <in.pdf> --cert <key.p12> -o <out.pdf>",
+        usage: "pagella sign <in.pdf> --cert <cert.pem> --key <key.pem> [--digest sha256|sha512] [--pss] -o <out.pdf>",
         summary: "Apply a PAdES digital signature.",
         milestone: "M2",
         options: &[
-            ("--cert <file>", "PKCS#12 certificate bundle."),
+            ("--cert <file>", "PEM/DER certificate."),
+            ("--key <file>", "PEM/DER RSA private key."),
             ("-o, --output <file>", "Output file."),
             ("--visible", "Add a visible signature widget."),
+            (
+                "--digest <name>",
+                "CMS digest algorithm: sha256 or sha512 (default sha256).",
+            ),
+        ],
+    },
+    CommandSpec {
+        name: "tag",
+        usage: "pagella tag <in.pdf> -o <out.pdf> [--lang <tag>] [--line-tolerance <pt>]",
+        summary: "Add a PDF/UA structure tree and accessibility entries.",
+        milestone: "M6+",
+        options: &[
+            ("-o, --output <file>", "Output file."),
+            ("--lang <tag>", "Document language (default zh-CN)."),
+            (
+                "--line-tolerance <pt>",
+                "Y tolerance for grouping text lines (default 4).",
+            ),
         ],
     },
     CommandSpec {
@@ -112,10 +184,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "models",
-        usage: "pagella models pull <name>",
+        usage: "pagella models <pull|verify|inspect> <name> [--manifest <file>] [--cache-dir <dir>] [--source <path>]",
         summary: "Manage local OCR / layout model weights.",
         milestone: "M5",
-        options: &[("pull <name>", "Download and verify a model by name.")],
+        options: &[
+            ("pull <name>", "Download/copy and verify a model by name."),
+            (
+                "verify <name>",
+                "Recheck a cached model hash and print its license.",
+            ),
+            ("--manifest <file>", "TSV model manifest."),
+            ("--cache-dir <dir>", "Local model cache directory."),
+            ("--source <path>", "Override local model source path."),
+        ],
     },
     CommandSpec {
         name: "bench",
@@ -127,6 +208,44 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--json", "Emit one-line JSON on stdout."),
             ("--pretty", "Emit pretty-printed JSON on stdout."),
             ("--list", "List registered suites."),
+        ],
+    },
+    CommandSpec {
+        name: "oracle",
+        usage: "pagella oracle list | pagella oracle run --suite <name> --json | pagella oracle verify --case <sha> [--manifest <file>]",
+        summary: "Run format-equivalence oracle adapters and verify corpus manifests.",
+        milestone: "M0",
+        options: &[
+            ("list", "List registered suites."),
+            ("run --suite <name>", "Run a suite and emit reports."),
+            (
+                "verify --case <sha>",
+                "Check a corpus case license and hash record.",
+            ),
+            (
+                "diff --kind <docx|xlsx|pptx>",
+                "Compare two structured artifacts.",
+            ),
+            ("--golden <file>", "Golden artifact for diff."),
+            ("--actual <file>", "Actual artifact for diff."),
+            ("--json", "Emit JSON on stdout."),
+            (
+                "--manifest <file>",
+                "Corpus manifest for verify (default corpus/oracle/manifest.json).",
+            ),
+        ],
+    },
+    CommandSpec {
+        name: "sbom",
+        usage: "pagella sbom [--lock <Cargo.lock>] [-o <bom.json>]",
+        summary: "Generate a CycloneDX SBOM from Cargo.lock.",
+        milestone: "M0",
+        options: &[
+            ("--lock <file>", "Cargo.lock path (default Cargo.lock)."),
+            (
+                "-o, --output <file>",
+                "Write JSON to file instead of stdout.",
+            ),
         ],
     },
     CommandSpec {

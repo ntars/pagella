@@ -8,6 +8,26 @@ use crate::geom::Matrix;
 use crate::lexer::{Lexer, Token};
 use crate::object::{Dict, Object};
 
+/// Legacy predefined CMap families with multibyte encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LegacyCmap {
+    /// Not a legacy multibyte predefined CMap.
+    #[default]
+    None,
+    /// `GBK-EUC-H` / `GBK-EUC-V` and related GBK encodings.
+    Gbk,
+    /// `90ms-RKSJ-H` / `90ms-RKSJ-V` and related Shift-JIS encodings.
+    ShiftJis,
+    /// `B5pc-H` / `ETen-B5-H` / `HKscs-B5-H` and related Big5 encodings.
+    Big5,
+    /// `KSC-EUC-H` / `KSCpc-EUC-H` and related EUC-KR encodings.
+    EucKr,
+    /// `KSCms-UHC-H` / `KSCms-UHC-HW` Unified Hangul Code encodings.
+    UhC,
+    /// `Uni*-UTF8-H/V` predefined UTF-8 Unicode CMaps.
+    Utf8,
+}
+
 /// The kind of embedded font program carried by a font dictionary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramKind {
@@ -58,6 +78,10 @@ pub struct Font {
     pub wmode: u8,
     /// CMap codespace ranges as raw big-endian low/high byte strings.
     pub cmap_code_ranges: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Byte width (2 for UCS-2/UTF-16, 4 for UTF-32) for predefined Unicode CMaps.
+    pub unicode_cmap_width: u8,
+    /// Legacy multibyte predefined CMap family when applicable.
+    pub legacy_cmap: LegacyCmap,
     /// CMap CID ranges `(low, high, starting_cid)`.
     pub cid_ranges: Vec<(u32, u32, u32)>,
     /// CMap individual code-to-CID mappings.
@@ -99,6 +123,8 @@ impl Font {
                     if name == "Identity-V" || name.ends_with("-V") {
                         font.wmode = 1;
                     }
+                    font.unicode_cmap_width = predefined_unicode_cmap_width(&name);
+                    font.legacy_cmap = predefined_legacy_cmap(&name);
                     font.base_encoding = Some(name);
                 }
                 Object::Stream(stream) => {
@@ -297,6 +323,42 @@ impl Font {
         if !self.is_cid {
             return bytes.iter().map(|byte| u32::from(*byte)).collect();
         }
+        if self.legacy_cmap != LegacyCmap::None && self.cmap_code_ranges.is_empty() {
+            return decode_legacy_codes(bytes, self.legacy_cmap);
+        }
+        if self.unicode_cmap_width == 4 {
+            return bytes
+                .chunks(4)
+                .map(|chunk| {
+                    let mut value = 0u32;
+                    for &byte in chunk {
+                        value = (value << 8) | u32::from(byte);
+                    }
+                    value
+                })
+                .collect();
+        }
+        if self.unicode_cmap_width == 2 {
+            let mut codes = Vec::with_capacity(bytes.len().div_ceil(2));
+            let mut index = 0usize;
+            while index + 1 < bytes.len() {
+                let unit = (u32::from(bytes[index]) << 8) | u32::from(bytes[index + 1]);
+                index += 2;
+                if (0xD800..=0xDBFF).contains(&unit) && index + 1 < bytes.len() {
+                    let low = (u32::from(bytes[index]) << 8) | u32::from(bytes[index + 1]);
+                    if (0xDC00..=0xDFFF).contains(&low) {
+                        index += 2;
+                        codes.push(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+                        continue;
+                    }
+                }
+                codes.push(unit);
+            }
+            if index < bytes.len() {
+                codes.push(u32::from(bytes[index]));
+            }
+            return codes;
+        }
         if self.cmap_code_ranges.is_empty() {
             return bytes
                 .chunks(2)
@@ -414,11 +476,123 @@ impl Font {
                 _ => {}
             }
         }
+        if self.unicode_cmap_width > 0 {
+            if let Some(ch) = char::from_u32(code) {
+                return Some(ch);
+            }
+        }
+        if self.legacy_cmap == LegacyCmap::Utf8 {
+            return char::from_u32(code);
+        }
+        if self.legacy_cmap != LegacyCmap::None {
+            let encoding = match self.legacy_cmap {
+                LegacyCmap::Gbk => encoding_rs::GBK,
+                LegacyCmap::ShiftJis => encoding_rs::SHIFT_JIS,
+                LegacyCmap::Big5 => encoding_rs::BIG5,
+                LegacyCmap::EucKr | LegacyCmap::UhC => encoding_rs::EUC_KR,
+                LegacyCmap::None | LegacyCmap::Utf8 => unreachable!(),
+            };
+            let bytes = if code <= 0xFF {
+                vec![code as u8]
+            } else {
+                vec![((code >> 8) & 0xFF) as u8, (code & 0xFF) as u8]
+            };
+            let (decoded, _, _) = encoding.decode(&bytes);
+            if let Some(ch) = decoded.chars().next() {
+                return Some(ch);
+            }
+        }
         if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
             char::from_u32(code)
         } else {
             None
         }
+    }
+}
+
+fn predefined_legacy_cmap(name: &str) -> LegacyCmap {
+    match name {
+        "GBK-EUC-H" | "GBK-EUC-V" | "GBKp-EUC-H" | "GBKp-EUC-V" => LegacyCmap::Gbk,
+        "90ms-RKSJ-H" | "90ms-RKSJ-V" | "90msp-RKSJ-H" | "90msp-RKSJ-V" | "90pv-RKSJ-H"
+        | "90pv-RKSJ-V" | "83pv-RKSJ-H" | "83pv-RKSJ-V" => LegacyCmap::ShiftJis,
+        "B5pc-H" | "B5pc-V" | "ETen-B5-H" | "ETen-B5-V" | "ETenms-B5-H" | "ETenms-B5-V"
+        | "HKscs-B5-H" | "HKscs-B5-V" => LegacyCmap::Big5,
+        "KSC-EUC-H" | "KSC-EUC-V" | "KSCpc-EUC-H" | "KSCpc-EUC-V" => LegacyCmap::EucKr,
+        "KSCms-UHC-H" | "KSCms-UHC-V" | "KSCms-UHC-HW" | "KSCms-UHC-HV" => LegacyCmap::UhC,
+        "Uni-Utf8-H" | "Uni-Utf8-V" | "UniJIS-UTF8-H" | "UniJIS-UTF8-V" | "UniGB-UTF8-H"
+        | "UniGB-UTF8-V" | "UniCNS-UTF8-H" | "UniCNS-UTF8-V" | "UniKS-UTF8-H" | "UniKS-UTF8-V" => {
+            LegacyCmap::Utf8
+        }
+        _ => LegacyCmap::None,
+    }
+}
+
+fn decode_legacy_codes(bytes: &[u8], encoding: LegacyCmap) -> Vec<u32> {
+    if encoding == LegacyCmap::Utf8 {
+        return String::from_utf8_lossy(bytes)
+            .chars()
+            .map(u32::from)
+            .collect();
+    }
+    let mut codes = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let first = bytes[index];
+        let second = bytes.get(index + 1).copied();
+        let pair = || second.map(|value| (u32::from(first) << 8) | u32::from(value));
+        let (width, code) = match encoding {
+            LegacyCmap::Gbk if (0x81..=0xFE).contains(&first) && second.is_some() => {
+                (2, pair().unwrap_or(0))
+            }
+            LegacyCmap::ShiftJis
+                if ((0x81..=0x9F).contains(&first) || (0xE0..=0xFC).contains(&first))
+                    && second.is_some() =>
+            {
+                (2, pair().unwrap_or(0))
+            }
+            LegacyCmap::Big5
+                if (0x81..=0xFE).contains(&first)
+                    && second.is_some_and(|value| {
+                        (0x40..=0x7E).contains(&value) || (0xA1..=0xFE).contains(&value)
+                    }) =>
+            {
+                (2, pair().unwrap_or(0))
+            }
+            LegacyCmap::EucKr
+                if (0xA1..=0xFE).contains(&first)
+                    && second.is_some_and(|value| (0xA1..=0xFE).contains(&value)) =>
+            {
+                (2, pair().unwrap_or(0))
+            }
+            LegacyCmap::UhC
+                if (0x81..=0xFE).contains(&first)
+                    && second.is_some_and(|value| {
+                        (0x41..=0x5A).contains(&value)
+                            || (0x61..=0x7A).contains(&value)
+                            || (0x81..=0xFE).contains(&value)
+                    }) =>
+            {
+                (2, pair().unwrap_or(0))
+            }
+            LegacyCmap::None | LegacyCmap::Utf8 => (1, u32::from(first)),
+            _ => (1, u32::from(first)),
+        };
+        codes.push(code);
+        index += width;
+    }
+    codes
+}
+
+fn predefined_unicode_cmap_width(name: &str) -> u8 {
+    if !name.starts_with("Uni") {
+        return 0;
+    }
+    if name.contains("-UTF32") {
+        4
+    } else if name.contains("-UTF16") || name.contains("-UCS2") {
+        2
+    } else {
+        0
     }
 }
 
@@ -1036,6 +1210,90 @@ mod tests {
         assert_eq!(font.vertical_metrics(32), (-1000.0, 500.0, 880.0));
         font.vertical_metrics.insert(32, (-900.0, 400.0, 800.0));
         assert_eq!(font.vertical_metrics(32), (-900.0, 400.0, 800.0));
+    }
+
+    #[test]
+    fn predefined_unicode_cmap_decodes_codes_and_unicode() {
+        let font = Font {
+            is_cid: true,
+            unicode_cmap_width: predefined_unicode_cmap_width("UniJIS-UTF16-V"),
+            ..Font::default()
+        };
+        assert_eq!(
+            font.decode_codes(&[0x30, 0x42, 0xD8, 0x3D, 0xDE, 0x00]),
+            vec![0x3042, 0x1F600]
+        );
+        assert_eq!(font.unicode_for_code(0x3042), Some('あ'));
+        let ucs2 = Font {
+            is_cid: true,
+            unicode_cmap_width: predefined_unicode_cmap_width("UniJIS-UCS2-H"),
+            ..Font::default()
+        };
+        assert_eq!(
+            ucs2.decode_codes(&[0x30, 0x6B, 0x30, 0x70]),
+            vec![0x306B, 0x3070]
+        );
+        assert_eq!(ucs2.unicode_for_code(0x6B), Some('k'));
+        let utf32 = Font {
+            is_cid: true,
+            unicode_cmap_width: predefined_unicode_cmap_width("UniGB-UTF32-H"),
+            ..Font::default()
+        };
+        assert_eq!(utf32.decode_codes(&[0x00, 0x00, 0x4E, 0x2D]), vec![0x4E2D]);
+    }
+
+    #[test]
+    fn legacy_predefined_cmap_decodes_and_maps_unicode() {
+        let gbk = Font {
+            is_cid: true,
+            legacy_cmap: predefined_legacy_cmap("GBK-EUC-H"),
+            ..Font::default()
+        };
+        assert_eq!(
+            gbk.decode_codes(&[0x41, 0xD6, 0xD0, 0xCE, 0xC4]),
+            vec![0x41, 0xD6D0, 0xCEC4]
+        );
+        assert_eq!(gbk.unicode_for_code(0xD6D0), Some('中'));
+        let shift_jis = Font {
+            is_cid: true,
+            legacy_cmap: predefined_legacy_cmap("90ms-RKSJ-V"),
+            ..Font::default()
+        };
+        assert_eq!(
+            shift_jis.decode_codes(&[0x82, 0xA0, 0x41, 0xB1]),
+            vec![0x82A0, 0x41, 0xB1]
+        );
+        assert_eq!(shift_jis.unicode_for_code(0x82A0), Some('あ'));
+        let big5 = Font {
+            is_cid: true,
+            legacy_cmap: predefined_legacy_cmap("ETen-B5-H"),
+            ..Font::default()
+        };
+        assert_eq!(big5.decode_codes(&[0x41, 0xA4, 0xA4]), vec![0x41, 0xA4A4]);
+        assert_eq!(big5.unicode_for_code(0xA4A4), Some('中'));
+        let euc_kr = Font {
+            is_cid: true,
+            legacy_cmap: predefined_legacy_cmap("KSC-EUC-H"),
+            ..Font::default()
+        };
+        assert_eq!(euc_kr.decode_codes(&[0xB0, 0xA1, 0x41]), vec![0xB0A1, 0x41]);
+        assert_eq!(euc_kr.unicode_for_code(0xB0A1), Some('가'));
+        let uhc = Font {
+            is_cid: true,
+            legacy_cmap: predefined_legacy_cmap("KSCms-UHC-H"),
+            ..Font::default()
+        };
+        assert_eq!(uhc.decode_codes(&[0x81, 0x41, 0x41]), vec![0x8141, 0x41]);
+        let utf8 = Font {
+            is_cid: true,
+            legacy_cmap: predefined_legacy_cmap("Uni-Utf8-H"),
+            ..Font::default()
+        };
+        assert_eq!(
+            utf8.decode_codes(&[0xE4, 0xB8, 0xAD, 0x41]),
+            vec![0x4E2D, 0x41]
+        );
+        assert_eq!(utf8.unicode_for_code(0x4E2D), Some('中'));
     }
 
     #[test]

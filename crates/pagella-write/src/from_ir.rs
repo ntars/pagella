@@ -1,0 +1,1647 @@
+//! Minimal IR-to-PDF writer using standard Helvetica text.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use pagella_ir::{
+    BlockKind, Document as IrDocument, FormulaSource, Glyph, Line, Point, Rect, Style, TextAlign,
+};
+use pagella_typeset::VerticalGlyphPlacement;
+use pagella_typeset::math::{
+    FormulaDrawOp, MathNode, inline_formula_line_metrics, layout_math, measure_math, parse_latex,
+    parse_omml,
+};
+
+use crate::WriteError;
+use crate::embed_font::{EmbeddedFont, prepare_embedded_font};
+
+struct LayoutPage {
+    width: f64,
+    height: f64,
+    lines: Vec<Line>,
+    images: Vec<LayoutImage>,
+    formulas: Vec<FormulaDrawOp>,
+}
+
+struct LayoutImage {
+    index: usize,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Debug)]
+struct EmbeddedImage {
+    name: String,
+    width: usize,
+    height: usize,
+    color_space: &'static str,
+    filter: &'static str,
+    decode_parms: Option<String>,
+    data: Vec<u8>,
+}
+
+/// Writes a basic PDF from document IR.
+///
+/// Text lines are greedily wrapped to the page margins (with hyphenation of
+/// overlong words) and split across pages when the vertical cursor overflows.
+/// All line runs are emitted with the standard Helvetica font (WinAnsi ASCII
+/// text, with non-ASCII replaced by `?`). Font subset embedding, images, and
+/// richer layout are future work.
+pub fn ir_to_pdf(document: &IrDocument) -> Result<Vec<u8>, WriteError> {
+    build_pdf(document, None, None)
+}
+
+/// Writes a PDF from document IR with embedded JPEG or 8-bit RGB/gray PNG images.
+///
+/// Image resources are keyed by the IR `ResourceRef.name` used by
+/// `BlockKind::Image` blocks. Unsupported image encodings return
+/// [`WriteError::Unsupported`].
+pub fn ir_to_pdf_with_images(
+    document: &IrDocument,
+    images: &HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, WriteError> {
+    let prepared = prepare_images(images)?;
+    build_pdf(document, None, Some(&prepared))
+}
+
+/// Writes a PDF from document IR with both an embedded subset TrueType font
+/// and embedded JPEG/8-bit PNG image resources.
+pub fn ir_to_pdf_with_font_and_images(
+    document: &IrDocument,
+    font_data: &[u8],
+    images: &HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, WriteError> {
+    let embedded = prepare_embedded_font(document, font_data)?;
+    let prepared = prepare_images(images)?;
+    build_pdf(document, Some(&embedded), Some(&prepared))
+}
+
+fn prepare_images(images: &HashMap<String, Vec<u8>>) -> Result<Vec<EmbeddedImage>, WriteError> {
+    let mut names: Vec<&String> = images.keys().collect();
+    names.sort();
+    let mut prepared = Vec::with_capacity(names.len());
+    for name in names {
+        prepared.push(parse_pdf_image(name, &images[name])?);
+    }
+    Ok(prepared)
+}
+
+/// Writes a PDF from document IR with an embedded subset TrueType font.
+///
+/// The font's used glyphs are copied into a subset `glyf`/`loca` program and
+/// referenced through a Type0/Identity-H font with a CIDFontType2 descendant
+/// and a ToUnicode CMap, so non-ASCII text can round-trip as glyph codes.
+/// Layout, wrapping, and pagination are identical to [`ir_to_pdf`].
+pub fn ir_to_pdf_with_font(document: &IrDocument, font_data: &[u8]) -> Result<Vec<u8>, WriteError> {
+    let embedded = prepare_embedded_font(document, font_data)?;
+    build_pdf(document, Some(&embedded), None)
+}
+
+/// Writes a PDF with an embedded CFF-flavored OpenType font (OTTO header).
+///
+/// The whole font program is embedded as `/FontFile3` with a
+/// `/CIDFontType0` descendant and `/CIDFontFormat FontType0C`, so CJK glyphs
+/// round-trip through Identity-H without glyf rewriting. Glyph mapping and
+/// metrics come from the same parser as the TrueType path.
+pub fn ir_to_pdf_with_cff_font(
+    document: &IrDocument,
+    font_data: &[u8],
+) -> Result<Vec<u8>, WriteError> {
+    if font_data.get(0..4) != Some(b"OTTO") {
+        return Err(WriteError::Unsupported(
+            "ir_to_pdf_with_cff_font expects an OTTO (CFF) font".to_owned(),
+        ));
+    }
+    let embedded = prepare_embedded_font(document, font_data)?;
+    build_pdf_with_cff(document, &embedded)
+}
+
+fn build_pdf_with_cff(document: &IrDocument, font: &EmbeddedFont) -> Result<Vec<u8>, WriteError> {
+    let layout_pages = layout_pages(document, &HashMap::new());
+    let page_count = layout_pages.len().max(1);
+    let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(8 + page_count * 2);
+    bodies.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let page_start = 8usize;
+    let kids = (0..page_count)
+        .map(|index| format!("{} 0 R", page_start + index * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    bodies.push(format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>").into_bytes());
+    bodies.push(
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /PagellaCFF /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>"
+            .to_vec(),
+    );
+    let bbox = font.bbox;
+    bodies.push(
+        format!(
+            "<< /Type /FontDescriptor /FontName /PagellaCFF /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile3 5 0 R >>",
+            bbox[0], bbox[1], bbox[2], bbox[3], font.ascent, font.descent, font.cap_height
+        )
+        .into_bytes(),
+    );
+    let mut font_stream = format!(
+        "<< /Subtype /Type1C /Length {} /Length1 {} >>\nstream\n",
+        font.subset.len(),
+        font.subset.len()
+    )
+    .into_bytes();
+    font_stream.extend_from_slice(&font.subset);
+    font_stream.extend_from_slice(b"\nendstream");
+    bodies.push(font_stream);
+    let cmap = build_tounicode(font);
+    let mut cmap_stream = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+    cmap_stream.extend_from_slice(cmap.as_bytes());
+    cmap_stream.extend_from_slice(b"\nendstream");
+    bodies.push(cmap_stream);
+    let widths = font
+        .widths
+        .iter()
+        .map(|(gid, width)| format!("{gid} [{width:.1}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    bodies.push(
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /PagellaCFF /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 4 0 R /DW 1000 /W [{widths}] >>"
+        )
+        .into_bytes(),
+    );
+    for index in 0..page_count {
+        let page = layout_pages.get(index);
+        let (width, height) = page
+            .map(|page| (page.width, page.height))
+            .unwrap_or((595.0, 842.0));
+        let content = build_content(page, height, Some(font), None);
+        let content_number = page_start + index * 2 + 1;
+        let page_body = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_number} 0 R >>"
+        );
+        bodies.push(page_body.into_bytes());
+        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        stream.extend_from_slice(&content);
+        stream.extend_from_slice(b"\nendstream");
+        bodies.push(stream);
+    }
+    assemble_pdf(bodies)
+}
+
+fn assemble_pdf(bodies: Vec<Vec<u8>>) -> Result<Vec<u8>, WriteError> {
+    serialize_objects(&bodies)
+}
+
+fn build_pdf(
+    document: &IrDocument,
+    embedded: Option<&EmbeddedFont>,
+    images: Option<&[EmbeddedImage]>,
+) -> Result<Vec<u8>, WriteError> {
+    let mut image_indices = HashMap::new();
+    if let Some(images) = images {
+        for (index, image) in images.iter().enumerate() {
+            image_indices.insert(image.name.clone(), index);
+        }
+    }
+    let layout_pages = layout_pages(document, &image_indices);
+    let page_count = layout_pages.len().max(1);
+    let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(8 + page_count * 2);
+    bodies.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let page_start = if embedded.is_some() { 8usize } else { 4usize };
+    let kids = (0..page_count)
+        .map(|index| format!("{} 0 R", page_start + index * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    bodies.push(format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>").into_bytes());
+    if let Some(font) = embedded {
+        bodies.push(
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /PagellaEmbedded /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>"
+                .to_vec(),
+        );
+        let bbox = font.bbox;
+        bodies.push(
+            format!(
+                "<< /Type /FontDescriptor /FontName /PagellaEmbedded /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 5 0 R >>",
+                bbox[0], bbox[1], bbox[2], bbox[3], font.ascent, font.descent, font.cap_height
+            )
+            .into_bytes(),
+        );
+        let mut font_stream = format!(
+            "<< /Length {} /Length1 {} >>\nstream\n",
+            font.subset.len(),
+            font.subset.len()
+        )
+        .into_bytes();
+        font_stream.extend_from_slice(&font.subset);
+        font_stream.extend_from_slice(b"\nendstream");
+        bodies.push(font_stream);
+        let cmap = build_tounicode(font);
+        let mut cmap_stream = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+        cmap_stream.extend_from_slice(cmap.as_bytes());
+        cmap_stream.extend_from_slice(b"\nendstream");
+        bodies.push(cmap_stream);
+        let widths = font
+            .widths
+            .iter()
+            .map(|(gid, width)| format!("{gid} [{width:.1}]"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        bodies.push(
+            format!(
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PagellaEmbedded /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 4 0 R /CIDToGIDMap /Identity /DW 1000 /W [{widths}] >>"
+            )
+            .into_bytes(),
+        );
+    } else {
+        bodies.push(
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_vec(),
+        );
+    }
+
+    for index in 0..page_count {
+        let page = layout_pages.get(index);
+        let (width, height) = page
+            .map(|page| (page.width, page.height))
+            .unwrap_or((595.0, 842.0));
+        let content = build_content(page, height, embedded, images);
+        let content_number = page_start + index * 2 + 1;
+        let xobjects = images.map_or_else(String::new, |images| {
+            let entries = images
+                .iter()
+                .enumerate()
+                .map(|(image_index, _)| {
+                    format!(
+                        "/Im{} {} 0 R",
+                        image_index + 1,
+                        page_start + page_count * 2 + image_index
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if images.is_empty() {
+                String::new()
+            } else {
+                format!(" /XObject << {entries} >>")
+            }
+        });
+        let page_body = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >>{xobjects} >> /Contents {content_number} 0 R >>"
+        );
+        bodies.push(page_body.into_bytes());
+        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        stream.extend_from_slice(&content);
+        stream.extend_from_slice(b"\nendstream");
+        bodies.push(stream);
+    }
+    if let Some(images) = images {
+        for image in images {
+            let decode_parms = image
+                .decode_parms
+                .as_ref()
+                .map_or_else(String::new, |parms| format!(" /DecodeParms {parms}"));
+            let mut image_body = format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /Filter /{}{} /Length {} >>\nstream\n",
+                image.width, image.height, image.color_space, image.filter, decode_parms, image.data.len()
+            )
+            .into_bytes();
+            image_body.extend_from_slice(&image.data);
+            image_body.extend_from_slice(b"\nendstream");
+            bodies.push(image_body);
+        }
+    }
+
+    serialize_objects(&bodies)
+}
+
+fn serialize_objects(bodies: &[Vec<u8>]) -> Result<Vec<u8>, WriteError> {
+    let mut output = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::with_capacity(bodies.len());
+    for (index, body) in bodies.iter().enumerate() {
+        offsets.push(output.len());
+        output.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        output.extend_from_slice(body);
+        output.extend_from_slice(b"\nendobj\n");
+    }
+    let xref_offset = output.len();
+    output.extend_from_slice(format!("xref\n0 {}\n", bodies.len() + 1).as_bytes());
+    output.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in offsets {
+        output.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    output.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            bodies.len() + 1
+        )
+        .as_bytes(),
+    );
+    Ok(output)
+}
+
+fn sanitize_dimension(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        fallback
+    }
+}
+
+fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -> Vec<LayoutPage> {
+    let mut pages = Vec::new();
+    for source_page in &document.pages {
+        let width = sanitize_dimension(source_page.width, 595.0);
+        let height = sanitize_dimension(source_page.height, 842.0);
+        let margin = 72.0;
+        let max_width = (width - margin * 2.0).max(40.0);
+        let mut current = LayoutPage {
+            width,
+            height,
+            lines: Vec::new(),
+            images: Vec::new(),
+            formulas: Vec::new(),
+        };
+        let mut cursor_y = margin;
+        for block in &source_page.blocks {
+            if let BlockKind::Image {
+                resource: Some(resource),
+                ..
+            } = &block.kind
+            {
+                if let Some(index) = image_indices.get(&resource.name) {
+                    let image_width = sanitize_dimension(block.bbox.width, 120.0).min(max_width);
+                    let image_height = sanitize_dimension(block.bbox.height, 80.0);
+                    if cursor_y + image_height > height - margin
+                        && (!current.lines.is_empty()
+                            || !current.images.is_empty()
+                            || !current.formulas.is_empty())
+                    {
+                        pages.push(current);
+                        current = LayoutPage {
+                            width,
+                            height,
+                            lines: Vec::new(),
+                            images: Vec::new(),
+                            formulas: Vec::new(),
+                        };
+                        cursor_y = margin;
+                    }
+                    current.images.push(LayoutImage {
+                        index: *index,
+                        x: margin,
+                        y: cursor_y,
+                        width: image_width,
+                        height: image_height,
+                    });
+                    cursor_y += image_height + 12.0;
+                }
+            }
+            if let BlockKind::Formula(formula) = &block.kind {
+                let parsed = if formula.source == FormulaSource::Omml {
+                    formula.raw.as_deref().and_then(|raw| parse_omml(raw).ok())
+                } else {
+                    None
+                }
+                .or_else(|| parse_latex(&formula.text).ok())
+                .unwrap_or_else(|| MathNode::Text(formula.text.clone()));
+                let font_size = 12.0;
+                let layout = layout_math(&parsed, margin, 0.0, font_size);
+                let total_height = layout.height + layout.depth;
+                if cursor_y + total_height > height - margin
+                    && (!current.lines.is_empty()
+                        || !current.images.is_empty()
+                        || !current.formulas.is_empty())
+                {
+                    pages.push(current);
+                    current = LayoutPage {
+                        width,
+                        height,
+                        lines: Vec::new(),
+                        images: Vec::new(),
+                        formulas: Vec::new(),
+                    };
+                    cursor_y = margin;
+                }
+                let baseline = cursor_y + layout.height.max(font_size * 0.8);
+                let placed = layout_math(&parsed, margin, baseline, font_size);
+                current.formulas.extend(placed.ops);
+                cursor_y += total_height + 12.0;
+            }
+            for source_line in &block.lines {
+                let text = source_line.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let style = source_line.style.clone();
+                let wrapped = wrap_text(text, &style, max_width);
+                let font_size = sanitize_dimension(style.font_size, 12.0);
+                let line_height = if style.line_height.is_finite() && style.line_height > 0.0 {
+                    style.line_height
+                } else {
+                    1.2
+                };
+                let base_step = font_size * line_height;
+                for (index, wrapped_text) in wrapped.iter().enumerate() {
+                    let step = inline_formula_line_metrics(wrapped_text, font_size, line_height)
+                        .map(|metrics| metrics.line_height.max(base_step))
+                        .unwrap_or(base_step);
+                    if cursor_y + step > height - margin && !current.lines.is_empty() {
+                        pages.push(current);
+                        current = LayoutPage {
+                            width,
+                            height,
+                            lines: Vec::new(),
+                            images: Vec::new(),
+                            formulas: Vec::new(),
+                        };
+                        cursor_y = margin;
+                    }
+                    let first_indent = if index == 0 {
+                        if style.text_indent.is_finite() {
+                            style.text_indent.max(0.0)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+                    let visible_width = text_width(wrapped_text, font_size);
+                    let usable = (max_width - first_indent).max(0.0);
+                    let x = match style.text_align {
+                        TextAlign::Center => {
+                            margin + first_indent + (usable - visible_width).max(0.0) / 2.0
+                        }
+                        TextAlign::Right => {
+                            margin + first_indent + (usable - visible_width).max(0.0)
+                        }
+                        TextAlign::Left | TextAlign::Justify => margin + first_indent,
+                    };
+                    current.lines.push(build_layout_line(
+                        wrapped_text,
+                        &style,
+                        x,
+                        cursor_y,
+                        visible_width,
+                    ));
+                    cursor_y += step;
+                }
+            }
+        }
+        if !current.lines.is_empty()
+            || !current.images.is_empty()
+            || !current.formulas.is_empty()
+            || pages.is_empty()
+        {
+            pages.push(current);
+        }
+    }
+    pages
+}
+
+fn build_layout_line(text: &str, style: &Style, x: f64, y: f64, width: f64) -> Line {
+    let font_size = sanitize_dimension(style.font_size, 12.0);
+    let baseline = y + font_size * 0.8;
+    let mut glyphs = Vec::new();
+    let mut glyph_x = x;
+    for character in text.chars() {
+        let advance = char_width(character, font_size);
+        glyphs.push(Glyph {
+            bbox: Rect::new(glyph_x, y, advance, font_size),
+            origin: Point {
+                x: glyph_x,
+                y: baseline,
+            },
+            character,
+            advance,
+            resource: style.font.clone(),
+        });
+        glyph_x += advance;
+    }
+    Line {
+        bbox: Rect::new(x, y, width, font_size),
+        baseline,
+        glyphs,
+        text: text.to_owned(),
+        style: style.clone(),
+    }
+}
+
+fn wrap_text(text: &str, style: &Style, max_width: f64) -> Vec<String> {
+    let font_size = sanitize_dimension(style.font_size, 12.0);
+    let first_indent = if style.text_indent.is_finite() {
+        style.text_indent.max(0.0).min(max_width / 2.0)
+    } else {
+        0.0
+    };
+    let hyphen_width = char_width('-', font_size);
+    let space_width = char_width(' ', font_size);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_width = first_indent;
+    for word in text.split_whitespace() {
+        for segment in split_hyphen_segments(word) {
+            let segment_width = text_width(segment, font_size);
+            let separator = if current.is_empty() || current.ends_with('-') {
+                0.0
+            } else {
+                space_width
+            };
+            if current_width + separator + segment_width <= max_width {
+                if separator > 0.0 {
+                    current.push(' ');
+                }
+                current.push_str(segment);
+                current_width += separator + segment_width;
+                continue;
+            }
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+                current_width = 0.0;
+            }
+            if segment_width <= max_width {
+                current.push_str(segment);
+                current_width = segment_width;
+                continue;
+            }
+            let mut chunk = String::new();
+            let mut chunk_width = 0.0;
+            for character in segment.chars() {
+                let width = char_width(character, font_size);
+                if chunk_width + width + hyphen_width > max_width && !chunk.is_empty() {
+                    chunk.push('-');
+                    lines.push(std::mem::take(&mut chunk));
+                    chunk_width = 0.0;
+                }
+                chunk.push(character);
+                chunk_width += width;
+            }
+            if !chunk.is_empty() {
+                current = chunk;
+                current_width = chunk_width;
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn split_hyphen_segments(word: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    for (index, character) in word.char_indices() {
+        if character == '-' && index + 1 > start {
+            let end = index + 1;
+            segments.push(&word[start..end]);
+            start = end;
+        }
+    }
+    if start < word.len() {
+        segments.push(&word[start..]);
+    }
+    segments
+}
+
+fn char_width(character: char, font_size: f64) -> f64 {
+    if character == ' ' {
+        font_size * 0.25
+    } else if character.is_ascii() {
+        font_size * 0.5
+    } else {
+        font_size
+    }
+}
+
+fn text_width(text: &str, font_size: f64) -> f64 {
+    text.chars()
+        .map(|character| char_width(character, font_size))
+        .sum()
+}
+
+fn build_content(
+    page: Option<&LayoutPage>,
+    page_height: f64,
+    embedded: Option<&EmbeddedFont>,
+    images: Option<&[EmbeddedImage]>,
+) -> Vec<u8> {
+    let Some(page) = page else {
+        return Vec::new();
+    };
+    let mut content = String::new();
+    if let Some(images) = images {
+        for image in &page.images {
+            if image.index >= images.len() {
+                continue;
+            }
+            let y = page_height - image.y - image.height;
+            let _ = writeln!(
+                content,
+                "q {:.3} 0 0 {:.3} {:.3} {:.3} cm /Im{} Do Q",
+                image.width,
+                image.height,
+                image.x,
+                y,
+                image.index + 1
+            );
+        }
+    }
+    for op in &page.formulas {
+        write_formula_op(&mut content, op, page_height, embedded);
+    }
+
+    for line in &page.lines {
+        write_line(&mut content, line, page_height, embedded);
+    }
+    content.into_bytes()
+}
+
+fn write_text_segment(
+    content: &mut String,
+    text: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color_values: [f64; 3],
+    embedded: Option<&EmbeddedFont>,
+) {
+    write_text_segment_style(content, text, x, y, size, color_values, embedded, 0.0, 1.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_text_segment_style(
+    content: &mut String,
+    text: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color_values: [f64; 3],
+    embedded: Option<&EmbeddedFont>,
+    tracking: f64,
+    horizontal_scale: f64,
+) {
+    let tracking = if tracking.is_finite() { tracking } else { 0.0 };
+    let horizontal_scale = if horizontal_scale.is_finite() && horizontal_scale > 0.0 {
+        horizontal_scale
+    } else {
+        1.0
+    };
+    if text.is_empty() {
+        return;
+    }
+    let basic_body = write_text_segment_operators(text, size, color_values, embedded);
+    let mut prefix = String::new();
+    if tracking != 0.0 {
+        let _ = write!(prefix, " {tracking:.3} Tc");
+    }
+    if (horizontal_scale - 1.0).abs() > f64::EPSILON {
+        let _ = write!(prefix, " {:.3} Tz", horizontal_scale * 100.0);
+    }
+    if prefix.is_empty() {
+        write_text_segment_basic(content, text, x, y, size, color_values, embedded);
+        return;
+    }
+    let [red, green, blue] = color_values;
+    let _ = writeln!(
+        content,
+        "BT /F1 {size:.3} Tf {red:.3} {green:.3} {blue:.3} rg{prefix} 1 0 0 1 {x:.3} {y:.3} Tm {basic_body} ET"
+    );
+}
+
+fn write_text_segment_operators(
+    text: &str,
+    size: f64,
+    color_values: [f64; 3],
+    embedded: Option<&EmbeddedFont>,
+) -> String {
+    let _ = (size, color_values, embedded);
+    if let Some(font) = embedded {
+        let mut hex = String::with_capacity(text.chars().count() * 4);
+        for character in text.chars() {
+            let gid = font.glyphs.get(&character).copied().unwrap_or(0);
+            let _ = write!(hex, "{gid:04X}");
+        }
+        format!("<{hex}> Tj")
+    } else {
+        let escaped = escape_text(text);
+        format!("({escaped}) Tj")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_text_segment_basic(
+    content: &mut String,
+    text: &str,
+    x: f64,
+    y: f64,
+    size: f64,
+    color_values: [f64; 3],
+    embedded: Option<&EmbeddedFont>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let [red, green, blue] = color_values;
+    if let Some(font) = embedded {
+        let mut hex = String::with_capacity(text.chars().count() * 4);
+        for character in text.chars() {
+            let gid = font.glyphs.get(&character).copied().unwrap_or(0);
+            let _ = write!(hex, "{gid:04X}");
+        }
+        let _ = writeln!(
+            content,
+            "BT /F1 {size:.3} Tf {red:.3} {green:.3} {blue:.3} rg 1 0 0 1 {x:.3} {y:.3} Tm <{hex}> Tj ET"
+        );
+    } else {
+        let escaped = escape_text(text);
+        let _ = writeln!(
+            content,
+            "BT /F1 {size:.3} Tf {red:.3} {green:.3} {blue:.3} rg 1 0 0 1 {x:.3} {y:.3} Tm ({escaped}) Tj ET"
+        );
+    }
+}
+
+/// Emits a PDF content stream that paints vertical glyph placements.
+///
+/// Upright glyphs use an identity text matrix; rotated glyphs use a clockwise
+/// rotation so their horizontal baselines run down the column. Page-space
+/// origins from [`pagella_typeset::place_vertical_columns`] are converted to
+/// PDF bottom-left coordinates using `page_height`.
+#[must_use]
+pub fn write_vertical_glyph_content(
+    placements: &[VerticalGlyphPlacement],
+    style: &Style,
+    page_height: f64,
+    embedded: Option<&EmbeddedFont>,
+) -> Vec<u8> {
+    let mut content = String::new();
+    let size = if style.font_size.is_finite() && style.font_size > 0.0 {
+        style.font_size
+    } else {
+        12.0
+    };
+    let red = clamp_color(style.color.red);
+    let green = clamp_color(style.color.green);
+    let blue = clamp_color(style.color.blue);
+    for placement in placements {
+        let radians = -placement.rotation_degrees.to_radians();
+        let cosine = if radians.cos().abs() < 1e-12 {
+            0.0
+        } else {
+            radians.cos()
+        };
+        let sine = if radians.sin().abs() < 1e-12 {
+            0.0
+        } else {
+            radians.sin()
+        };
+        let negative_sine = if sine == 0.0 { 0.0 } else { -sine };
+        let x = placement.origin[0];
+        let y = page_height - placement.origin[1];
+        if embedded.is_some_and(|_| placement.character.is_ascii()) {
+            let escaped = escape_text(&placement.character.to_string());
+            let _ = writeln!(
+                content,
+                "BT /F1 {size:.3} Tf {red:.3} {green:.3} {blue:.3} rg {cosine:.6} {sine:.6} {negative_sine:.6} {cosine:.6} {x:.3} {y:.3} Tm ({escaped}) Tj ET"
+            );
+        } else if let Some(font) = embedded {
+            let gid = font.glyphs.get(&placement.character).copied().unwrap_or(0);
+            let _ = writeln!(
+                content,
+                "BT /F1 {size:.3} Tf {red:.3} {green:.3} {blue:.3} rg {cosine:.6} {sine:.6} {negative_sine:.6} {cosine:.6} {x:.3} {y:.3} Tm <{gid:04X}> Tj ET"
+            );
+        } else {
+            let escaped = escape_text(&placement.character.to_string());
+            let _ = writeln!(
+                content,
+                "BT /F1 {size:.3} Tf {red:.3} {green:.3} {blue:.3} rg {cosine:.6} {sine:.6} {negative_sine:.6} {cosine:.6} {x:.3} {y:.3} Tm ({escaped}) Tj ET"
+            );
+        }
+    }
+    content.into_bytes()
+}
+
+fn write_formula_op(
+    content: &mut String,
+    op: &FormulaDrawOp,
+    page_height: f64,
+    embedded: Option<&EmbeddedFont>,
+) {
+    match op {
+        FormulaDrawOp::Text {
+            x,
+            y,
+            text,
+            font_size,
+        } => {
+            write_text_segment(
+                content,
+                text,
+                if x.is_finite() { *x } else { 0.0 },
+                page_height - if y.is_finite() { *y } else { 0.0 },
+                sanitize_dimension(*font_size, 12.0),
+                [0.0, 0.0, 0.0],
+                embedded,
+            );
+        }
+        FormulaDrawOp::Line { x0, y0, x1, y1 } => {
+            let x0 = if x0.is_finite() { *x0 } else { 0.0 };
+            let y0 = if y0.is_finite() { *y0 } else { 0.0 };
+            let x1 = if x1.is_finite() { *x1 } else { 0.0 };
+            let y1 = if y1.is_finite() { *y1 } else { 0.0 };
+            let _ = writeln!(
+                content,
+                "q 0.5 w 0 0 0 RG {:.3} {:.3} m {:.3} {:.3} l S Q",
+                x0,
+                page_height - y0,
+                x1,
+                page_height - y1
+            );
+        }
+    }
+}
+
+fn write_line(
+    content: &mut String,
+    line: &Line,
+    page_height: f64,
+    embedded: Option<&EmbeddedFont>,
+) {
+    if line.text.is_empty() {
+        return;
+    }
+    let size = sanitize_dimension(line.style.font_size, 12.0);
+    let x = if line.bbox.x.is_finite() {
+        line.bbox.x
+    } else {
+        0.0
+    };
+    let baseline = if line.baseline.is_finite() {
+        line.baseline
+    } else {
+        line.bbox.y + size * 0.8
+    };
+    let y = page_height - baseline;
+    let color = &line.style.color;
+    let red = clamp_color(color.red);
+    let green = clamp_color(color.green);
+    let blue = clamp_color(color.blue);
+    let color_values = [red, green, blue];
+    let tracking = if line.style.tracking.is_finite() {
+        line.style.tracking
+    } else {
+        0.0
+    };
+    let horizontal_scale =
+        if line.style.horizontal_scale.is_finite() && line.style.horizontal_scale > 0.0 {
+            line.style.horizontal_scale
+        } else {
+            1.0
+        };
+    let runs = match pagella_typeset::math::parse_inline_formula_runs(&line.text) {
+        Ok(runs) => runs,
+        Err(_) => {
+            write_text_segment_style(
+                content,
+                &line.text,
+                x,
+                y,
+                size,
+                color_values,
+                embedded,
+                tracking,
+                horizontal_scale,
+            );
+            return;
+        }
+    };
+    if runs.is_empty() {
+        write_text_segment_style(
+            content,
+            &line.text,
+            x,
+            y,
+            size,
+            color_values,
+            embedded,
+            tracking,
+            horizontal_scale,
+        );
+        return;
+    }
+    let mut cursor = 0usize;
+    let mut cursor_x = x;
+    for run in &runs {
+        let segment = &line.text[cursor..run.start];
+        let advance = text_width(segment, size);
+        write_text_segment(content, segment, cursor_x, y, size, color_values, embedded);
+        cursor_x += advance;
+        let metrics = measure_math(&run.node, size);
+        let formula_layout = layout_math(&run.node, cursor_x, line.bbox.y, size);
+        for op in &formula_layout.ops {
+            write_formula_op(content, op, page_height, embedded);
+        }
+        cursor_x += metrics.width.max(0.0);
+        cursor = run.end;
+    }
+    write_text_segment_style(
+        content,
+        &line.text[cursor..],
+        cursor_x,
+        y,
+        size,
+        color_values,
+        embedded,
+        tracking,
+        horizontal_scale,
+    );
+}
+
+fn parse_pdf_image(name: &str, data: &[u8]) -> Result<EmbeddedImage, WriteError> {
+    if data.starts_with(&[0xFF, 0xD8]) {
+        let mut position = 2usize;
+        while position + 4 <= data.len() {
+            if data[position] != 0xFF {
+                position += 1;
+                continue;
+            }
+            while position < data.len() && data[position] == 0xFF {
+                position += 1;
+            }
+            if position >= data.len() {
+                break;
+            }
+            let marker = data[position];
+            position += 1;
+            if marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (0xD0..=0xD7).contains(&marker)
+            {
+                continue;
+            }
+            if position + 2 > data.len() {
+                break;
+            }
+            let segment_length =
+                (usize::from(data[position]) << 8) | usize::from(data[position + 1]);
+            if segment_length < 2 || position + segment_length > data.len() {
+                break;
+            }
+            if matches!(
+                marker,
+                0xC0 | 0xC1
+                    | 0xC2
+                    | 0xC3
+                    | 0xC5
+                    | 0xC6
+                    | 0xC7
+                    | 0xC9
+                    | 0xCA
+                    | 0xCB
+                    | 0xCD
+                    | 0xCE
+                    | 0xCF
+            ) {
+                if segment_length < 8 {
+                    return Err(WriteError::Unsupported(format!(
+                        "image {name}: truncated JPEG SOF segment"
+                    )));
+                }
+                let height =
+                    (usize::from(data[position + 3]) << 8) | usize::from(data[position + 4]);
+                let width =
+                    (usize::from(data[position + 5]) << 8) | usize::from(data[position + 6]);
+                let components = data[position + 7];
+                let color_space = match components {
+                    1 => "DeviceGray",
+                    3 => "DeviceRGB",
+                    4 => "DeviceCMYK",
+                    other => {
+                        return Err(WriteError::Unsupported(format!(
+                            "image {name}: unsupported JPEG component count {other}"
+                        )));
+                    }
+                };
+                if width == 0 || height == 0 {
+                    return Err(WriteError::Unsupported(format!(
+                        "image {name}: zero JPEG dimensions"
+                    )));
+                }
+                return Ok(EmbeddedImage {
+                    name: name.to_owned(),
+                    width,
+                    height,
+                    color_space,
+                    filter: "DCTDecode",
+                    decode_parms: None,
+                    data: data.to_vec(),
+                });
+            }
+            position += segment_length;
+        }
+        return Err(WriteError::Unsupported(format!(
+            "image {name}: JPEG has no SOF marker"
+        )));
+    }
+    const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if data.starts_with(PNG_SIGNATURE) {
+        let mut position = 8usize;
+        let mut width = 0usize;
+        let mut height = 0usize;
+        let mut bit_depth = 0u8;
+        let mut color_type = 0u8;
+        let mut interlace = 0u8;
+        let mut idat = Vec::new();
+        while position + 8 <= data.len() {
+            let chunk_length = (usize::from(data[position]) << 24)
+                | (usize::from(data[position + 1]) << 16)
+                | (usize::from(data[position + 2]) << 8)
+                | usize::from(data[position + 3]);
+            let kind = &data[position + 4..position + 8];
+            let payload_start = position + 8;
+            let chunk_end = payload_start.saturating_add(chunk_length);
+            if chunk_end + 4 > data.len() {
+                return Err(WriteError::Unsupported(format!(
+                    "image {name}: truncated PNG chunk"
+                )));
+            }
+            let payload = &data[payload_start..chunk_end];
+            if kind == b"IHDR" {
+                if payload.len() < 13 {
+                    return Err(WriteError::Unsupported(format!(
+                        "image {name}: truncated PNG IHDR"
+                    )));
+                }
+                width = (usize::from(payload[0]) << 24)
+                    | (usize::from(payload[1]) << 16)
+                    | (usize::from(payload[2]) << 8)
+                    | usize::from(payload[3]);
+                height = (usize::from(payload[4]) << 24)
+                    | (usize::from(payload[5]) << 16)
+                    | (usize::from(payload[6]) << 8)
+                    | usize::from(payload[7]);
+                bit_depth = payload[8];
+                color_type = payload[9];
+                interlace = payload[12];
+            } else if kind == b"IDAT" {
+                idat.extend_from_slice(payload);
+            } else if kind == b"IEND" {
+                break;
+            }
+            position = chunk_end + 4;
+        }
+        let colors = match color_type {
+            0 => 1,
+            2 => 3,
+            other => {
+                return Err(WriteError::Unsupported(format!(
+                    "image {name}: unsupported PNG color type {other} (8-bit gray/RGB only)"
+                )));
+            }
+        };
+        if bit_depth != 8 || interlace != 0 || width == 0 || height == 0 || idat.is_empty() {
+            return Err(WriteError::Unsupported(format!(
+                "image {name}: unsupported PNG bit depth/interlace/dimensions"
+            )));
+        }
+        let color_space = if colors == 1 {
+            "DeviceGray"
+        } else {
+            "DeviceRGB"
+        };
+        return Ok(EmbeddedImage {
+            name: name.to_owned(),
+            width,
+            height,
+            color_space,
+            filter: "FlateDecode",
+            decode_parms: Some(format!(
+                "<< /Predictor 15 /Colors {colors} /BitsPerComponent 8 /Columns {width} >>"
+            )),
+            data: idat,
+        });
+    }
+    const GIF_HEADER: &[u8] = b"GIF89a";
+    if data.starts_with(GIF_HEADER) || data.starts_with(b"GIF87a") {
+        return Err(WriteError::Unsupported(format!(
+            "image {name}: GIF requires color-table decoding; convert to PNG or JPEG first"
+        )));
+    }
+    // EMF/WMF records embed an optional raster bitmap; detecting the EMF
+    // header lets callers fall back to the metafile's PNG preview when present.
+    if data.starts_with(&[0x01, 0x00, 0x00, 0x00]) && data.len() > 40 {
+        // EMF header: signature DWORD 0x00000001 at offset 40.
+        let signature = u32::from_le_bytes([
+            data[40],
+            data.get(41).copied().unwrap_or(0),
+            data.get(42).copied().unwrap_or(0),
+            data.get(43).copied().unwrap_or(0),
+        ]);
+        if signature == 0x0000_0001 {
+            return Err(WriteError::Unsupported(format!(
+                "image {name}: EMF metafile requires raster extraction"
+            )));
+        }
+    }
+    Err(WriteError::Unsupported(format!(
+        "image {name}: unsupported image format"
+    )))
+}
+
+fn build_tounicode(font: &EmbeddedFont) -> String {
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /PagellaEmbedded-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+    );
+    for chunk in font.unicode.chunks(100) {
+        let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
+        for (gid, character) in chunk {
+            let mut encoded = String::new();
+            let mut units = [0u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                let _ = write!(encoded, "{unit:04X}");
+            }
+            let _ = writeln!(cmap, "<{gid:04X}> <{encoded}>");
+        }
+        cmap.push_str("endbfchar\n");
+    }
+    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    cmap
+}
+
+fn clamp_color(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn escape_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' => escaped.push_str("\\\\"),
+            '(' => escaped.push_str("\\("),
+            ')' => escaped.push_str("\\)"),
+            '\n' | '\r' | '\t' => escaped.push(' '),
+            character if character.is_ascii() && !character.is_ascii_control() => {
+                escaped.push(character);
+            }
+            _ => escaped.push('?'),
+        }
+    }
+    escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pagella_ir::{Block, BlockKind, Color, Glyph, Line, Page, Point, Rect, Style};
+
+    fn sample_document() -> IrDocument {
+        let style = Style {
+            font_size: 12.0,
+            color: Color {
+                red: 0.0,
+                green: 0.0,
+                blue: 1.0,
+            },
+            ..Style::default()
+        };
+        let line = Line {
+            bbox: Rect::new(72.0, 80.0, 40.0, 12.0),
+            baseline: 90.0,
+            glyphs: vec![Glyph {
+                bbox: Rect::new(72.0, 80.0, 8.0, 12.0),
+                origin: Point { x: 72.0, y: 90.0 },
+                character: 'H',
+                advance: 8.0,
+                resource: None,
+            }],
+            text: "Hello (PDF)".to_owned(),
+            style,
+        };
+        IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![Block {
+                    bbox: Rect::new(72.0, 80.0, 40.0, 12.0),
+                    kind: BlockKind::Text("Hello (PDF)".to_owned()),
+                    lines: vec![line],
+                    reading_order: 0,
+                }],
+                reading_order: vec![0],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn writes_parseable_basic_pdf_from_ir() {
+        let bytes = ir_to_pdf(&sample_document()).expect("write pdf");
+        assert!(bytes.starts_with(b"%PDF-1.4\n"));
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse written pdf");
+        assert_eq!(parsed.pages().expect("pages").len(), 1);
+        assert!(text.contains("/BaseFont /Helvetica"));
+        assert!(text.contains("Hello \\(PDF\\)"));
+        assert!(text.contains("0.000 0.000 1.000 rg"));
+    }
+
+    #[test]
+    fn wraps_long_words_with_hyphenation() {
+        let style = Style::default();
+        let wrapped = wrap_text("supercalifragilistic", &style, 50.0);
+        assert!(wrapped.len() > 1);
+        for line in &wrapped[..wrapped.len() - 1] {
+            assert!(line.ends_with('-'), "line should be hyphenated: {line}");
+        }
+        assert_eq!(wrapped.concat().replace('-', ""), "supercalifragilistic");
+    }
+
+    #[test]
+    fn rejects_non_otto_for_cff_writer() {
+        let result = ir_to_pdf_with_cff_font(&sample_document(), b"TrueType");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn writes_cff_font_pdf_from_otto_font() {
+        let font_data =
+            include_bytes!("../../pagella-typeset/tests/fixtures/noto-sans-cjk-sc-subset.otf");
+        let bytes = ir_to_pdf_with_cff_font(&sample_document(), font_data).expect("write cff pdf");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Subtype /Type0"));
+        assert!(text.contains("/Subtype /CIDFontType0"));
+        assert!(text.contains("/Subtype /Type1C"));
+        assert!(text.contains("/FontFile3"));
+        let document = pagella_pdf::Document::open(bytes).expect("reopen cff pdf");
+        assert_eq!(document.pages().expect("pages").len(), 1);
+    }
+
+    #[test]
+    fn reports_specific_gif_and_emf_errors() {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[0; 16]);
+        match parse_pdf_image("pic.gif", &gif) {
+            Err(WriteError::Unsupported(message)) => {
+                assert!(message.contains("GIF"), "message: {message}");
+            }
+            other => panic!("expected GIF unsupported error, got {other:?}"),
+        }
+        let mut emf = vec![0x01, 0x00, 0x00, 0x00];
+        emf.extend_from_slice(&[0; 36]);
+        emf.extend_from_slice(&1u32.to_le_bytes());
+        match parse_pdf_image("pic.emf", &emf) {
+            Err(WriteError::Unsupported(message)) => {
+                assert!(message.contains("EMF"), "message: {message}");
+            }
+            other => panic!("expected EMF unsupported error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn writes_tracking_and_scale_operators() {
+        let mut content = String::new();
+        write_text_segment_style(
+            &mut content,
+            "AB",
+            10.0,
+            20.0,
+            12.0,
+            [0.0, 0.0, 0.0],
+            None,
+            1.5,
+            1.2,
+        );
+        let text = content;
+        assert!(text.contains(" 1.500 Tc"), "tracking: {text}");
+        assert!(text.contains(" 120.000 Tz"), "scale: {text}");
+        assert!(text.contains("(AB) Tj"));
+        let mut plain = String::new();
+        write_text_segment_style(
+            &mut plain,
+            "AB",
+            10.0,
+            20.0,
+            12.0,
+            [0.0, 0.0, 0.0],
+            None,
+            0.0,
+            1.0,
+        );
+        assert!(!plain.contains(" Tc"));
+        assert!(!plain.contains(" Tz"));
+    }
+
+    #[test]
+    fn writes_vertical_glyph_text_matrices() {
+        use pagella_typeset::place_vertical_columns;
+        let units = vec![
+            pagella_typeset::BreakUnit {
+                ch: '中',
+                width: 10.0,
+            },
+            pagella_typeset::BreakUnit {
+                ch: 'A',
+                width: 10.0,
+            },
+        ];
+        let lines = vec![pagella_typeset::BrokenLine {
+            start: 0,
+            end: 2,
+            width: 20.0,
+            justify_extra: 0.0,
+        }];
+        let placements = place_vertical_columns(
+            &lines,
+            &units,
+            pagella_typeset::VerticalLayoutOptions {
+                start_x: 100.0,
+                top_y: 20.0,
+                font_size: 10.0,
+                column_gap: 2.0,
+                baseline_ratio: 0.8,
+            },
+        );
+        let content = write_vertical_glyph_content(&placements, &Style::default(), 200.0, None);
+        let text = String::from_utf8(content).expect("utf8 content");
+        assert!(text.contains("1.000000 0.000000 0.000000 1.000000 108.000 180.000 Tm"));
+        assert!(text.contains("0.000000 -1.000000 1.000000 0.000000 108.000 170.000 Tm"));
+        assert!(
+            text.contains("(?) Tj"),
+            "non-ASCII without embedded font uses placeholder"
+        );
+    }
+
+    #[test]
+    fn paginates_long_text_across_pages() {
+        let mut lines = Vec::new();
+        for index in 0..120 {
+            lines.push(Line {
+                bbox: Rect::new(72.0, 0.0, 100.0, 12.0),
+                baseline: 0.0,
+                glyphs: Vec::new(),
+                text: format!("paragraph {index} with enough words to wrap across the line"),
+                style: Style::default(),
+            });
+        }
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![Block {
+                    bbox: Rect::new(72.0, 72.0, 451.0, 400.0),
+                    kind: BlockKind::Text("long".to_owned()),
+                    lines,
+                    reading_order: 0,
+                }],
+                reading_order: vec![0],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+        };
+        let bytes = ir_to_pdf(&document).expect("write long pdf");
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse long pdf");
+        assert!(parsed.pages().expect("pages").len() > 1);
+    }
+
+    #[test]
+    fn embeds_subset_truetype_with_glyph_codes() {
+        let font_data = include_bytes!("../tests/fixtures/pagella-test.ttf");
+        let embedded =
+            prepare_embedded_font(&sample_document(), font_data).expect("prepare subset font");
+        assert!(embedded.subset.len() < font_data.len());
+        let face = ttf_parser::Face::parse(&embedded.subset, 0).expect("parse subset font");
+        assert_eq!(face.units_per_em(), 1000);
+        let bytes = ir_to_pdf_with_font(&sample_document(), font_data).expect("write font pdf");
+        assert!(bytes.starts_with(b"%PDF-1.4\n"));
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/Subtype /Type0"));
+        assert!(text.contains("/Encoding /Identity-H"));
+        assert!(text.contains("/Subtype /CIDFontType2"));
+        assert!(text.contains("/FontFile2 5 0 R"));
+        assert!(text.contains("begincmap"));
+        assert!(text.contains("> Tj ET"));
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse font pdf");
+        assert_eq!(parsed.pages().expect("pages").len(), 1);
+    }
+
+    #[test]
+    fn embeds_png_image_xobject_and_draws_it_from_ir() {
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 100.0, 12.0),
+                        kind: BlockKind::Text("Hello image".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 72.0, 100.0, 12.0),
+                            baseline: 81.6,
+                            glyphs: Vec::new(),
+                            text: "Hello image".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 120.0, 120.0, 80.0),
+                        kind: BlockKind::Image {
+                            resource: Some(pagella_ir::ResourceRef {
+                                kind: pagella_ir::ResourceKind::Image,
+                                name: "word/media/pic.png".to_owned(),
+                            }),
+                            alt: Some("Pic".to_owned()),
+                        },
+                        lines: Vec::new(),
+                        reading_order: 1,
+                    },
+                ],
+                reading_order: vec![0, 1],
+            }],
+            resources: vec![pagella_ir::ResourceRef {
+                kind: pagella_ir::ResourceKind::Image,
+                name: "word/media/pic.png".to_owned(),
+            }],
+            annotations: Vec::new(),
+        };
+        let mut images = HashMap::new();
+        images.insert("word/media/pic.png".to_owned(), TINY_PNG.to_vec());
+        let bytes = ir_to_pdf_with_images(&document, &images).expect("write pdf with image");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(text.contains("/Subtype /Image"));
+        assert!(text.contains("/Filter /FlateDecode"));
+        assert!(text.contains("/Predictor 15"));
+        assert!(text.contains("/XObject << /Im1"));
+        assert!(text.contains("/Im1 Do"));
+        assert!(text.contains("Hello image"));
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse image pdf");
+        assert_eq!(parsed.pages().expect("pages").len(), 1);
+    }
+
+    #[test]
+    fn embeds_font_and_image_together_with_stable_object_numbers() {
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let font_data = include_bytes!("../tests/fixtures/pagella-test.ttf");
+        let mut document = sample_document();
+        document.pages[0].blocks.push(Block {
+            bbox: Rect::new(72.0, 160.0, 80.0, 60.0),
+            kind: BlockKind::Image {
+                resource: Some(pagella_ir::ResourceRef {
+                    kind: pagella_ir::ResourceKind::Image,
+                    name: "pic.png".to_owned(),
+                }),
+                alt: None,
+            },
+            lines: Vec::new(),
+            reading_order: 1,
+        });
+        let mut images = HashMap::new();
+        images.insert("pic.png".to_owned(), TINY_PNG.to_vec());
+        let bytes = ir_to_pdf_with_font_and_images(&document, font_data, &images)
+            .expect("write font+image pdf");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/FontFile2 5 0 R"));
+        assert!(text.contains("/XObject << /Im1"));
+        assert!(text.contains("/Im1 Do"));
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse font+image pdf");
+        assert_eq!(parsed.pages().expect("pages").len(), 1);
+    }
+
+    #[test]
+    fn writes_formula_layout_primitives_into_pdf_content() {
+        use pagella_ir::{
+            Block, BlockKind, Document as IrDocument, FormulaNode, FormulaSource, Page,
+        };
+
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![Block {
+                    bbox: Rect::new(72.0, 72.0, 200.0, 40.0),
+                    kind: BlockKind::Formula(FormulaNode {
+                        text: r"\frac{a}{b}".to_owned(),
+                        display: true,
+                        source: FormulaSource::Unknown,
+                        raw: None,
+                    }),
+                    lines: Vec::new(),
+                    reading_order: 0,
+                }],
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+        };
+        let pdf = ir_to_pdf(&document).expect("write formula pdf");
+        let text = String::from_utf8_lossy(&pdf).into_owned();
+        assert!(text.contains("(a) Tj"), "missing numerator text: {text}");
+        assert!(text.contains("(b) Tj"), "missing denominator text: {text}");
+        assert!(text.contains(" l S Q"), "missing fraction rule: {text}");
+        let parsed = pagella_pdf::Document::open(pdf).expect("parse formula pdf");
+        assert_eq!(parsed.page_count(), Ok(1));
+    }
+
+    #[test]
+    fn inline_formula_expands_line_box_step() {
+        use pagella_ir::{Block, BlockKind, Document as IrDocument, Page};
+
+        let style = Style::default();
+        let text = r"$\frac{a}{b}$";
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![Block {
+                    bbox: Rect::new(72.0, 72.0, 200.0, 60.0),
+                    kind: BlockKind::Text(text.to_owned()),
+                    lines: vec![
+                        Line {
+                            bbox: Rect::new(72.0, 72.0, 100.0, 12.0),
+                            baseline: 80.0,
+                            glyphs: Vec::new(),
+                            text: text.to_owned(),
+                            style: style.clone(),
+                        },
+                        Line {
+                            bbox: Rect::new(72.0, 100.0, 100.0, 12.0),
+                            baseline: 108.0,
+                            glyphs: Vec::new(),
+                            text: "After".to_owned(),
+                            style: style.clone(),
+                        },
+                    ],
+                    reading_order: 0,
+                }],
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+        };
+        let pages = layout_pages(&document, &HashMap::new());
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].lines.len(), 2);
+        let step = pages[0].lines[1].bbox.y - pages[0].lines[0].bbox.y;
+        assert!(
+            step > 14.4,
+            "inline formula did not expand line step: {step}"
+        );
+    }
+
+    #[test]
+    fn renders_inline_formula_as_draw_ops_instead_of_dollar_text() {
+        use pagella_ir::{Block, BlockKind, Document as IrDocument, Page};
+
+        let text = r"A $\frac{a}{b}$ B";
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![Block {
+                    bbox: Rect::new(72.0, 72.0, 200.0, 30.0),
+                    kind: BlockKind::Text(text.to_owned()),
+                    lines: vec![Line {
+                        bbox: Rect::new(72.0, 72.0, 160.0, 12.0),
+                        baseline: 82.0,
+                        glyphs: Vec::new(),
+                        text: text.to_owned(),
+                        style: Style::default(),
+                    }],
+                    reading_order: 0,
+                }],
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+        };
+        let pdf = ir_to_pdf(&document).expect("write inline formula pdf");
+        let content = String::from_utf8_lossy(&pdf);
+        assert!(content.contains("(A ) Tj"));
+        assert!(content.contains("(a) Tj"), "missing numerator: {content}");
+        assert!(content.contains("(b) Tj"), "missing denominator: {content}");
+        assert!(
+            content.contains(" l S Q"),
+            "missing fraction rule: {content}"
+        );
+        assert!(content.contains("( B) Tj"));
+        assert!(
+            !content.contains("($"),
+            "literal dollar text remains: {content}"
+        );
+    }
+}

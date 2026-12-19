@@ -15,3 +15,6 @@ ttf-parser.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+jpeg-decoder.workspace = true

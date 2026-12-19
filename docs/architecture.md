@@ -29,7 +29,7 @@ read (PDF / OFD / DOCX / EPUB / scans)
 
 - No editor UI, no SaaS, no standalone skill/MCP product, no shell-script
   product body.
-- No xlsx calculation (IronCalc occupies it), no general OCR framework
+- XLSX calculation and rendering are in the core (ADR 0010); IronCalc is a test reference only. No general OCR framework
   (PaddleOCR / MinerU occupy it), no browser engine / SQLite / typesetter
   rewrite.
 - No AGPL/GPL linking: MuPDF (AGPL), Ghostscript (AGPL), Poppler (GPL) are

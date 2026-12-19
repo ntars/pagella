@@ -18,6 +18,8 @@ pub mod images;
 pub mod lexer;
 pub mod object;
 pub mod parser;
+pub mod text_extract;
+pub mod to_ir;
 
 pub use document::{Document, Page};
 pub use error::PdfError;
@@ -28,6 +30,7 @@ pub use geom::{
 };
 pub use lexer::{Lexer, Token, tokenize};
 pub use object::{Dict, ObjRef, Object, Stream};
+pub use to_ir::pdf_to_ir;
 
 /// Human-readable status of the PDF crate.
 pub const PDF_STATUS: &str = "M1 in progress: parser, page tree, filters";

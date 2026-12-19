@@ -20,6 +20,8 @@ pub enum Object {
     Name(String),
     /// String bytes (literal or hex, already unescaped).
     String(Vec<u8>),
+    /// String bytes that should be serialized as a PDF hex string `<...>`.
+    HexString(Vec<u8>),
     /// Array.
     Array(Vec<Object>),
     /// Dictionary.
@@ -64,7 +66,7 @@ impl Object {
     #[must_use]
     pub fn as_bytes(&self) -> Option<&[u8]> {
         match self {
-            Self::String(bytes) => Some(bytes),
+            Self::String(bytes) | Self::HexString(bytes) => Some(bytes),
             _ => None,
         }
     }
@@ -261,7 +263,7 @@ impl fmt::Display for Object {
             Self::Integer(value) => write!(f, "{value}"),
             Self::Real(value) => write!(f, "{value}"),
             Self::Name(name) => write!(f, "/{name}"),
-            Self::String(bytes) => write!(f, "({} bytes)", bytes.len()),
+            Self::String(bytes) | Self::HexString(bytes) => write!(f, "({} bytes)", bytes.len()),
             Self::Array(items) => write!(f, "[{} items]", items.len()),
             Self::Dict(dict) => write!(f, "<<{} entries>>", dict.len()),
             Self::Stream(_) => f.write_str("stream"),

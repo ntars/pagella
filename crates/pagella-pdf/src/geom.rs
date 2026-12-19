@@ -303,6 +303,44 @@ pub struct Image {
     pub interpolate: bool,
 }
 
+/// PDF blend mode (`ExtGState /BM`) used when compositing source onto backdrop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlendMode {
+    /// Normal alpha blending.
+    #[default]
+    Normal,
+    /// Multiply backdrop and source.
+    Multiply,
+    /// Screen backdrop and source.
+    Screen,
+    /// Overlay backdrop with source.
+    Overlay,
+    /// Choose the darker component.
+    Darken,
+    /// Choose the lighter component.
+    Lighten,
+    /// Color-dodge source against backdrop.
+    ColorDodge,
+    /// Color-burn source against backdrop.
+    ColorBurn,
+    /// Hard-light (source as overlay selector).
+    HardLight,
+    /// Soft-light (source as soft overlay selector).
+    SoftLight,
+    /// Absolute difference.
+    Difference,
+    /// Exclusion (XOR-like).
+    Exclusion,
+    /// Hue of source with saturation/luminosity of backdrop.
+    Hue,
+    /// Saturation of source with hue/luminosity of backdrop.
+    Saturation,
+    /// Color (hue and saturation) of source with luminosity of backdrop.
+    Color,
+    /// Luminosity of source with color of backdrop.
+    Luminosity,
+}
+
 /// A sink for interpreted page operators.
 pub trait Device {
     /// Fills a path.
@@ -313,6 +351,18 @@ pub trait Device {
     fn clip_path(&mut self, path: &Path, rule: FillRule, transform: &Matrix);
     /// Draws a text run.
     fn draw_text(&mut self, run: &TextRun);
+    /// Records the start of a marked-content sequence (`/PName <</MCID n>> BDC`).
+    ///
+    /// Rendering devices may ignore this; accessibility/reading-order devices
+    /// use it to associate content with structure MCIDs.
+    fn begin_marked_content(&mut self, _tag: &str, _mcid: Option<i64>) {}
+    /// Records the end of a marked-content sequence (`EMC`).
+    fn end_marked_content(&mut self) {}
+    /// Records a text run whose glyphs are painted separately (Type 3).
+    ///
+    /// Rendering devices may ignore this hook; text extractors use it to
+    /// capture the logical text without rendering fallback glyphs.
+    fn record_text(&mut self, _run: &TextRun) {}
     /// Paints an image into the unit square transformed by `transform`.
     fn draw_image(&mut self, image: &Image, transform: &Matrix, fill_color: Color);
     /// Saves the device graphics state (`q`).
@@ -321,6 +371,21 @@ pub trait Device {
     fn restore(&mut self) {}
     /// Applies fill and stroke alpha from an ExtGState (`ca`/`CA`).
     fn set_graphics_state(&mut self, _fill_alpha: f64, _stroke_alpha: f64) {}
+    /// Applies the current blend mode from an ExtGState (`/BM`).
+    fn set_blend_mode(&mut self, _mode: BlendMode) {}
+    /// Applies or clears the current soft mask from an ExtGState (`/SMask`).
+    fn set_soft_mask(&mut self, _mask: Option<SoftMask>) {}
+    /// Paints a Form XObject transparency group with the current blend mode.
+    fn draw_transparency_group(
+        &mut self,
+        _content: &[u8],
+        _resources: &Dict,
+        _matrix: Matrix,
+        _bbox: Option<[f64; 4]>,
+        _isolated: bool,
+        _knockout: bool,
+    ) {
+    }
     /// Paints a shading (gradient) in the current clipping region.
     fn fill_shading(&mut self, _shading: &Shading, _transform: &Matrix) {}
     /// Fills a path using a tiling or shading pattern.
@@ -352,6 +417,23 @@ pub struct Pattern {
     pub matrix: Matrix,
     /// Pattern content or shading.
     pub kind: PatternKind,
+}
+
+/// ExtGState soft mask (`/SMask`) transparency group.
+#[derive(Debug, Clone)]
+pub struct SoftMask {
+    /// Decoded group content stream.
+    pub content: Vec<u8>,
+    /// Group resources dictionary.
+    pub resources: Dict,
+    /// Form matrix mapping group space into the page coordinate system.
+    pub matrix: Matrix,
+    /// Whether mask values are luminosity (`/Luminosity`) instead of alpha.
+    pub luminosity: bool,
+    /// Backdrop color for luminosity masks (normalized RGB).
+    pub backdrop: [f64; 3],
+    /// Optional transfer function applied after mask evaluation.
+    pub transfer: Option<Box<Function>>,
 }
 
 /// Pattern kinds usable as a fill or stroke paint.
@@ -1062,6 +1144,86 @@ fn eval_sampled(
     result
 }
 
+fn icc_be_u32(bytes: &[u8]) -> Option<u32> {
+    let bytes: [u8; 4] = bytes.get(..4)?.try_into().ok()?;
+    Some(u32::from_be_bytes(bytes))
+}
+
+fn icc_be_u16(bytes: &[u8]) -> Option<u16> {
+    let bytes: [u8; 2] = bytes.get(..2)?.try_into().ok()?;
+    Some(u16::from_be_bytes(bytes))
+}
+
+fn icc_tag<'a>(data: &'a [u8], signature: &[u8; 4]) -> Option<&'a [u8]> {
+    let count = usize::try_from(icc_be_u32(data.get(128..132)?)?).ok()?;
+    if count > 4096 {
+        return None;
+    }
+    for index in 0..count {
+        let start = 132usize.checked_add(index.checked_mul(12)?)?;
+        let entry = data.get(start..start + 12)?;
+        if entry.get(..4)? != signature {
+            continue;
+        }
+        let offset = usize::try_from(icc_be_u32(entry.get(4..8)?)?).ok()?;
+        let size = usize::try_from(icc_be_u32(entry.get(8..12)?)?).ok()?;
+        return data.get(offset..offset.checked_add(size)?);
+    }
+    None
+}
+
+fn icc_xyz(data: &[u8], signature: &[u8; 4]) -> Option<[f64; 3]> {
+    let tag = icc_tag(data, signature)?;
+    if tag.get(..4)? != b"XYZ " {
+        return None;
+    }
+    let fixed = |offset: usize| -> Option<f64> {
+        let bytes: [u8; 4] = tag.get(offset..offset + 4)?.try_into().ok()?;
+        Some(f64::from(i32::from_be_bytes(bytes)) / 65_536.0)
+    };
+    Some([fixed(8)?, fixed(12)?, fixed(16)?])
+}
+
+fn icc_gamma(data: &[u8], signature: &[u8; 4]) -> Option<f64> {
+    let tag = icc_tag(data, signature)?;
+    if tag.get(..4)? != b"curv" {
+        return None;
+    }
+    match icc_be_u32(tag.get(8..12)?)? {
+        0 => Some(1.0),
+        1 => Some(f64::from(icc_be_u16(tag.get(12..14)?)?) / 256.0),
+        _ => None,
+    }
+}
+
+/// Parses an ICC matrix-shaper gray or RGB profile into a calibrated color space.
+pub(crate) fn parse_icc_color_space(data: &[u8], components: i64) -> Option<ColorSpace> {
+    match components {
+        1 => Some(ColorSpace::CalGray {
+            gamma: icc_gamma(data, b"kTRC").unwrap_or(1.0),
+            white_point: icc_xyz(data, b"wtpt")?,
+        }),
+        3 => {
+            let r = icc_xyz(data, b"rXYZ")?;
+            let g = icc_xyz(data, b"gXYZ")?;
+            let b = icc_xyz(data, b"bXYZ")?;
+            let gamma = [
+                icc_gamma(data, b"rTRC").unwrap_or(1.0),
+                icc_gamma(data, b"gTRC").unwrap_or(1.0),
+                icc_gamma(data, b"bTRC").unwrap_or(1.0),
+            ];
+            let white_point = icc_xyz(data, b"wtpt")?;
+            Some(ColorSpace::CalRgb {
+                gamma,
+                matrix: [r[0], g[0], b[0], r[1], g[1], b[1], r[2], g[2], b[2]],
+                white_point,
+            })
+        }
+        4 => Some(ColorSpace::DeviceCmyk),
+        _ => None,
+    }
+}
+
 /// A parsed PDF color space used to map shading component values to colors.
 #[derive(Debug, Clone)]
 pub enum ColorSpace {
@@ -1096,6 +1258,129 @@ pub enum ColorSpace {
         /// Component values for entries `0..=hival`.
         lookup: Vec<f64>,
     },
+    /// Calibrated grayscale (`CalGray` or ICC gray matrix-shaper).
+    CalGray {
+        /// Decoding gamma (1.0 is linear).
+        gamma: f64,
+        /// CIE XYZ white point.
+        white_point: [f64; 3],
+    },
+    /// Calibrated RGB (`CalRGB` or ICC matrix-shaper profile).
+    CalRgb {
+        /// Per-channel decoding gamma.
+        gamma: [f64; 3],
+        /// Linear RGB to XYZ matrix in row-major order.
+        matrix: [f64; 9],
+        /// CIE XYZ white point.
+        white_point: [f64; 3],
+    },
+    /// CIE L*a*b* color space.
+    Lab {
+        /// CIE XYZ white point.
+        white_point: [f64; 3],
+        /// `[a_min, a_max, b_min, b_max]`.
+        range: [f64; 4],
+    },
+}
+
+fn apply3(matrix: &[f64; 9], x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    (
+        matrix[0] * x + matrix[1] * y + matrix[2] * z,
+        matrix[3] * x + matrix[4] * y + matrix[5] * z,
+        matrix[6] * x + matrix[7] * y + matrix[8] * z,
+    )
+}
+
+fn bradford_adapt(
+    xyz: (f64, f64, f64),
+    source: [f64; 3],
+    destination: [f64; 3],
+) -> (f64, f64, f64) {
+    let cone = [
+        0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296,
+    ];
+    let inverse = [
+        0.986_992_9,
+        -0.147_054_3,
+        0.159_962_7,
+        0.432_305_3,
+        0.518_360_3,
+        0.049_291_2,
+        -0.008_528_7,
+        0.040_042_7,
+        0.968_486_6,
+    ];
+    let day_light = [0.950_47, 1.0, 1.088_83];
+    let source_white = if source.iter().all(|value| *value <= 0.0) {
+        day_light
+    } else {
+        source
+    };
+    let destination_white = if destination.iter().all(|value| *value <= 0.0) {
+        day_light
+    } else {
+        destination
+    };
+    let (sc0, sc1, sc2) = apply3(&cone, source_white[0], source_white[1], source_white[2]);
+    let (dc0, dc1, dc2) = apply3(
+        &cone,
+        destination_white[0],
+        destination_white[1],
+        destination_white[2],
+    );
+    let (cx, cy, cz) = apply3(&cone, xyz.0, xyz.1, xyz.2);
+    let adapted_cone = (
+        cx * dc0 / sc0.max(1e-9),
+        cy * dc1 / sc1.max(1e-9),
+        cz * dc2 / sc2.max(1e-9),
+    );
+    apply3(&inverse, adapted_cone.0, adapted_cone.1, adapted_cone.2)
+}
+
+fn srgb_from_xyz(x: f64, y: f64, z: f64, white_point: [f64; 3]) -> Color {
+    let (ax, ay, az) = bradford_adapt((x, y, z), white_point, [0.950_47, 1.0, 1.088_83]);
+    let linear = [
+        3.240_454_2 * ax - 1.537_138_5 * ay - 0.498_531_4 * az,
+        -0.969_266_0 * ax + 1.876_010_8 * ay + 0.041_556_0 * az,
+        0.055_643_1 * ax - 0.204_025_9 * ay + 1.057_225_2 * az,
+    ];
+    let encode = |value: f64| {
+        let value = value.clamp(0.0, 1.0);
+        if value <= 0.003_130_8 {
+            12.92 * value
+        } else {
+            1.055 * value.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    Color::Rgb(encode(linear[0]), encode(linear[1]), encode(linear[2]))
+}
+
+fn lab_to_color(components: &[f64], white_point: [f64; 3], range: [f64; 4]) -> Color {
+    let l = components.first().copied().unwrap_or(0.0).clamp(0.0, 100.0);
+    let a = components
+        .get(1)
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(range[0], range[1]);
+    let b = components
+        .get(2)
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(range[2], range[3]);
+    let fy = (l + 16.0) / 116.0;
+    let fx = fy + a / 500.0;
+    let fz = fy - b / 200.0;
+    let inverse = |value: f64| -> f64 {
+        if value > 6.0 / 29.0 {
+            value * value * value
+        } else {
+            3.0 * (6.0f64 / 29.0).powi(2) * (value - 4.0 / 29.0)
+        }
+    };
+    let x = white_point[0] * inverse(fx);
+    let y = white_point[1] * inverse(fy);
+    let z = white_point[2] * inverse(fz);
+    srgb_from_xyz(x, y, z, white_point)
 }
 
 impl ColorSpace {
@@ -1103,8 +1388,8 @@ impl ColorSpace {
     #[must_use]
     pub fn components(&self) -> usize {
         match self {
-            Self::DeviceGray | Self::Indexed { .. } => 1,
-            Self::DeviceRgb => 3,
+            Self::DeviceGray | Self::Indexed { .. } | Self::CalGray { .. } => 1,
+            Self::DeviceRgb | Self::CalRgb { .. } | Self::Lab { .. } => 3,
             Self::DeviceCmyk => 4,
             Self::Separation { .. } => 1,
             Self::DeviceN { count, .. } => *count,
@@ -1149,11 +1434,7 @@ impl ColorSpace {
                 hival,
                 lookup,
             } => {
-                let base_count = match base.as_ref() {
-                    Self::DeviceRgb | Self::DeviceN { count: 3, .. } => 3,
-                    Self::DeviceCmyk | Self::DeviceN { count: 4, .. } => 4,
-                    _ => 1,
-                };
+                let base_count = base.components();
                 let index = components
                     .first()
                     .copied()
@@ -1164,6 +1445,49 @@ impl ColorSpace {
                 let values = lookup.get(start..start + base_count).unwrap_or(&[]);
                 base.to_color(values)
             }
+            Self::CalGray { gamma, white_point } => {
+                let gray = components
+                    .first()
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0)
+                    .powf(gamma.max(1e-6));
+                srgb_from_xyz(
+                    white_point[0] * gray,
+                    white_point[1] * gray,
+                    white_point[2] * gray,
+                    *white_point,
+                )
+            }
+            Self::CalRgb {
+                gamma,
+                matrix,
+                white_point,
+            } => {
+                let linear = [
+                    components
+                        .first()
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0)
+                        .powf(gamma[0].max(1e-6)),
+                    components
+                        .get(1)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0)
+                        .powf(gamma[1].max(1e-6)),
+                    components
+                        .get(2)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0)
+                        .powf(gamma[2].max(1e-6)),
+                ];
+                let (x, y, z) = apply3(matrix, linear[0], linear[1], linear[2]);
+                srgb_from_xyz(x, y, z, *white_point)
+            }
+            Self::Lab { white_point, range } => lab_to_color(components, *white_point, *range),
         }
     }
 }
@@ -1221,5 +1545,76 @@ mod calculator_tests {
         };
         let outputs = vertical.eval_inputs(&[]);
         assert!((outputs[0] - 270.0).abs() < 1e-9, "{outputs:?}");
+    }
+
+    #[test]
+    fn calibrated_gray_and_lab_convert_to_srgb() {
+        let gray = ColorSpace::CalGray {
+            gamma: 1.0,
+            white_point: [0.950_47, 1.0, 1.088_83],
+        };
+        let Color::Rgb(r, g, b) = gray.to_color(&[0.5]) else {
+            panic!("expected RGB");
+        };
+        assert!((r - 0.735_357).abs() < 1e-3, "{r} {g} {b}");
+        assert!((r - g).abs() < 1e-6 && (g - b).abs() < 1e-6);
+        let lab = ColorSpace::Lab {
+            white_point: [0.950_47, 1.0, 1.088_83],
+            range: [-100.0, 100.0, -100.0, 100.0],
+        };
+        let Color::Rgb(r, g, b) = lab.to_color(&[100.0, 0.0, 0.0]) else {
+            panic!("expected RGB");
+        };
+        assert!(r > 0.99 && g > 0.99 && b > 0.99, "{r} {g} {b}");
+        let Color::Rgb(r, g, b) = lab.to_color(&[0.0, 0.0, 0.0]) else {
+            panic!("expected RGB");
+        };
+        assert!(r < 0.01 && g < 0.01 && b < 0.01, "{r} {g} {b}");
+
+        let rgb = ColorSpace::CalRgb {
+            gamma: [1.0, 1.0, 1.0],
+            matrix: [
+                0.4497, 0.3163, 0.1845, 0.2446, 0.672, 0.0833, 0.0252, 0.1412, 0.9227,
+            ],
+            white_point: [0.9505, 1.0, 1.089],
+        };
+        let Color::Rgb(r, g, b) = rgb.to_color(&[1.0, 1.0, 1.0]) else {
+            panic!("expected RGB");
+        };
+        assert!(r > 0.99 && g > 0.99 && b > 0.99, "{r} {g} {b}");
+    }
+
+    #[test]
+    fn parses_icc_matrix_shaper_profile() {
+        fn xyz_tag(values: [f64; 3]) -> Vec<u8> {
+            let mut tag = b"XYZ \0\0\0\0".to_vec();
+            for value in values {
+                tag.extend_from_slice(&((value * 65_536.0).round() as i32).to_be_bytes());
+            }
+            tag
+        }
+        let tags = [
+            (*b"wtpt", xyz_tag([0.9642, 1.0, 0.8249])),
+            (*b"rXYZ", xyz_tag([0.436, 0.2225, 0.0139])),
+            (*b"gXYZ", xyz_tag([0.3851, 0.7169, 0.0971])),
+            (*b"bXYZ", xyz_tag([0.1431, 0.0606, 0.7141])),
+        ];
+        let mut profile = vec![0u8; 128];
+        profile.extend_from_slice(&(tags.len() as u32).to_be_bytes());
+        let mut offset = 132 + tags.len() * 12;
+        let mut body = Vec::new();
+        for (signature, tag) in &tags {
+            profile.extend_from_slice(signature);
+            profile.extend_from_slice(&(offset as u32).to_be_bytes());
+            profile.extend_from_slice(&(tag.len() as u32).to_be_bytes());
+            offset += tag.len();
+            body.extend_from_slice(tag);
+        }
+        profile.extend_from_slice(&body);
+        let space = parse_icc_color_space(&profile, 3).expect("ICC profile should parse");
+        let Color::Rgb(r, g, b) = space.to_color(&[1.0, 1.0, 1.0]) else {
+            panic!("expected RGB");
+        };
+        assert!(r > 0.99 && g > 0.99 && b > 0.99, "{r} {g} {b}");
     }
 }

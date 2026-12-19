@@ -35,8 +35,51 @@ pub fn encode_rgb(width: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Decodes an 8-bit non-interlaced PNG (RGB, RGBA or grayscale) to RGB.
+/// Encodes an 8-bit RGBA PNG (color type 6, filter 0 rows).
 #[must_use]
+pub fn encode_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
+    encode_with_color_type(width, height, rgba, 6, 4)
+}
+
+/// Encodes an 8-bit gray+alpha PNG (color type 4, filter 0 rows).
+#[must_use]
+pub fn encode_gray_alpha(width: usize, height: usize, pixels: &[u8]) -> Vec<u8> {
+    encode_with_color_type(width, height, pixels, 4, 2)
+}
+
+fn encode_with_color_type(
+    width: usize,
+    height: usize,
+    pixels: &[u8],
+    color_type: u8,
+    channels: usize,
+) -> Vec<u8> {
+    assert_eq!(
+        pixels.len(),
+        width * height * channels,
+        "buffer size mismatch"
+    );
+    let stride = width * channels;
+    let mut raw = Vec::with_capacity(height * (stride + 1));
+    for row in 0..height {
+        raw.push(0);
+        raw.extend_from_slice(&pixels[row * stride..(row + 1) * stride]);
+    }
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+    let mut out = Vec::with_capacity(compressed.len() + 64);
+    out.extend_from_slice(&SIGNATURE);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&u32::try_from(width).expect("width fits").to_be_bytes());
+    ihdr.extend_from_slice(&u32::try_from(height).expect("height fits").to_be_bytes());
+    ihdr.extend_from_slice(&[8, color_type, 0, 0, 0]);
+    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IDAT", &compressed);
+    write_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// Decodes an 8-bit non-interlaced PNG (gray, gray+alpha, RGB or RGBA) to
+/// RGB, compositing alpha over white.
 pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return None;
@@ -45,6 +88,8 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut width = 0usize;
     let mut height = 0usize;
     let mut channels = 0usize;
+    let mut palette: Vec<[u8; 3]> = Vec::new();
+    let mut bit_depth = 8u8;
     let mut compressed: Vec<u8> = Vec::new();
     while offset + 8 <= bytes.len() {
         let length = u32::from_be_bytes(bytes[offset..offset + 4].try_into().ok()?) as usize;
@@ -59,12 +104,11 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
             b"IHDR" if data.len() >= 13 => {
                 width = u32::from_be_bytes(data[0..4].try_into().ok()?) as usize;
                 height = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
-                if data[8] != 8 {
-                    return None;
-                }
+                bit_depth = data[8];
                 channels = match data[9] {
                     0 => 1,
                     2 => 3,
+                    3 => 1,
                     4 => 2,
                     6 => 4,
                     _ => return None,
@@ -73,6 +117,15 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
                     return None;
                 }
             }
+            b"PLTE" => {
+                if data.len() % 3 != 0 || data.len() > 256 * 3 {
+                    return None;
+                }
+                palette = data
+                    .chunks_exact(3)
+                    .map(|rgb| [rgb[0], rgb[1], rgb[2]])
+                    .collect();
+            }
             b"IDAT" => compressed.extend_from_slice(data),
             b"IEND" => break,
             _ => {}
@@ -80,6 +133,11 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         offset = data_end + 4;
     }
     if width == 0 || height == 0 || channels == 0 {
+        return None;
+    }
+    let is_palette = palette_channel(&palette);
+    if is_palette && bit_depth != 8 {
+        // Sub-byte palette depths need bit unpacking; unsupported for now.
         return None;
     }
     let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(&compressed).ok()?;
@@ -122,19 +180,61 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
             current[x] = scanline[x].wrapping_add(predictor);
         }
     }
-    let mut rgb = Vec::with_capacity(width * height * 3);
+    let mut rgb_out = Vec::with_capacity(width * height * 3);
     for row in 0..height {
         for column in 0..width {
             let index = (row * width + column) * channels;
-            if channels == 1 {
-                let value = raw[index];
-                rgb.extend_from_slice(&[value, value, value]);
-            } else {
-                rgb.extend_from_slice(&raw[index..index + 3]);
+            if is_palette {
+                let index = raw[index] as usize;
+                let rgb = palette.get(index)?;
+                rgb_out.extend_from_slice(rgb);
+                continue;
+            }
+            match channels {
+                1 => {
+                    let value = raw[index];
+                    rgb_out.extend_from_slice(&[value, value, value]);
+                }
+                2 => {
+                    // Gray + alpha composited over white.
+                    let value = raw[index];
+                    let alpha = raw[index + 1];
+                    let composited = if alpha == 255 {
+                        value
+                    } else {
+                        ((u16::from(value) * u16::from(alpha)
+                            + u16::from(255u8) * (255 - u16::from(alpha)))
+                            / 255) as u8
+                    };
+                    rgb_out.extend_from_slice(&[composited, composited, composited]);
+                }
+                3 => {
+                    rgb_out.extend_from_slice(&raw[index..index + 3]);
+                }
+                4 => {
+                    // RGBA composited over white.
+                    for channel in 0..3 {
+                        let value = raw[index + channel];
+                        let alpha = raw[index + 3];
+                        let composited = if alpha == 255 {
+                            value
+                        } else {
+                            ((u16::from(value) * u16::from(alpha)
+                                + u16::from(255u8) * (255 - u16::from(alpha)))
+                                / 255) as u8
+                        };
+                        rgb_out.push(composited);
+                    }
+                }
+                _ => return None,
             }
         }
     }
-    Some((width, height, rgb))
+    Some((width, height, rgb_out))
+}
+
+fn palette_channel(palette: &[[u8; 3]]) -> bool {
+    !palette.is_empty()
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
@@ -187,6 +287,58 @@ mod tests {
     #[test]
     fn crc_matches_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn decodes_palette_png_via_plte() {
+        let width = 3usize;
+        let height = 1usize;
+        let palette: [[u8; 3]; 3] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]];
+        let mut plte = Vec::new();
+        for rgb in palette {
+            plte.extend_from_slice(&rgb);
+        }
+        let indices = [0u8, 1, 2];
+        let stride = width;
+        let mut raw = Vec::with_capacity(height * (stride + 1));
+        raw.push(0);
+        raw.extend_from_slice(&indices);
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+        let mut out = Vec::new();
+        out.extend_from_slice(&SIGNATURE);
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&u32::try_from(width).expect("width").to_be_bytes());
+        ihdr.extend_from_slice(&u32::try_from(height).expect("height").to_be_bytes());
+        ihdr.extend_from_slice(&[8, 3, 0, 0, 0]);
+        write_chunk(&mut out, b"IHDR", &ihdr);
+        write_chunk(&mut out, b"PLTE", &plte);
+        write_chunk(&mut out, b"IDAT", &compressed);
+        write_chunk(&mut out, b"IEND", &[]);
+        let (w, h, rgb) = decode_rgb(&out).expect("decode palette png");
+        assert_eq!((w, h), (width, height));
+        assert_eq!(&rgb[..3], &[255, 0, 0]);
+        assert_eq!(&rgb[3..6], &[0, 255, 0]);
+        assert_eq!(&rgb[6..9], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn decodes_grayscale_alpha_and_rgba_composited_over_white() {
+        let width = 2usize;
+        let height = 1usize;
+        let rgba = [10u8, 20, 30, 255, 40, 50, 60, 128];
+        let encoded = encode_rgba(width, height, &rgba);
+        let (w, h, rgb) = decode_rgb(&encoded).expect("decode rgba");
+        assert_eq!((w, h), (width, height));
+        assert_eq!(&rgb[..3], &[10, 20, 30]);
+        let expected = (u16::from(40u8) * u16::from(128u8)
+            + u16::from(255u8) * (255 - u16::from(128u8)))
+            / 255;
+        assert_eq!(rgb[3], expected as u8);
+        let ga = [100u8, 255, 60, 0];
+        let encoded_ga = encode_gray_alpha(width, height, &ga);
+        let (_, _, rgb_ga) = decode_rgb(&encoded_ga).expect("decode gray+alpha");
+        assert_eq!(&rgb_ga[..3], &[100, 100, 100]);
+        assert_eq!(&rgb_ga[3..], &[255, 255, 255]);
     }
 
     #[test]

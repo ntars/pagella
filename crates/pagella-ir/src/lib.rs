@@ -62,11 +62,16 @@ impl Rect {
     }
 }
 
-/// A document is an ordered list of pages.
+/// A document is an ordered list of pages plus document-wide resources and
+/// annotations. Coordinates use a top-left origin with `y` growing downward.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
-    /// Pages in reading order.
+    /// Pages in physical page order.
     pub pages: Vec<Page>,
+    /// Document-wide resource table referenced by blocks and glyphs.
+    pub resources: Vec<ResourceRef>,
+    /// Annotations anchored to pages.
+    pub annotations: Vec<Annotation>,
 }
 
 /// A single page.
@@ -78,6 +83,8 @@ pub struct Page {
     pub height: f64,
     /// Top-level blocks.
     pub blocks: Vec<Block>,
+    /// Reading-order indexes into `blocks`; empty means physical order.
+    pub reading_order: Vec<u32>,
 }
 
 /// A top-level content block.
@@ -87,9 +94,234 @@ pub struct Block {
     pub bbox: Rect,
     /// Block payload.
     pub kind: BlockKind,
+    /// Text lines when the block carries text.
+    pub lines: Vec<Line>,
+    /// Reading-order rank within its page.
+    pub reading_order: u32,
 }
 
-/// The kind of a block. Deliberately minimal until M3.
+/// A line of text inside a block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Line {
+    /// Line bounding box in page space.
+    pub bbox: Rect,
+    /// Baseline `y` coordinate.
+    pub baseline: f64,
+    /// Glyphs in visual order.
+    pub glyphs: Vec<Glyph>,
+    /// Unicode text reconstructed from glyphs.
+    pub text: String,
+    /// Resolved run style for the line.
+    pub style: Style,
+}
+
+/// A single positioned glyph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Glyph {
+    /// Tight glyph bounding box in page space.
+    pub bbox: Rect,
+    /// Pen origin before advance.
+    pub origin: Point,
+    /// Unicode character, or a private-use placeholder when unmapped.
+    pub character: char,
+    /// Horizontal or vertical advance in page units.
+    pub advance: f64,
+    /// Resource reference for the font used by this glyph.
+    pub resource: Option<ResourceRef>,
+}
+
+impl Default for Glyph {
+    fn default() -> Self {
+        Self {
+            bbox: Rect::default(),
+            origin: Point::default(),
+            character: '\0',
+            advance: 0.0,
+            resource: None,
+        }
+    }
+}
+
+/// Text style attached to a line or run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Style {
+    /// Optional font resource reference.
+    pub font: Option<ResourceRef>,
+    /// Font size in page units.
+    pub font_size: f64,
+    /// Fill color.
+    pub color: Color,
+    /// Extra letter spacing in page units.
+    pub tracking: f64,
+    /// Horizontal glyph scale, `1.0` for normal width.
+    pub horizontal_scale: f64,
+    /// Line height as a multiple of `font_size` (`1.2` default).
+    pub line_height: f64,
+    /// Horizontal alignment for the line.
+    pub text_align: TextAlign,
+    /// First-line indentation in page units.
+    pub text_indent: f64,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            font: None,
+            font_size: 12.0,
+            color: Color::default(),
+            tracking: 0.0,
+            horizontal_scale: 1.0,
+            line_height: 1.2,
+            text_align: TextAlign::Left,
+            text_indent: 0.0,
+        }
+    }
+}
+
+/// Horizontal text alignment in the IR model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextAlign {
+    /// Left-aligned.
+    #[default]
+    Left,
+    /// Centered.
+    Center,
+    /// Right-aligned.
+    Right,
+    /// Justified.
+    Justify,
+}
+
+/// Device RGB color components in `0..=1`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Color {
+    /// Red component.
+    pub red: f64,
+    /// Green component.
+    pub green: f64,
+    /// Blue component.
+    pub blue: f64,
+}
+
+/// Font metrics needed for layout and line breaking.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontMetrics {
+    /// Font family name.
+    pub family: String,
+    /// Ascender in page units at 1 em.
+    pub ascent: f64,
+    /// Descender (non-positive) in page units at 1 em.
+    pub descent: f64,
+    /// Recommended line gap in page units at 1 em.
+    pub line_gap: f64,
+    /// Units per em used by the source font.
+    pub units_per_em: f64,
+    /// Advance for an unmapped or default glyph.
+    pub default_advance: f64,
+    /// Full-width advance for CJK glyphs, when known.
+    pub full_width_advance: Option<f64>,
+}
+
+impl Default for FontMetrics {
+    fn default() -> Self {
+        Self {
+            family: String::new(),
+            ascent: 0.8,
+            descent: -0.2,
+            line_gap: 0.0,
+            units_per_em: 1000.0,
+            default_advance: 0.5,
+            full_width_advance: None,
+        }
+    }
+}
+
+/// Resource category in the IR resource table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResourceKind {
+    /// Font program or font dictionary.
+    Font,
+    /// Raster or vector image.
+    Image,
+    /// Reusable form XObject or page fragment.
+    Form,
+    /// Color space or color profile.
+    ColorSpace,
+    /// Any other resource.
+    #[default]
+    Other,
+}
+
+/// Reference to a resource by stable name and category.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResourceRef {
+    /// Resource category.
+    pub kind: ResourceKind,
+    /// Resource name within the document resource table.
+    pub name: String,
+}
+
+/// A structured formula payload.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FormulaNode {
+    /// Linearized formula text.
+    pub text: String,
+    /// Whether the formula is displayed as a block.
+    pub display: bool,
+    /// Source representation of the formula.
+    pub source: FormulaSource,
+    /// Optional raw source markup (for example the original OMML XML).
+    pub raw: Option<String>,
+}
+
+/// Where a formula's source markup came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FormulaSource {
+    /// Unicode math or plain text.
+    #[default]
+    UnicodeMath,
+    /// Office Math Markup Language preserved as text.
+    Omml,
+    /// Unknown or opaque source.
+    Unknown,
+}
+
+/// Annotation category carried by the IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnnotationKind {
+    /// Hyperlink.
+    Link,
+    /// Sticky note or comment.
+    Note,
+    /// Text highlight or markup.
+    Highlight,
+    /// Form field widget.
+    FormField,
+    /// Any other annotation.
+    #[default]
+    Other,
+}
+
+/// An annotation anchored to a page.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Annotation {
+    /// Zero-based page index.
+    pub page: usize,
+    /// Annotation category.
+    pub kind: AnnotationKind,
+    /// Annotation rectangle in page space.
+    pub rect: Rect,
+    /// Visible text or descriptive contents.
+    pub contents: String,
+    /// Alternative text for non-textual annotations.
+    pub alt: Option<String>,
+    /// Optional related block index on the page.
+    pub block: Option<u32>,
+    /// Optional resource reference owned by the annotation.
+    pub resource: Option<ResourceRef>,
+}
+
+/// The kind of a block.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum BlockKind {
     /// Not yet classified.
@@ -97,6 +329,26 @@ pub enum BlockKind {
     Unknown,
     /// Plain text content.
     Text(String),
+    /// Placed image.
+    Image {
+        /// Image resource reference.
+        resource: Option<ResourceRef>,
+        /// Alternative text retained from the source document.
+        alt: Option<String>,
+    },
+    /// Structured formula node.
+    Formula(FormulaNode),
+    /// Table block with row and column counts.
+    Table {
+        /// Number of rows.
+        rows: usize,
+        /// Number of columns.
+        columns: usize,
+        /// Row span per source cell; `0` marks a vertically merged continuation cell.
+        row_spans: Vec<usize>,
+        /// Source column widths in points when available.
+        column_widths: Vec<f64>,
+    },
 }
 
 /// Errors returned by the IR skeleton decoder.
@@ -173,9 +425,14 @@ pub fn decode_skeleton(input: &[u8]) -> Result<Document, IrError> {
             width,
             height,
             blocks: Vec::new(),
+            reading_order: Vec::new(),
         });
     }
-    Ok(Document { pages })
+    Ok(Document {
+        pages,
+        resources: Vec::new(),
+        annotations: Vec::new(),
+    })
 }
 
 /// Encodes the M0 IR binary skeleton (inverse of [`decode_skeleton`]).
@@ -204,13 +461,17 @@ mod tests {
                     width: 595.0,
                     height: 842.0,
                     blocks: Vec::new(),
+                    reading_order: Vec::new(),
                 },
                 Page {
                     width: 612.0,
                     height: 792.0,
                     blocks: Vec::new(),
+                    reading_order: Vec::new(),
                 },
             ],
+            resources: Vec::new(),
+            annotations: Vec::new(),
         };
         let bytes = encode_skeleton(&doc);
         let decoded = decode_skeleton(&bytes).expect("valid skeleton");
@@ -226,6 +487,77 @@ mod tests {
         assert_eq!(
             decode_skeleton(b"PGIR\x01\x00\x00"),
             Err(IrError::UnexpectedEof)
+        );
+    }
+
+    #[test]
+    fn rich_model_carries_styles_formulas_annotations_and_resources() {
+        let font = ResourceRef {
+            kind: ResourceKind::Font,
+            name: "F1".to_owned(),
+        };
+        let glyph = Glyph {
+            bbox: Rect::new(10.0, 20.0, 7.0, 12.0),
+            origin: Point { x: 10.0, y: 32.0 },
+            character: 'P',
+            advance: 7.0,
+            resource: Some(font.clone()),
+        };
+        let line = Line {
+            bbox: Rect::new(10.0, 20.0, 7.0, 12.0),
+            baseline: 32.0,
+            text: "P".to_owned(),
+            glyphs: vec![glyph],
+            style: Style {
+                font: Some(font.clone()),
+                font_size: 12.0,
+                ..Style::default()
+            },
+        };
+        let block = Block {
+            bbox: Rect::new(10.0, 20.0, 7.0, 12.0),
+            kind: BlockKind::Formula(FormulaNode {
+                text: "x+1".to_owned(),
+                display: false,
+                source: FormulaSource::Omml,
+                raw: None,
+            }),
+            lines: vec![line],
+            reading_order: 0,
+        };
+        let page = Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![block],
+            reading_order: vec![0],
+        };
+        let annotation = Annotation {
+            page: 0,
+            kind: AnnotationKind::Link,
+            rect: Rect::new(10.0, 20.0, 7.0, 12.0),
+            contents: "link".to_owned(),
+            alt: Some("link alt".to_owned()),
+            block: Some(0),
+            resource: Some(font.clone()),
+        };
+        let document = Document {
+            pages: vec![page],
+            resources: vec![font],
+            annotations: vec![annotation],
+        };
+        assert_eq!(document.pages[0].blocks[0].lines[0].text, "P");
+        assert_eq!(document.pages[0].blocks[0].lines[0].style.font_size, 12.0);
+        assert_eq!(document.pages[0].reading_order, vec![0]);
+        assert_eq!(document.annotations[0].kind, AnnotationKind::Link);
+        assert_eq!(document.resources[0].kind, ResourceKind::Font);
+        assert_eq!(
+            document.pages[0].blocks[0].kind,
+            BlockKind::Formula(FormulaNode {
+                text: "x+1".to_owned(),
+                display: false,
+                source: FormulaSource::Omml,
+                raw: None,
+            })
         );
     }
 }

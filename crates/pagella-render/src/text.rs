@@ -109,10 +109,15 @@ fn draw_fallback_code(
     offset: f64,
     width: f64,
 ) {
-    let Some(character) = font.unicode_for_code(code) else {
+    let Some(original) = font.unicode_for_code(code) else {
         return;
     };
-    let character = normalize_fallback_char(character);
+    let character = normalize_fallback_char(original);
+    if character == '?' && original != '?' {
+        // The stroke font has no glyph for unsupported scripts; leave the
+        // position blank instead of drawing misleading question marks.
+        return;
+    }
     let Some(glyph) = fallback_font::glyph(character) else {
         return;
     };

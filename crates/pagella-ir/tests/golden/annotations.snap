@@ -1,0 +1,9 @@
+IR-SNAPSHOT 0
+resources 1
+resource Font:F1
+annotations 3
+annotation page=0 kind=Link rect=[10.000, 20.000, 30.000, 10.000] block=None resource=none contents="Go" alt=None
+annotation page=0 kind=Note rect=[50.000, 20.000, 20.000, 20.000] block=Some(0) resource=Font:F1 contents="Note" alt=Some("Note alt")
+annotation page=0 kind=FormField rect=[80.000, 20.000, 60.000, 20.000] block=None resource=none contents="" alt=Some("Field title")
+pages 1
+page 200.000x100.000 reading=[]

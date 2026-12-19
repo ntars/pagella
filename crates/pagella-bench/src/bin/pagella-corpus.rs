@@ -33,6 +33,7 @@ USAGE:
                           --license LIC --redistributable true|false --purpose TEXT
                           [--category CAT] [--lang LANG] [--notes TEXT]
     pagella-corpus stats  [--manifest PATH]
+    pagella-corpus governance [--manifest PATH]
 
 Options may also be passed as `--key=value`.
 ";
@@ -356,6 +357,14 @@ fn cmd_stats(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn cmd_governance(args: &Args) -> Result<ExitCode, String> {
+    let manifest = Manifest::load(&manifest_path(args))?;
+    let report = manifest.governance();
+    let text = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+    println!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run() -> Result<ExitCode, String> {
     let mut raw = env::args().skip(1);
     let Some(command) = raw.next() else {
@@ -372,6 +381,7 @@ fn run() -> Result<ExitCode, String> {
         "scan" => cmd_scan(&args),
         "import" => cmd_import(&args),
         "stats" => cmd_stats(&args),
+        "governance" => cmd_governance(&args),
         other => Err(format!("unknown subcommand `{other}`\n\n{USAGE}")),
     }
 }

@@ -53,6 +53,16 @@ pub const SUITES: &[Suite] = &[
         description: "M1 first-page PDF render pass rate, corpus sample, and page timing",
         run: pdf_render,
     },
+    Suite {
+        name: "typeset",
+        description: "M4 clreq line breaking, kinsoku, spacing, grid, and formula parsing checks",
+        run: typeset,
+    },
+    Suite {
+        name: "ocr",
+        description: "M5 OCR metrics, reading order, table spans, Markdown, and GGUF fixtures",
+        run: ocr,
+    },
 ];
 
 /// Returns the registered suites.
@@ -168,6 +178,165 @@ fn run_case(name: &str, body: impl FnOnce() -> Result<Option<String>, String>) -
     }
 }
 
+fn typeset() -> Vec<CaseResult> {
+    use pagella_typeset::{
+        BreakMode, BreakUnit, DocGrid, KinsokuConfig, LineBreakConfig, PunctuationCompression,
+        WidowOrphanConfig, adjust_page_break, break_units, compress_punctuation,
+        insert_cjk_latin_spacing, insert_digit_unit_spacing, math::parse_latex, math::parse_omml,
+        snap_char_advance, snap_line_height,
+    };
+
+    fn line_lens(lines: &[pagella_typeset::BrokenLine]) -> Vec<usize> {
+        lines.iter().map(|line| line.end - line.start).collect()
+    }
+
+    fn units(text: &str) -> Vec<BreakUnit> {
+        text.chars()
+            .map(|ch| BreakUnit { ch, width: 1.0 })
+            .collect()
+    }
+
+    let mut cases = vec![
+        run_case("typeset.line_break_modes", || {
+            let measured = units("abcdefghijklmn");
+            let mut config = LineBreakConfig {
+                max_width: 10.0,
+                first_indent: 0.0,
+                mode: BreakMode::Greedy,
+                kinsoku: KinsokuConfig::default(),
+            };
+            let greedy = line_lens(&break_units(&measured, &config));
+            config.mode = BreakMode::KnuthPlass;
+            let optimal = line_lens(&break_units(&measured, &config));
+            if greedy == vec![10, 4] && optimal == vec![7, 7] {
+                Ok(Some(format!("greedy={greedy:?} optimal={optimal:?}")))
+            } else {
+                Err(format!(
+                    "unexpected breaks greedy={greedy:?} optimal={optimal:?}"
+                ))
+            }
+        }),
+        run_case("typeset.kinsoku", || {
+            let measured = units("天地。玄黄");
+            let config = LineBreakConfig {
+                max_width: 3.0,
+                first_indent: 0.0,
+                mode: BreakMode::KnuthPlass,
+                kinsoku: KinsokuConfig::default(),
+            };
+            let lines = break_units(&measured, &config);
+            let texts: Vec<String> = lines
+                .iter()
+                .map(|line| {
+                    measured[line.start..line.end]
+                        .iter()
+                        .map(|unit| unit.ch)
+                        .collect()
+                })
+                .collect();
+            if texts == vec!["天地。", "玄黄"] {
+                Ok(None)
+            } else {
+                Err(format!("unexpected kinsoku lines: {texts:?}"))
+            }
+        }),
+        run_case("typeset.punctuation_compression", || {
+            let mut measured = units("中，。A");
+            compress_punctuation(&mut measured, PunctuationCompression::default());
+            let widths: Vec<f64> = measured.iter().map(|unit| unit.width).collect();
+            if widths == vec![1.0, 0.5, 0.25, 1.0] {
+                Ok(None)
+            } else {
+                Err(format!("unexpected compressed widths: {widths:?}"))
+            }
+        }),
+        run_case("typeset.mixed_script_spacing", || {
+            let measured = insert_cjk_latin_spacing(&units("中A国"), 0.25);
+            let chars: Vec<char> = measured.iter().map(|unit| unit.ch).collect();
+            if chars == vec!['中', ' ', 'A', ' ', '国'] && measured[1].width == 0.25 {
+                Ok(None)
+            } else {
+                Err(format!("unexpected mixed units: {chars:?}"))
+            }
+        }),
+        run_case("typeset.digit_unit_spacing", || {
+            let measured = insert_digit_unit_spacing(&units("12kg"), 0.125);
+            let chars: Vec<char> = measured.iter().map(|unit| unit.ch).collect();
+            if chars == vec!['1', '2', ' ', 'k', 'g'] && measured[2].width == 0.125 {
+                Ok(None)
+            } else {
+                Err(format!("unexpected digit-unit units: {chars:?}"))
+            }
+        }),
+        run_case("typeset.document_grid_and_widow", || {
+            let grid = DocGrid {
+                char_pitch: Some(10.0),
+                line_pitch: Some(18.0),
+            };
+            let config = WidowOrphanConfig::default();
+            let snapped_char = snap_char_advance(24.0, &grid);
+            let snapped_line = snap_line_height(19.0, &grid);
+            let adjusted = adjust_page_break(10, 1, &config);
+            if snapped_char == 20.0 && snapped_line == 18.0 && adjusted == 2 {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "unexpected grid/widow values: {snapped_char} {snapped_line} {adjusted}"
+                ))
+            }
+        }),
+        run_case("typeset.omml_formula_tree", || {
+            let xml = r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>"#;
+            let tree = parse_omml(xml).map_err(|error| error.to_string())?;
+            if matches!(tree, pagella_typeset::math::MathNode::Fraction { .. }) {
+                Ok(None)
+            } else {
+                Err(format!("unexpected OMML tree: {tree:?}"))
+            }
+        }),
+        run_case("typeset.latex_formula_tree", || {
+            let tree = parse_latex(r"\frac{a}{b}").map_err(|error| error.to_string())?;
+            if matches!(tree, pagella_typeset::math::MathNode::Fraction { .. }) {
+                Ok(None)
+            } else {
+                Err(format!("unexpected LaTeX tree: {tree:?}"))
+            }
+        }),
+    ];
+    for seed in 0..100usize {
+        let name = format!("typeset.generated_cjk_{seed:03}");
+        cases.push(run_case(&name, || {
+            let alphabet = ['天', '地', '玄', '黄', '中', '文', 'A', '1', '，', '。'];
+            let mut state = (seed as u64) + 1;
+            let mut text = String::new();
+            for _ in 0..40 {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                text.push(alphabet[((state >> 33) as usize) % alphabet.len()]);
+            }
+            let measured = units(&text);
+            let config = LineBreakConfig {
+                max_width: 8.0,
+                first_indent: 0.0,
+                mode: BreakMode::KnuthPlass,
+                kinsoku: KinsokuConfig::default(),
+            };
+            let lines = break_units(&measured, &config);
+            if lines.is_empty()
+                || lines.first().is_none_or(|line| line.start != 0)
+                || lines.last().is_none_or(|line| line.end != measured.len())
+                || lines.iter().any(|line| line.end <= line.start)
+                || lines.iter().any(|line| line.width > 8.0 + 1e-6)
+            {
+                return Err(format!("invalid generated breaks: {lines:?}"));
+            }
+            Ok(Some(format!("{} lines", lines.len())))
+        }));
+    }
+    cases
+}
+
 fn smoke() -> Vec<CaseResult> {
     vec![
         run_case("ir.skeleton_roundtrip", || {
@@ -178,7 +347,10 @@ fn smoke() -> Vec<CaseResult> {
                     width: 595.0,
                     height: 842.0,
                     blocks: Vec::new(),
+                    reading_order: Vec::new(),
                 }],
+                resources: Vec::new(),
+                annotations: Vec::new(),
             };
             let bytes = encode_skeleton(&doc);
             let decoded = decode_skeleton(&bytes).map_err(|error| error.to_string())?;
@@ -353,6 +525,126 @@ fn build_simple_pdf(content: &str) -> Vec<u8> {
     pdf
 }
 
+fn ocr() -> Vec<CaseResult> {
+    use pagella_ir::Rect;
+    use pagella_understand::{
+        OcrBlock, OcrBlockKind, OcrLine, OcrPage,
+        benchmark::{character_error_rate, evaluate_ocr},
+        gguf, markdown,
+        reading_order::{ReadingOrderMode, order_block_indices},
+        table_structure::recognize_table_with_spans,
+    };
+
+    fn text_page(text: &str) -> OcrPage {
+        OcrPage {
+            width: 200.0,
+            height: 100.0,
+            blocks: vec![OcrBlock {
+                bbox: Rect::new(10.0, 10.0, 100.0, 12.0),
+                kind: OcrBlockKind::Text,
+                lines: vec![OcrLine {
+                    bbox: Rect::new(10.0, 10.0, 100.0, 12.0),
+                    text: text.to_owned(),
+                    ..OcrLine::default()
+                }],
+            }],
+        }
+    }
+
+    fn text_block(x: f64, y: f64, text: &str) -> OcrBlock {
+        OcrBlock {
+            bbox: Rect::new(x, y, 80.0, 12.0),
+            kind: OcrBlockKind::Text,
+            lines: vec![OcrLine {
+                bbox: Rect::new(x, y, 80.0, 12.0),
+                text: text.to_owned(),
+                ..OcrLine::default()
+            }],
+        }
+    }
+
+    vec![
+        run_case("ocr.character_error_rate", || {
+            let cer = character_error_rate("天地", "天他");
+            if (cer - 0.5).abs() < 1e-9 {
+                Ok(Some(format!("cer={cer}")))
+            } else {
+                Err(format!("unexpected CER {cer}"))
+            }
+        }),
+        run_case("ocr.evaluate_pages_per_second", || {
+            let pages = vec![text_page("你好"), text_page("世界")];
+            let metrics = evaluate_ocr(&pages, &pages, 2.0);
+            if metrics.pages == 2
+                && (metrics.pages_per_second - 1.0).abs() < 1e-9
+                && (metrics.text_cer - 0.0).abs() < 1e-9
+            {
+                Ok(Some(format!("pages/s={}", metrics.pages_per_second)))
+            } else {
+                Err(format!("unexpected OCR benchmark {metrics:?}"))
+            }
+        }),
+        run_case("ocr.reading_order_auto_columns", || {
+            let blocks = vec![
+                text_block(10.0, 10.0, "A"),
+                text_block(10.0, 30.0, "B"),
+                text_block(400.0, 10.0, "C"),
+            ];
+            let order = order_block_indices(
+                &blocks,
+                600.0,
+                ReadingOrderMode::auto_columns(&blocks, 600.0),
+            );
+            if order == vec![0, 1, 2] {
+                Ok(None)
+            } else {
+                Err(format!("unexpected reading order {order:?}"))
+            }
+        }),
+        run_case("ocr.table_span_inference", || {
+            let lines = vec![
+                OcrLine {
+                    bbox: Rect::new(0.0, 0.0, 100.0, 12.0),
+                    text: "A".to_owned(),
+                    ..OcrLine::default()
+                },
+                OcrLine {
+                    bbox: Rect::new(110.0, 0.0, 100.0, 12.0),
+                    text: "B".to_owned(),
+                    ..OcrLine::default()
+                },
+                OcrLine {
+                    bbox: Rect::new(0.0, 30.0, 210.0, 12.0),
+                    text: "merged".to_owned(),
+                    ..OcrLine::default()
+                },
+            ];
+            let table = recognize_table_with_spans(&lines, 3.0);
+            if table.columns == 2 && table.cells[2].column_span == 2 {
+                Ok(None)
+            } else {
+                Err(format!("unexpected spans {table:?}"))
+            }
+        }),
+        run_case("ocr.markdown_and_gguf_fixtures", || {
+            let page = text_page("中文");
+            let output = markdown::ocr_to_markdown(&[page], false);
+            let tensor = gguf::GgufTensor {
+                name: "w".to_owned(),
+                dims: vec![2],
+                data: vec![1.0, 2.0],
+            };
+            let bytes = gguf::write_gguf_f32_multi(&[tensor]).map_err(|error| error.to_string())?;
+            let file = gguf::read_gguf_f32_multi(&bytes).map_err(|error| error.to_string())?;
+            if output.contains("中文") && file.tensors.len() == 1 {
+                Ok(None)
+            } else {
+                Err("OCR fixture roundtrip failed".to_owned())
+            }
+        }),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,8 +663,51 @@ mod tests {
     }
 
     #[test]
+    fn typeset_suite_passes() {
+        let report = run_suite("typeset").expect("typeset suite registered");
+        assert!(
+            report.cases.iter().all(|case| case.passed),
+            "{:?}",
+            report.cases
+        );
+        assert_eq!(report.suite, "typeset");
+        assert!(
+            report
+                .cases
+                .iter()
+                .filter(|case| case.name.starts_with("typeset.generated_cjk_"))
+                .count()
+                >= 100
+        );
+        assert!(suite_names().contains(&"typeset"));
+    }
+
+    #[test]
+    fn score_table_documents_every_suite() {
+        let readme = include_str!("../../../bench/README.md");
+        for suite in suites() {
+            assert!(
+                readme.contains(&format!("| `{}`", suite.name)),
+                "score table missing suite `{}`",
+                suite.name
+            );
+        }
+    }
+
+    #[test]
     fn unknown_suite_is_an_error() {
         let error = run_suite("nope").expect_err("unknown suite must fail");
         assert_eq!(error, BenchError::UnknownSuite("nope".to_owned()));
+    }
+
+    #[test]
+    fn ocr_suite_passes() {
+        let report = run_suite("ocr").expect("ocr suite registered");
+        assert!(
+            report.cases.iter().all(|case| case.passed),
+            "{:?}",
+            report.cases
+        );
+        assert_eq!(report.cases.len(), 5);
     }
 }

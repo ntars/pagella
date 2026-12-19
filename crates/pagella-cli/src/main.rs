@@ -2,6 +2,8 @@
 
 mod error;
 mod help;
+mod sbom;
+mod serve;
 
 use std::env;
 use std::fs;
@@ -20,6 +22,49 @@ enum OutputMode {
     Pretty,
 }
 
+fn json_page(value: Option<&serde_json::Value>, label: &str) -> Result<usize, CliError> {
+    let page = value
+        .and_then(|value| value.as_u64())
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|page| *page >= 1)
+        .ok_or_else(|| CliError::Usage(format!("`{label}` must be a 1-based page number")))?;
+    Ok(page - 1)
+}
+
+fn json_numbers<const N: usize>(
+    value: Option<&serde_json::Value>,
+    label: &str,
+) -> Result<[f64; N], CliError> {
+    let items = value
+        .and_then(|value| value.as_array())
+        .ok_or_else(|| CliError::Usage(format!("`{label}` must be an array of {N} numbers")))?;
+    if items.len() != N {
+        return Err(CliError::Usage(format!(
+            "`{label}` must contain exactly {N} numbers"
+        )));
+    }
+    let mut numbers = [0.0; N];
+    for (slot, item) in numbers.iter_mut().zip(items) {
+        *slot = item
+            .as_f64()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| CliError::Usage(format!("`{label}` must contain finite numbers")))?;
+    }
+    Ok(numbers)
+}
+
+fn parse_jpeg_quality(value: &str) -> Result<u8, CliError> {
+    let quality: u8 = value
+        .parse()
+        .map_err(|_| CliError::Usage(format!("invalid `--quality` value `{value}`")))?;
+    if !(1..=100).contains(&quality) {
+        return Err(CliError::Usage(
+            "`--quality` must be between 1 and 100".to_owned(),
+        ));
+    }
+    Ok(quality)
+}
+
 fn option_value(args: &[String], index: usize, option: &str) -> Result<String, CliError> {
     args.get(index + 1)
         .cloned()
@@ -32,6 +77,8 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
     let mut dpi: f64 = 150.0;
     let mut page_filter: Option<usize> = None;
     let mut password: Option<String> = None;
+    let mut output_format = "png".to_owned();
+    let mut jpeg_quality: u8 = 85;
     let mut index = 0usize;
 
     while index < args.len() {
@@ -40,6 +87,35 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
             "-o" | "--output" => {
                 output = Some(option_value(args, index, arg)?);
                 index += 2;
+            }
+            "--format" => {
+                let value = option_value(args, index, arg)?;
+                if value != "png" && value != "jpeg" && value != "raw" {
+                    return Err(CliError::Usage(format!(
+                        "invalid `--format` value `{value}` (expected png, jpeg, or raw)"
+                    )));
+                }
+                output_format = value;
+                index += 2;
+            }
+            other if other.starts_with("--format=") => {
+                let value = &other["--format=".len()..];
+                if value != "png" && value != "jpeg" && value != "raw" {
+                    return Err(CliError::Usage(format!(
+                        "invalid `--format` value `{value}` (expected png, jpeg, or raw)"
+                    )));
+                }
+                output_format = value.to_owned();
+                index += 1;
+            }
+            "--quality" => {
+                let value = option_value(args, index, arg)?;
+                jpeg_quality = parse_jpeg_quality(&value)?;
+                index += 2;
+            }
+            other if other.starts_with("--quality=") => {
+                jpeg_quality = parse_jpeg_quality(&other["--quality=".len()..])?;
+                index += 1;
             }
             "--dpi" => {
                 let value = option_value(args, index, arg)?;
@@ -159,15 +235,37 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
             );
         }
         let encode_start = std::time::Instant::now();
-        let png = pagella_render::png::encode_rgb(image.width, image.height, &image.rgb);
+        let (path, encoded): (PathBuf, Vec<u8>) = match output_format.as_str() {
+            "raw" => (
+                out_dir.join(format!("page-{number:04}.rgb")),
+                image.rgb.clone(),
+            ),
+            "jpeg" => (
+                out_dir.join(format!("page-{number:04}.jpg")),
+                pagella_render::jpeg::encode_rgb(
+                    image.width,
+                    image.height,
+                    &image.rgb,
+                    jpeg_quality,
+                ),
+            ),
+            _ => (
+                out_dir.join(format!("page-{number:04}.png")),
+                pagella_render::png::encode_rgb(image.width, image.height, &image.rgb),
+            ),
+        };
         if std::env::var_os("PAGELLA_PROFILE").is_some() {
+            let label = match output_format.as_str() {
+                "raw" => "raw_copy",
+                "jpeg" => "jpeg_encode",
+                _ => "png_encode",
+            };
             eprintln!(
-                "profile png_encode={:.1}ms",
+                "profile {label}={:.1}ms",
                 encode_start.elapsed().as_secs_f64() * 1000.0
             );
         }
-        let path: PathBuf = out_dir.join(format!("page-{number:04}.png"));
-        fs::write(&path, png).map_err(|error| {
+        fs::write(&path, encoded).map_err(|error| {
             CliError::Runtime(format!("cannot write `{}`: {error}", path.display()))
         })?;
         println!(
@@ -186,10 +284,153 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
     Ok(EXIT_SUCCESS)
 }
 
+fn run_text(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut page_filter: Option<usize> = None;
+    let mut password: Option<String> = None;
+    let mut json_output = false;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--page" => {
+                let value = option_value(args, index, arg)?;
+                let page: usize = value
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid `--page` value `{value}`")))?;
+                if page == 0 {
+                    return Err(CliError::Usage("`--page` is 1-based".to_owned()));
+                }
+                page_filter = Some(page);
+                index += 2;
+            }
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            other if other.starts_with("--page=") => {
+                let value = &other["--page=".len()..];
+                let page: usize = value
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid `--page` value `{value}`")))?;
+                if page == 0 {
+                    return Err(CliError::Usage("`--page` is 1-based".to_owned()));
+                }
+                page_filter = Some(page);
+                index += 1;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `text`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`text` accepts exactly one input PDF".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input =
+        input.ok_or_else(|| CliError::Usage("`text` requires an input PDF path".to_owned()))?;
+    let bytes = fs::read(&input)
+        .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
+    let document = match pagella_pdf::Document::open_with_password(bytes, password.as_deref()) {
+        Ok(document) => document,
+        Err(pagella_pdf::PdfError::InvalidPassword) => {
+            return Err(CliError::Runtime(
+                "incorrect PDF password (or unsupported encryption)".to_owned(),
+            ));
+        }
+        Err(pagella_pdf::PdfError::Encrypted) => {
+            return Err(CliError::Runtime(
+                "PDF is encrypted: pass `--password <password>`".to_owned(),
+            ));
+        }
+        Err(error) => return Err(CliError::Runtime(format!("cannot parse PDF: {error}"))),
+    };
+    let pages = document
+        .pages()
+        .map_err(|error| CliError::Runtime(format!("cannot read page tree: {error}")))?;
+    if let Some(page) = page_filter {
+        if page > pages.len() {
+            return Err(CliError::Usage(format!(
+                "page {page} is out of range (document has {} page(s))",
+                pages.len()
+            )));
+        }
+    }
+    let mut extracted = Vec::new();
+    for (index, page) in pages.iter().enumerate() {
+        if page_filter.is_some_and(|selected| selected != index + 1) {
+            continue;
+        }
+        extracted.push(
+            pagella_pdf::text_extract::extract_page_text_with_document(&document, page, index)
+                .map_err(|error| CliError::Runtime(format!("page {}: {error}", index + 1)))?,
+        );
+    }
+    if json_output {
+        let pages_json: Vec<serde_json::Value> = extracted
+            .iter()
+            .map(|page| {
+                let spans: Vec<serde_json::Value> = page
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        let (red, green, blue) = span.fill_color.to_rgb();
+                        serde_json::json!({
+                            "text": span.text,
+                            "font": span.font_name,
+                            "font_size": span.font_size,
+                            "baseline": span.baseline,
+                            "bbox": span.bbox,
+                            "render_mode": span.render_mode,
+                            "fill_color": [red, green, blue],
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "page": page.page_index + 1,
+                    "width": page.width,
+                    "height": page.height,
+                    "spans": spans,
+                })
+            })
+            .collect();
+        let output = serde_json::json!({
+            "schema": "pagella.text/v1",
+            "pages": pages_json,
+        });
+        println!("{output}");
+    } else {
+        for page in &extracted {
+            for span in &page.spans {
+                println!("{}", span.text);
+            }
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
 fn run_diff(args: &[String]) -> Result<u8, CliError> {
     let mut paths: Vec<String> = Vec::new();
     let mut threshold: u8 = 16;
     let mut min_ssim: Option<f64> = None;
+    let mut show_regions = false;
+    let mut show_heatmap = false;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
@@ -207,6 +448,14 @@ fn run_diff(args: &[String]) -> Result<u8, CliError> {
                     CliError::Usage(format!("invalid `--min-ssim` value `{value}`"))
                 })?);
                 index += 2;
+            }
+            "--regions" => {
+                show_regions = true;
+                index += 1;
+            }
+            "--heatmap" => {
+                show_heatmap = true;
+                index += 1;
             }
             other if other.starts_with('-') && other != "-" => {
                 return Err(CliError::Usage(format!(
@@ -249,12 +498,1977 @@ fn run_diff(args: &[String]) -> Result<u8, CliError> {
         "size={}x{} ssim={:.6} mean_abs_diff={:.3} changed_pixels={:.6} threshold={threshold}",
         stats.width, stats.height, stats.ssim, stats.mean_abs_diff, stats.changed_ratio
     );
+    if show_regions {
+        for region in pagella_render::diff::diff_regions(
+            reference_width,
+            reference_height,
+            &reference,
+            &actual,
+            threshold,
+            4,
+        )
+        .unwrap_or_default()
+        {
+            println!(
+                "region x0={} y0={} x1={} y1={} pixels={}",
+                region.bounds[0],
+                region.bounds[1],
+                region.bounds[2],
+                region.bounds[3],
+                region.pixels
+            );
+        }
+    }
+    if show_heatmap {
+        if let Some(heatmap) = pagella_render::diff::diff_heatmap(
+            reference_width,
+            reference_height,
+            &reference,
+            &actual,
+            threshold,
+        ) {
+            print!("{heatmap}");
+        }
+    }
     if let Some(minimum) = min_ssim {
         if stats.ssim < minimum {
             return Ok(EXIT_VALIDATION);
         }
     }
     Ok(EXIT_SUCCESS)
+}
+
+fn run_edit(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut ops_path: Option<String> = None;
+    let mut rebuild = false;
+    let mut objstm = false;
+    let mut reflow = "off".to_owned();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--ops" => {
+                ops_path = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--ops=") => {
+                ops_path = Some(other["--ops=".len()..].to_owned());
+                index += 1;
+            }
+            "--reflow" => {
+                reflow = option_value(args, index, arg)?;
+                index += 2;
+            }
+            other if other.starts_with("--reflow=") => {
+                reflow = other["--reflow=".len()..].to_owned();
+                index += 1;
+            }
+            "--rebuild" => {
+                rebuild = true;
+                index += 1;
+            }
+            "--objstm" => {
+                objstm = true;
+                index += 1;
+            }
+            other if other.starts_with("-o=") => {
+                output = Some(other["-o=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `edit`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`edit` accepts exactly one input file".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input = input.ok_or_else(|| CliError::Usage("`edit` requires an input PDF".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`edit` requires `-o <out.pdf>`".to_owned()))?;
+    let ops_path = ops_path
+        .ok_or_else(|| CliError::Usage("`edit` requires `--ops <edit.json>`".to_owned()))?;
+    let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let original_bytes = data.clone();
+    let document = pagella_pdf::Document::open(data)
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let ops_text = fs::read_to_string(&ops_path)
+        .map_err(|error| CliError::Runtime(format!("{ops_path}: {error}")))?;
+    let ops: serde_json::Value = serde_json::from_str(&ops_text)
+        .map_err(|error| CliError::Usage(format!("invalid ops JSON: {error}")))?;
+    let object = ops
+        .as_object()
+        .ok_or_else(|| CliError::Usage("ops JSON must be an object".to_owned()))?;
+    let mut edit = pagella_write::InfoEdit::default();
+    let mut rotations: Option<Vec<Option<i32>>> = None;
+    let mut page_selection: Option<Vec<usize>> = None;
+    let mut form_values: Vec<(String, Vec<String>)> = Vec::new();
+    let mut insertions: Vec<(usize, String)> = Vec::new();
+    let mut annotation_edits: Vec<pagella_write::AnnotationEdit> = Vec::new();
+    let mut xmp_packet: Option<String> = None;
+    let mut remove_xmp = false;
+    let mut text_block: Option<pagella_write::TextBlock> = None;
+    let mut text_replacement: Option<pagella_write::TextReplacement> = None;
+    let mut text_removal: Option<pagella_write::TextRemoval> = None;
+    let mut image_spec: Option<(usize, [f64; 4], String)> = None;
+    let mut attach_specs: Vec<(String, String, String)> = Vec::new();
+    let mut detach_names: Vec<String> = Vec::new();
+    for (key, value) in object {
+        match key.as_str() {
+            "info" => {
+                let entries = value
+                    .as_object()
+                    .ok_or_else(|| CliError::Usage("`info` must be an object".to_owned()))?;
+                for (name, text) in entries {
+                    let text = text.as_str().ok_or_else(|| {
+                        CliError::Usage(format!("`info.{name}` must be a string"))
+                    })?;
+                    edit.entries.push((name.clone(), text.to_owned()));
+                }
+            }
+            "remove_info" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`remove_info` must be an array".to_owned()))?;
+                for item in items {
+                    let name = item.as_str().ok_or_else(|| {
+                        CliError::Usage("`remove_info` items must be strings".to_owned())
+                    })?;
+                    edit.remove.push(name.to_owned());
+                }
+            }
+            "rotate" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`rotate` must be an array".to_owned()))?;
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    if item.is_null() {
+                        values.push(None);
+                        continue;
+                    }
+                    let angle = item
+                        .as_i64()
+                        .and_then(|angle| i32::try_from(angle).ok())
+                        .ok_or_else(|| {
+                            CliError::Usage(
+                                "`rotate` entries must be integer degrees or null".to_owned(),
+                            )
+                        })?;
+                    values.push(Some(angle));
+                }
+                rotations = Some(values);
+            }
+            "form" => {
+                let entries = value
+                    .as_object()
+                    .ok_or_else(|| CliError::Usage("`form` must be an object".to_owned()))?;
+                for (name, text) in entries {
+                    let values = if let Some(text) = text.as_str() {
+                        vec![text.to_owned()]
+                    } else if let Some(items) = text.as_array() {
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.as_str().map(str::to_owned).ok_or_else(|| {
+                                    CliError::Usage(format!(
+                                        "`form.{name}` array items must be strings"
+                                    ))
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    } else {
+                        return Err(CliError::Usage(format!(
+                            "`form.{name}` must be a string or array of strings"
+                        )));
+                    };
+                    form_values.push((name.clone(), values));
+                }
+            }
+            "insert" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`insert` must be an array".to_owned()))?;
+                for item in items {
+                    let entry = item.as_object().ok_or_else(|| {
+                        CliError::Usage("`insert` items must be objects".to_owned())
+                    })?;
+                    let after = entry
+                        .get("after")
+                        .and_then(|value| value.as_u64())
+                        .and_then(|value| usize::try_from(value).ok())
+                        .ok_or_else(|| {
+                            CliError::Usage(
+                                "`insert.after` must be a non-negative integer".to_owned(),
+                            )
+                        })?;
+                    let file = entry
+                        .get("file")
+                        .and_then(|value| value.as_str())
+                        .filter(|file| !file.is_empty())
+                        .ok_or_else(|| {
+                            CliError::Usage("`insert.file` must be a path".to_owned())
+                        })?;
+                    insertions.push((after, file.to_owned()));
+                }
+            }
+            "xmp" => {
+                xmp_packet = Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| CliError::Usage("`xmp` must be a string".to_owned()))?
+                        .to_owned(),
+                );
+            }
+            "remove_xmp" => {
+                remove_xmp = value
+                    .as_bool()
+                    .ok_or_else(|| CliError::Usage("`remove_xmp` must be a boolean".to_owned()))?;
+            }
+            "annotations" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`annotations` must be an array".to_owned()))?;
+                for item in items {
+                    let entry = item.as_object().ok_or_else(|| {
+                        CliError::Usage("`annotations` items must be objects".to_owned())
+                    })?;
+                    let action = entry
+                        .get("action")
+                        .and_then(|value| value.as_str())
+                        .ok_or_else(|| {
+                            CliError::Usage("`annotations.action` must be add or delete".to_owned())
+                        })?;
+                    let page = entry
+                        .get("page")
+                        .and_then(|value| value.as_u64())
+                        .and_then(|value| usize::try_from(value).ok())
+                        .filter(|page| *page >= 1)
+                        .ok_or_else(|| {
+                            CliError::Usage("`annotations.page` must be 1-based".to_owned())
+                        })?;
+                    match action {
+                        "add" => {
+                            let kind = entry
+                                .get("kind")
+                                .and_then(|value| value.as_str())
+                                .and_then(|kind| match kind {
+                                    "text" => Some(pagella_write::AnnotationKind::Text),
+                                    "free_text" => Some(pagella_write::AnnotationKind::FreeText),
+                                    "highlight" => Some(pagella_write::AnnotationKind::Highlight),
+                                    "stamp" => Some(pagella_write::AnnotationKind::Stamp),
+                                    _ => None,
+                                })
+                                .ok_or_else(|| {
+                                    CliError::Usage(
+                                        "`annotations.kind` must be text, free_text, highlight, or stamp"
+                                            .to_owned(),
+                                    )
+                                })?;
+                            let rect = entry
+                                .get("rect")
+                                .and_then(|value| value.as_array())
+                                .filter(|values| values.len() == 4)
+                                .and_then(|values| {
+                                    values
+                                        .iter()
+                                        .map(|value| value.as_f64())
+                                        .collect::<Option<Vec<f64>>>()
+                                })
+                                .and_then(|values| <[f64; 4]>::try_from(values).ok())
+                                .ok_or_else(|| {
+                                    CliError::Usage(
+                                        "`annotations.rect` must be four numbers".to_owned(),
+                                    )
+                                })?;
+                            let contents = entry
+                                .get("contents")
+                                .map(|value| {
+                                    value.as_str().map(str::to_owned).ok_or_else(|| {
+                                        CliError::Usage(
+                                            "`annotations.contents` must be a string".to_owned(),
+                                        )
+                                    })
+                                })
+                                .transpose()?
+                                .unwrap_or_default();
+                            let color = entry
+                                .get("color")
+                                .map(|value| {
+                                    let values = value
+                                        .as_array()
+                                        .filter(|values| values.len() == 3)
+                                        .ok_or_else(|| {
+                                            CliError::Usage(
+                                                "`annotations.color` must be three numbers"
+                                                    .to_owned(),
+                                            )
+                                        })?;
+                                    let numbers = values
+                                        .iter()
+                                        .map(|value| value.as_f64())
+                                        .collect::<Option<Vec<f64>>>()
+                                        .ok_or_else(|| {
+                                            CliError::Usage(
+                                                "`annotations.color` must be numbers".to_owned(),
+                                            )
+                                        })?;
+                                    <[f64; 3]>::try_from(numbers).map_err(|_| {
+                                        CliError::Usage(
+                                            "`annotations.color` must be three numbers".to_owned(),
+                                        )
+                                    })
+                                })
+                                .transpose()?;
+                            annotation_edits.push(pagella_write::AnnotationEdit::Add(
+                                pagella_write::AddAnnotation {
+                                    page: page - 1,
+                                    kind,
+                                    rect,
+                                    contents,
+                                    color,
+                                },
+                            ));
+                        }
+                        "delete" => {
+                            let index = entry
+                                .get("index")
+                                .and_then(|value| value.as_u64())
+                                .and_then(|value| usize::try_from(value).ok())
+                                .ok_or_else(|| {
+                                    CliError::Usage(
+                                        "`annotations.index` must be a zero-based integer"
+                                            .to_owned(),
+                                    )
+                                })?;
+                            annotation_edits.push(pagella_write::AnnotationEdit::Delete {
+                                page: page - 1,
+                                index,
+                            });
+                        }
+                        "update" => {
+                            let index = entry
+                                .get("index")
+                                .and_then(|value| value.as_u64())
+                                .and_then(|value| usize::try_from(value).ok())
+                                .ok_or_else(|| {
+                                    CliError::Usage(
+                                        "`annotations.index` must be a zero-based integer"
+                                            .to_owned(),
+                                    )
+                                })?;
+                            let rect = entry
+                                .get("rect")
+                                .map(|value| {
+                                    let values = value
+                                        .as_array()
+                                        .filter(|values| values.len() == 4)
+                                        .and_then(|values| {
+                                            values
+                                                .iter()
+                                                .map(|item| item.as_f64())
+                                                .collect::<Option<Vec<f64>>>()
+                                        })
+                                        .and_then(|values| <[f64; 4]>::try_from(values).ok())
+                                        .ok_or_else(|| {
+                                            CliError::Usage(
+                                                "`annotations.rect` must be four numbers"
+                                                    .to_owned(),
+                                            )
+                                        })?;
+                                    Ok::<_, CliError>(values)
+                                })
+                                .transpose()?;
+                            let contents = entry
+                                .get("contents")
+                                .map(|value| {
+                                    value.as_str().map(str::to_owned).ok_or_else(|| {
+                                        CliError::Usage(
+                                            "`annotations.contents` must be a string".to_owned(),
+                                        )
+                                    })
+                                })
+                                .transpose()?;
+                            let color = entry
+                                .get("color")
+                                .map(|value| {
+                                    let values = value
+                                        .as_array()
+                                        .filter(|values| values.len() == 3)
+                                        .and_then(|values| {
+                                            values
+                                                .iter()
+                                                .map(|item| item.as_f64())
+                                                .collect::<Option<Vec<f64>>>()
+                                        })
+                                        .and_then(|values| <[f64; 3]>::try_from(values).ok())
+                                        .ok_or_else(|| {
+                                            CliError::Usage(
+                                                "`annotations.color` must be three numbers"
+                                                    .to_owned(),
+                                            )
+                                        })?;
+                                    Ok::<_, CliError>(values)
+                                })
+                                .transpose()?;
+                            annotation_edits.push(pagella_write::AnnotationEdit::Update {
+                                page: page - 1,
+                                index,
+                                rect,
+                                contents,
+                                color,
+                            });
+                        }
+                        other => {
+                            return Err(CliError::Usage(format!(
+                                "unknown annotation action `{other}`"
+                            )));
+                        }
+                    }
+                }
+            }
+            "pages" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`pages` must be an array".to_owned()))?;
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    let page = item
+                        .as_u64()
+                        .and_then(|page| usize::try_from(page).ok())
+                        .filter(|page| *page >= 1)
+                        .ok_or_else(|| {
+                            CliError::Usage(
+                                "`pages` entries must be 1-based page numbers".to_owned(),
+                            )
+                        })?;
+                    values.push(page - 1);
+                }
+                page_selection = Some(values);
+            }
+            "text_block" => {
+                let entry = value
+                    .as_object()
+                    .ok_or_else(|| CliError::Usage("`text_block` must be an object".to_owned()))?;
+                let page = json_page(entry.get("page"), "text_block.page")?;
+                let position = json_numbers::<2>(entry.get("position"), "text_block.position")?;
+                let size = match entry.get("size") {
+                    Some(value) => value.as_f64().filter(|size| *size > 0.0).ok_or_else(|| {
+                        CliError::Usage("`text_block.size` must be a positive number".to_owned())
+                    })?,
+                    None => 12.0,
+                };
+                let text = entry
+                    .get("text")
+                    .and_then(|value| value.as_str())
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        CliError::Usage("`text_block.text` must be a non-empty string".to_owned())
+                    })?
+                    .to_owned();
+                let color = match entry.get("color") {
+                    Some(_) => json_numbers::<3>(entry.get("color"), "text_block.color")?,
+                    None => [0.0, 0.0, 0.0],
+                };
+                text_block = Some(pagella_write::TextBlock {
+                    page,
+                    position,
+                    size,
+                    text,
+                    color,
+                });
+            }
+            "replace_text" => {
+                let entry = value.as_object().ok_or_else(|| {
+                    CliError::Usage("`replace_text` must be an object".to_owned())
+                })?;
+                let page = json_page(entry.get("page"), "replace_text.page")?;
+                let target = entry
+                    .get("target")
+                    .and_then(|value| value.as_str())
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        CliError::Usage(
+                            "`replace_text.target` must be a non-empty string".to_owned(),
+                        )
+                    })?
+                    .to_owned();
+                let replacement = entry
+                    .get("replacement")
+                    .and_then(|value| value.as_str())
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        CliError::Usage(
+                            "`replace_text.replacement` must be a non-empty string".to_owned(),
+                        )
+                    })?
+                    .to_owned();
+                text_replacement = Some(pagella_write::TextReplacement {
+                    page,
+                    target,
+                    replacement,
+                });
+            }
+            "remove_text" => {
+                let entry = value
+                    .as_object()
+                    .ok_or_else(|| CliError::Usage("`remove_text` must be an object".to_owned()))?;
+                let page = json_page(entry.get("page"), "remove_text.page")?;
+                let target = entry
+                    .get("target")
+                    .and_then(|value| value.as_str())
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| {
+                        CliError::Usage(
+                            "`remove_text.target` must be a non-empty string".to_owned(),
+                        )
+                    })?
+                    .to_owned();
+                text_removal = Some(pagella_write::TextRemoval { page, target });
+            }
+            "image" => {
+                let entry = value
+                    .as_object()
+                    .ok_or_else(|| CliError::Usage("`image` must be an object".to_owned()))?;
+                let page = json_page(entry.get("page"), "image.page")?;
+                let rect = json_numbers::<4>(entry.get("rect"), "image.rect")?;
+                let file = entry
+                    .get("file")
+                    .and_then(|value| value.as_str())
+                    .filter(|file| !file.is_empty())
+                    .ok_or_else(|| CliError::Usage("`image.file` must be a path".to_owned()))?
+                    .to_owned();
+                image_spec = Some((page, rect, file));
+            }
+            "attach" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`attach` must be an array".to_owned()))?;
+                for item in items {
+                    let entry = item.as_object().ok_or_else(|| {
+                        CliError::Usage("`attach` items must be objects".to_owned())
+                    })?;
+                    let name = entry
+                        .get("name")
+                        .and_then(|value| value.as_str())
+                        .filter(|name| !name.is_empty())
+                        .ok_or_else(|| {
+                            CliError::Usage("`attach.name` must be a non-empty string".to_owned())
+                        })?
+                        .to_owned();
+                    let file = entry
+                        .get("file")
+                        .and_then(|value| value.as_str())
+                        .filter(|file| !file.is_empty())
+                        .ok_or_else(|| CliError::Usage("`attach.file` must be a path".to_owned()))?
+                        .to_owned();
+                    let description = entry
+                        .get("description")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    attach_specs.push((name, file, description));
+                }
+            }
+            "detach" => {
+                let items = value
+                    .as_array()
+                    .ok_or_else(|| CliError::Usage("`detach` must be an array".to_owned()))?;
+                for item in items {
+                    let name = item
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .ok_or_else(|| {
+                            CliError::Usage("`detach` items must be non-empty strings".to_owned())
+                        })?;
+                    detach_names.push(name.to_owned());
+                }
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "unsupported edit operation `{other}`"
+                )));
+            }
+        }
+    }
+    if rotations.is_some() && page_selection.is_some() {
+        return Err(CliError::Usage(
+            "`rotate` and `pages` cannot be combined in one operation yet".to_owned(),
+        ));
+    }
+    let has_info_edits = !edit.entries.is_empty() || !edit.remove.is_empty();
+    let has_edits = has_info_edits
+        || rotations.is_some()
+        || page_selection.is_some()
+        || !form_values.is_empty()
+        || !insertions.is_empty()
+        || !annotation_edits.is_empty()
+        || xmp_packet.is_some()
+        || remove_xmp
+        || text_block.is_some()
+        || text_replacement.is_some()
+        || text_removal.is_some()
+        || image_spec.is_some()
+        || !attach_specs.is_empty()
+        || !detach_names.is_empty();
+    if xmp_packet.is_some() && remove_xmp {
+        return Err(CliError::Usage(
+            "`xmp` and `remove_xmp` cannot be combined".to_owned(),
+        ));
+    }
+    if (text_block.is_some()
+        || text_replacement.is_some()
+        || text_removal.is_some()
+        || image_spec.is_some())
+        && (has_info_edits
+            || rotations.is_some()
+            || page_selection.is_some()
+            || !form_values.is_empty()
+            || !insertions.is_empty()
+            || !annotation_edits.is_empty()
+            || xmp_packet.is_some()
+            || remove_xmp
+            || (text_block.is_some()
+                && (text_replacement.is_some() || text_removal.is_some() || image_spec.is_some()))
+            || (text_replacement.is_some() && (text_removal.is_some() || image_spec.is_some()))
+            || (text_removal.is_some() && image_spec.is_some()))
+    {
+        return Err(CliError::Usage(
+            "`text_block`/`replace_text`/`image` cannot be combined with other edit operations yet"
+                .to_owned(),
+        ));
+    }
+    let has_attachment_edits = !attach_specs.is_empty() || !detach_names.is_empty();
+    if has_attachment_edits
+        && (has_info_edits
+            || rotations.is_some()
+            || page_selection.is_some()
+            || !form_values.is_empty()
+            || !insertions.is_empty()
+            || !annotation_edits.is_empty()
+            || xmp_packet.is_some()
+            || remove_xmp
+            || text_block.is_some()
+            || text_replacement.is_some()
+            || text_removal.is_some()
+            || image_spec.is_some()
+            || (!attach_specs.is_empty() && !detach_names.is_empty()))
+    {
+        return Err(CliError::Usage(
+            "`attach`/`detach` cannot be combined with other edit operations yet".to_owned(),
+        ));
+    }
+    if !annotation_edits.is_empty()
+        && (rotations.is_some() || page_selection.is_some() || !insertions.is_empty())
+    {
+        return Err(CliError::Usage(
+            "`annotations` cannot be combined with rotate/pages/insert yet".to_owned(),
+        ));
+    }
+    if !insertions.is_empty()
+        && (has_info_edits
+            || rotations.is_some()
+            || page_selection.is_some()
+            || !form_values.is_empty()
+            || !annotation_edits.is_empty())
+    {
+        return Err(CliError::Usage(
+            "`insert` cannot be combined with other edit operations yet".to_owned(),
+        ));
+    }
+    if !matches!(reflow.as_str(), "off" | "error" | "shrink") {
+        return Err(CliError::Usage(
+            "`--reflow` accepts `off`, `error`, or `shrink`".to_owned(),
+        ));
+    }
+    if has_edits && (rebuild || objstm) {
+        return Err(CliError::Usage(
+            "`--rebuild`/`--objstm` currently require an empty ops object".to_owned(),
+        ));
+    }
+    let saved = if objstm {
+        pagella_write::rebuild_save_with_object_streams(&document)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else if rebuild {
+        pagella_write::rebuild_save(&document)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else if !insertions.is_empty() {
+        let ops_directory = Path::new(&ops_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let mut current = original_bytes;
+        for (after, file) in &insertions {
+            let source_path = if Path::new(file).is_absolute() {
+                PathBuf::from(file)
+            } else {
+                ops_directory.join(file)
+            };
+            let current_document = pagella_pdf::Document::open(current)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let source_data = fs::read(&source_path).map_err(|error| {
+                CliError::Runtime(format!("{}: {error}", source_path.display()))
+            })?;
+            let source = pagella_pdf::Document::open(source_data).map_err(|error| {
+                CliError::Runtime(format!("{}: {error}", source_path.display()))
+            })?;
+            let (updates, trailer) =
+                pagella_write::insert_pages_after(&current_document, &source, *after)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?;
+            current = pagella_write::incremental_save(&current_document, &updates, &trailer)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+        }
+        current
+    } else if let Some(block) = &text_block {
+        let (updates, trailer) = pagella_write::add_text_block(&document, block)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        pagella_write::incremental_save(&document, &updates, &trailer)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else if let Some(removal) = &text_removal {
+        let (updates, trailer) = pagella_write::remove_text_bytes(&document, removal)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        pagella_write::incremental_save(&document, &updates, &trailer)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else if let Some(replacement) = &text_replacement {
+        let fit = if reflow == "off" {
+            None
+        } else {
+            Some(
+                pagella_write::estimate_text_replacement_fit(&document, replacement)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?,
+            )
+        };
+        if reflow == "error" && fit.as_ref().is_some_and(|fit| fit.overflow) {
+            let fit = fit.expect("fit checked above");
+            return Err(CliError::Runtime(format!(
+                "replacement width {:.3} exceeds available width {:.3}",
+                fit.predicted_width, fit.available_width
+            )));
+        }
+        if reflow == "shrink" && fit.as_ref().is_some_and(|fit| fit.overflow) {
+            let fit = fit.expect("fit checked above");
+            let (mut updates, _) = pagella_write::remove_text_bytes(
+                &document,
+                &pagella_write::TextRemoval {
+                    page: replacement.page,
+                    target: replacement.target.clone(),
+                },
+            )
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let (added, trailer) = pagella_write::add_text_block(
+                &document,
+                &pagella_write::TextBlock {
+                    page: replacement.page,
+                    position: fit.origin,
+                    size: fit.shrink_font_size,
+                    text: replacement.replacement.clone(),
+                    color: [0.0, 0.0, 0.0],
+                },
+            )
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(added);
+            pagella_write::incremental_save(&document, &updates, &trailer)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        } else {
+            let (updates, trailer) = pagella_write::replace_text_bytes(&document, replacement)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            pagella_write::incremental_save(&document, &updates, &trailer)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        }
+    } else if let Some((page, rect, file)) = &image_spec {
+        let ops_directory = Path::new(&ops_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let source_path = if Path::new(file).is_absolute() {
+            PathBuf::from(file)
+        } else {
+            ops_directory.join(file)
+        };
+        let data = fs::read(&source_path)
+            .map_err(|error| CliError::Runtime(format!("{}: {error}", source_path.display())))?;
+        let (width, height, rgb) = pagella_render::png::decode_rgb(&data).ok_or_else(|| {
+            CliError::Runtime(format!(
+                "{}: image must be an 8-bit RGB PNG",
+                source_path.display()
+            ))
+        })?;
+        let placement = pagella_write::ImagePlacement {
+            page: *page,
+            rect: *rect,
+            width,
+            height,
+            rgb,
+        };
+        let (updates, trailer) = pagella_write::insert_image(&document, &placement)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        pagella_write::incremental_save(&document, &updates, &trailer)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else if has_attachment_edits {
+        let ops_directory = Path::new(&ops_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let mut current = original_bytes;
+        for (name, file, description) in &attach_specs {
+            let source_path = if Path::new(file).is_absolute() {
+                PathBuf::from(file)
+            } else {
+                ops_directory.join(file)
+            };
+            let data = fs::read(&source_path).map_err(|error| {
+                CliError::Runtime(format!("{}: {error}", source_path.display()))
+            })?;
+            let current_document = pagella_pdf::Document::open(current)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let (updates, trailer) =
+                pagella_write::add_attachment(&current_document, name, &data, description)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?;
+            current = pagella_write::incremental_save(&current_document, &updates, &trailer)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+        }
+        for name in &detach_names {
+            let current_document = pagella_pdf::Document::open(current)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let (updates, trailer) = pagella_write::remove_attachment(&current_document, name)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            current = pagella_write::incremental_save(&current_document, &updates, &trailer)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+        }
+        current
+    } else if has_edits {
+        let mut updates = Vec::new();
+        let mut trailer = pagella_pdf::object::Dict::new();
+        if has_info_edits {
+            let (info_updates, info_trailer) = pagella_write::update_info(&document, &edit)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(info_updates);
+            for (key, value) in info_trailer.entries() {
+                trailer.insert(key.clone(), value.clone());
+            }
+        }
+        if let Some(packet) = &xmp_packet {
+            let (xmp_updates, _) = pagella_write::update_xmp(&document, packet.as_bytes())
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(xmp_updates);
+        }
+        if remove_xmp {
+            let (xmp_updates, _) = pagella_write::remove_xmp(&document)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(xmp_updates);
+        }
+        if let Some(rotations) = rotations {
+            let (rotation_updates, _) = pagella_write::rotate_pages(&document, &rotations)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(rotation_updates);
+        }
+        if let Some(selection) = page_selection {
+            let (selection_updates, _) = pagella_write::select_pages(&document, &selection)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(selection_updates);
+        }
+        if !form_values.is_empty() {
+            let (form_updates, _) = pagella_write::fill_form_multi(&document, &form_values)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(form_updates);
+        }
+        if !annotation_edits.is_empty() {
+            let (annotation_updates, _) =
+                pagella_write::edit_annotations(&document, &annotation_edits)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?;
+            updates.extend(annotation_updates);
+        }
+        pagella_write::incremental_save(&document, &updates, &trailer)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else {
+        pagella_write::incremental_save(&document, &[], &pagella_pdf::object::Dict::new())
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    };
+    fs::write(&output, &saved).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    println!("wrote {output} ({} bytes)", saved.len());
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_merge(args: &[String]) -> Result<u8, CliError> {
+    let mut output: Option<String> = None;
+    let mut inputs: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("-o=") => {
+                output = Some(other["-o=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `merge`"
+                )));
+            }
+            positional => {
+                inputs.push(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let output =
+        output.ok_or_else(|| CliError::Usage("`merge` requires `-o <out.pdf>`".to_owned()))?;
+    if inputs.is_empty() {
+        return Err(CliError::Usage(
+            "`merge` requires at least one input PDF".to_owned(),
+        ));
+    }
+    let mut documents = Vec::with_capacity(inputs.len());
+    for input in &inputs {
+        let data =
+            fs::read(input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+        let document = pagella_pdf::Document::open(data)
+            .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+        documents.push(document);
+    }
+    let references: Vec<&pagella_pdf::Document> = documents.iter().collect();
+    let saved = pagella_write::merge_documents(&references)
+        .map_err(|error| CliError::Runtime(error.to_string()))?;
+    fs::write(&output, &saved).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    println!("wrote {output} ({} bytes)", saved.len());
+    Ok(EXIT_SUCCESS)
+}
+
+fn parse_page_ranges(spec: &str) -> Result<Vec<(usize, usize)>, CliError> {
+    let mut ranges = Vec::new();
+    for part in spec.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(CliError::Usage("empty page range".to_owned()));
+        }
+        let (start, end) = match part.split_once('-') {
+            Some((start, end)) => {
+                let start: usize = start
+                    .trim()
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid page range `{part}`")))?;
+                let end: usize = end
+                    .trim()
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid page range `{part}`")))?;
+                if start == 0 || end == 0 || start > end {
+                    return Err(CliError::Usage(format!(
+                        "invalid page range `{part}` (1-based, start <= end)"
+                    )));
+                }
+                (start, end)
+            }
+            None => {
+                let page: usize = part
+                    .parse()
+                    .map_err(|_| CliError::Usage(format!("invalid page number `{part}`")))?;
+                if page == 0 {
+                    return Err(CliError::Usage("page numbers are 1-based".to_owned()));
+                }
+                (page, page)
+            }
+        };
+        ranges.push((start, end));
+    }
+    Ok(ranges)
+}
+
+fn run_split(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut ranges_spec: Option<String> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--pages" => {
+                ranges_spec = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--pages=") => {
+                ranges_spec = Some(other["--pages=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with("-o=") => {
+                output = Some(other["-o=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `split`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`split` accepts exactly one input PDF".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input = input.ok_or_else(|| CliError::Usage("`split` requires an input PDF".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`split` requires `-o <output-dir>`".to_owned()))?;
+    let ranges_spec = ranges_spec
+        .ok_or_else(|| CliError::Usage("`split` requires `--pages <range>`".to_owned()))?;
+    let ranges = parse_page_ranges(&ranges_spec)?;
+    let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let document = pagella_pdf::Document::open(data)
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    fs::create_dir_all(&output).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    for (start, end) in ranges {
+        let selection: Vec<usize> = (start - 1..end).collect();
+        let (updates, trailer) = pagella_write::select_pages(&document, &selection)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        let saved = pagella_write::incremental_save(&document, &updates, &trailer)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        let name = if start == end {
+            format!("page-{start}.pdf")
+        } else {
+            format!("pages-{start}-{end}.pdf")
+        };
+        let path = Path::new(&output).join(&name);
+        fs::write(&path, &saved)
+            .map_err(|error| CliError::Runtime(format!("{}: {error}", path.display())))?;
+        println!("wrote {} ({} bytes)", path.display(), saved.len());
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_sign(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut certificate: Option<String> = None;
+    let mut private_key: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut visible = false;
+    let mut digest = "sha256".to_owned();
+    let mut pss = false;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--digest" => {
+                digest = option_value(args, index, arg)?;
+                index += 2;
+            }
+            "--cert" => {
+                certificate = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--key" => {
+                private_key = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--visible" => {
+                visible = true;
+                index += 1;
+            }
+            "--pss" => {
+                pss = true;
+                index += 1;
+            }
+            other if other.starts_with("--cert=") => {
+                certificate = Some(other["--cert=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with("--key=") => {
+                private_key = Some(other["--key=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with("--digest=") => {
+                digest = other["--digest=".len()..].to_owned();
+                index += 1;
+            }
+            other if other.starts_with("-o=") => {
+                output = Some(other["-o=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `sign`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`sign` accepts exactly one input PDF".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input = input.ok_or_else(|| CliError::Usage("`sign` requires an input PDF".to_owned()))?;
+    let certificate = certificate
+        .ok_or_else(|| CliError::Usage("`sign` requires `--cert <cert.pem>`".to_owned()))?;
+    let private_key = private_key
+        .ok_or_else(|| CliError::Usage("`sign` requires `--key <key.pem>`".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`sign` requires `-o <out.pdf>`".to_owned()))?;
+    let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let document = pagella_pdf::Document::open(data)
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let certificate_data = fs::read(&certificate)
+        .map_err(|error| CliError::Runtime(format!("{certificate}: {error}")))?;
+    let key_data = fs::read(&private_key)
+        .map_err(|error| CliError::Runtime(format!("{private_key}: {error}")))?;
+    let signed = if pss {
+        pagella_write::sign_pdf_pss_with_digest(
+            &document,
+            &certificate_data,
+            &key_data,
+            visible,
+            &digest,
+        )
+    } else {
+        pagella_write::sign_pdf_with_digest(
+            &document,
+            &certificate_data,
+            &key_data,
+            visible,
+            &digest,
+        )
+    }
+    .map_err(|error| CliError::Runtime(error.to_string()))?;
+    fs::write(&output, &signed).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    println!("wrote {output} ({} bytes)", signed.len());
+    Ok(EXIT_SUCCESS)
+}
+
+fn parse_ocr_bbox(
+    value: Option<&serde_json::Value>,
+    label: &str,
+) -> Result<pagella_ir::Rect, CliError> {
+    let [x, y, width, height] = json_numbers::<4>(value, label)?;
+    Ok(pagella_ir::Rect::new(x, y, width, height))
+}
+
+fn parse_ocr_pages(
+    value: &serde_json::Value,
+) -> Result<Vec<pagella_understand::OcrPage>, CliError> {
+    use pagella_ir::Color;
+    use pagella_understand::{OcrBlock, OcrBlockKind, OcrLine, OcrPage};
+    let pages: Vec<&serde_json::Value> = match value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        serde_json::Value::Object(_) => vec![value],
+        _ => {
+            return Err(CliError::Usage(
+                "OCR input must be a page object or array of pages".to_owned(),
+            ));
+        }
+    };
+    let mut output = Vec::new();
+    for (page_index, page) in pages.iter().enumerate() {
+        let width = page
+            .get("width")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(595.0);
+        let height = page
+            .get("height")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(842.0);
+        let blocks_json = page
+            .get("blocks")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| CliError::Usage(format!("page {page_index} requires `blocks` array")))?;
+        let mut blocks = Vec::new();
+        for (block_index, block) in blocks_json.iter().enumerate() {
+            let label = format!("pages[{page_index}].blocks[{block_index}]");
+            let bbox = parse_ocr_bbox(block.get("bbox"), &format!("{label}.bbox"))?;
+            let kind_name = block
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("text");
+            let lines_json = block
+                .get("lines")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut lines = Vec::new();
+            for (line_index, line) in lines_json.iter().enumerate() {
+                let line_label = format!("{label}.lines[{line_index}]");
+                let text = line
+                    .get("text")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let line_bbox = if line.get("bbox").is_some() {
+                    parse_ocr_bbox(line.get("bbox"), &format!("{line_label}.bbox"))?
+                } else {
+                    pagella_ir::Rect::default()
+                };
+                let font_size = line
+                    .get("font_size")
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .unwrap_or(12.0);
+                let font_name = line
+                    .get("font_name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let color = if let Some(color) = line.get("color") {
+                    let [red, green, blue] =
+                        json_numbers::<3>(Some(color), &format!("{line_label}.color"))?;
+                    Color {
+                        red: red.clamp(0.0, 1.0),
+                        green: green.clamp(0.0, 1.0),
+                        blue: blue.clamp(0.0, 1.0),
+                    }
+                } else {
+                    Color::default()
+                };
+                lines.push(OcrLine {
+                    bbox: line_bbox,
+                    text,
+                    font_size,
+                    font_name,
+                    color,
+                });
+            }
+            let kind = match kind_name {
+                "text" => OcrBlockKind::Text,
+                "image" => OcrBlockKind::Image {
+                    resource: block
+                        .get("resource")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                    alt: block
+                        .get("alt")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                },
+                "formula" => OcrBlockKind::Formula {
+                    text: block
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    display: block
+                        .get("display")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(true),
+                    source: pagella_ir::FormulaSource::Unknown,
+                    raw: block
+                        .get("raw")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                },
+                "table" => OcrBlockKind::Table {
+                    rows: block
+                        .get("rows")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0) as usize,
+                    columns: block
+                        .get("columns")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0) as usize,
+                },
+                other => {
+                    return Err(CliError::Usage(format!(
+                        "{label}: unsupported OCR block kind `{other}`"
+                    )));
+                }
+            };
+            blocks.push(OcrBlock { bbox, kind, lines });
+        }
+        output.push(OcrPage {
+            width,
+            height,
+            blocks,
+        });
+    }
+    Ok(output)
+}
+
+fn ocr_pages_from_pdf_bytes(bytes: &[u8]) -> Result<Vec<pagella_understand::OcrPage>, CliError> {
+    use pagella_understand::{OcrBlock, OcrBlockKind, OcrLine, OcrPage};
+
+    let document = pagella_pdf::Document::open(bytes.to_vec())
+        .map_err(|error| CliError::Runtime(format!("invalid PDF: {error}")))?;
+    let pages = document
+        .pages()
+        .map_err(|error| CliError::Runtime(format!("failed to read PDF pages: {error}")))?;
+    let mut output = Vec::with_capacity(pages.len());
+    for (index, page) in pages.iter().enumerate() {
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&document, page, index)
+                .map_err(|error| {
+                    CliError::Runtime(format!("failed to extract PDF text: {error}"))
+                })?;
+        let mut spans = extracted.spans.clone();
+        spans.sort_by(|left, right| {
+            left.bbox[1]
+                .total_cmp(&right.bbox[1])
+                .then(left.bbox[0].total_cmp(&right.bbox[0]))
+        });
+        let mut lines: Vec<OcrLine> = Vec::new();
+        for span in spans {
+            let band = (span.bbox[1] / 8.0).round();
+            if let Some(line) = lines.last_mut()
+                && (line.bbox.y / 8.0).round() == band
+            {
+                line.text.push_str(&span.text);
+                line.bbox.width = line.bbox.width.max(span.bbox[2] - line.bbox.x);
+                line.bbox.height = line.bbox.height.max(span.bbox[3] - line.bbox.y);
+                line.font_size = line.font_size.max(span.font_size);
+                continue;
+            }
+            lines.push(OcrLine {
+                bbox: pagella_ir::Rect::new(
+                    span.bbox[0],
+                    span.bbox[1],
+                    (span.bbox[2] - span.bbox[0]).max(0.0),
+                    (span.bbox[3] - span.bbox[1]).max(0.0),
+                ),
+                text: span.text.clone(),
+                font_size: span.font_size,
+                font_name: Some(span.font_name.clone()),
+                ..OcrLine::default()
+            });
+        }
+        let bbox = if let (Some(first), Some(last)) = (lines.first(), lines.last()) {
+            pagella_ir::Rect::new(
+                first.bbox.x,
+                first.bbox.y,
+                (last.bbox.x + last.bbox.width - first.bbox.x).max(0.0),
+                (last.bbox.y + last.bbox.height - first.bbox.y).max(0.0),
+            )
+        } else {
+            pagella_ir::Rect::new(0.0, 0.0, extracted.width, extracted.height)
+        };
+        output.push(OcrPage {
+            width: extracted.width,
+            height: extracted.height,
+            blocks: if lines.is_empty() {
+                Vec::new()
+            } else {
+                vec![OcrBlock {
+                    bbox,
+                    kind: OcrBlockKind::Text,
+                    lines,
+                }]
+            },
+        });
+    }
+    Ok(output)
+}
+
+fn run_ocr(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut coordinates = false;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(PathBuf::from(option_value(args, index, arg)?));
+                index += 2;
+            }
+            "--lang" => {
+                let _ = option_value(args, index, arg)?;
+                index += 2;
+            }
+            "--coordinates" => {
+                coordinates = true;
+                index += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument `{other}` for `ocr`"
+                )));
+            }
+            other => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`ocr` accepts a single input file".to_owned(),
+                    ));
+                }
+                input = Some(PathBuf::from(other));
+                index += 1;
+            }
+        }
+    }
+    let input = input.ok_or_else(|| CliError::Usage("`ocr` requires an input file".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`ocr` requires `-o <out.md>`".to_owned()))?;
+    let bytes = fs::read(&input).map_err(|error| {
+        CliError::Runtime(format!("failed to read `{}`: {error}", input.display()))
+    })?;
+    let markdown = if bytes.starts_with(b"%PDF-") {
+        let pages = ocr_pages_from_pdf_bytes(&bytes)?;
+        pagella_understand::markdown::ocr_to_markdown(&pages, coordinates)
+    } else {
+        let text = String::from_utf8_lossy(&bytes);
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| CliError::Usage(format!("invalid OCR JSON: {error}")))?;
+        let pages = parse_ocr_pages(&value)?;
+        pagella_understand::markdown::ocr_to_markdown(&pages, coordinates)
+    };
+    fs::write(&output, format!("{markdown}\n")).map_err(|error| {
+        CliError::Runtime(format!("failed to write `{}`: {error}", output.display()))
+    })?;
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_models(args: &[String]) -> Result<u8, CliError> {
+    let action = args.first().map(String::as_str).unwrap_or_default();
+    if !matches!(action, "pull" | "verify" | "inspect") {
+        return Err(CliError::Usage(
+            "`models` supports `pull <name>`, `verify <name>`, and `inspect <name>`".to_owned(),
+        ));
+    }
+    let mut name: Option<String> = None;
+    let mut manifest: Option<PathBuf> = None;
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut source_override: Option<String> = None;
+    let mut index = 1usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--manifest" => {
+                manifest = Some(PathBuf::from(option_value(args, index, arg)?));
+                index += 2;
+            }
+            "--cache-dir" => {
+                cache_dir = Some(PathBuf::from(option_value(args, index, arg)?));
+                index += 2;
+            }
+            "--source" => {
+                if action != "pull" {
+                    return Err(CliError::Usage(
+                        "`--source` is only valid for `models pull`".to_owned(),
+                    ));
+                }
+                source_override = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument `{other}` for `models {action}`"
+                )));
+            }
+            other => {
+                if name.is_some() {
+                    return Err(CliError::Usage(format!(
+                        "`models {action}` accepts one model name"
+                    )));
+                }
+                name = Some(other.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let name = name.ok_or_else(|| CliError::Usage(format!("`models {action}` requires a name")))?;
+    let manifest_path = manifest.unwrap_or_else(|| PathBuf::from("models/manifest.tsv"));
+    let manifest_text = fs::read_to_string(&manifest_path).map_err(|error| {
+        CliError::Runtime(format!(
+            "failed to read manifest `{}`: {error}",
+            manifest_path.display()
+        ))
+    })?;
+    let specs = pagella_understand::models::parse_manifest(&manifest_text)
+        .map_err(|error| CliError::Runtime(error.to_string()))?;
+    let spec = specs
+        .into_iter()
+        .find(|spec| spec.name == name)
+        .ok_or_else(|| CliError::Runtime(format!("unknown model `{name}`")))?;
+    let cache = cache_dir
+        .or_else(|| env::var_os("PAGELLA_MODELS_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(".pagella/models"));
+    if action == "verify" || action == "inspect" {
+        let path = pagella_understand::models::verify_cached_model(&cache, &spec)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        if action == "verify" {
+            println!("{} license={}", path.display(), spec.license);
+            return Ok(EXIT_SUCCESS);
+        }
+        let lines = pagella_understand::models::inspect_cached_gguf(&path)
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        println!("license={}", spec.license);
+        for line in lines {
+            println!("{line}");
+        }
+        return Ok(EXIT_SUCCESS);
+    }
+    let source = source_override.or_else(|| spec.source.clone()).ok_or_else(|| {
+        CliError::Runtime(format!(
+            "model `{name}` has no source; pass `--source <path>` or add a manifest source column"
+        ))
+    })?;
+    let source_path = source.strip_prefix("file://").unwrap_or(&source);
+    let bytes = if source.starts_with("http://") {
+        pagella_understand::models::fetch_http_source(&source, 512 * 1024 * 1024)
+            .map_err(|error| CliError::Runtime(format!("failed to fetch `{source}`: {error}")))?
+    } else if source.starts_with("https://") {
+        return Err(CliError::Runtime(format!(
+            "HTTPS model download requires an external fetch; provide a local source or http:// URL for `{name}`"
+        )));
+    } else {
+        fs::read(source_path).map_err(|error| {
+            CliError::Runtime(format!(
+                "failed to read model source `{source_path}`: {error}"
+            ))
+        })?
+    };
+    let installed = pagella_understand::models::install_model(&cache, &spec, &bytes)
+        .map_err(|error| CliError::Runtime(error.to_string()))?;
+    println!("{}", installed.display());
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_math(args: &[String]) -> Result<u8, CliError> {
+    let mut expression: Option<String> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut mode = "latex".to_owned();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(PathBuf::from(option_value(args, index, arg)?));
+                index += 2;
+            }
+            "--math" => {
+                mode = option_value(args, index, arg)?;
+                index += 2;
+            }
+            other if other.starts_with("--math=") => {
+                mode = other["--math=".len()..].to_owned();
+                index += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument `{other}` for `math`"
+                )));
+            }
+            other => {
+                if expression.is_some() {
+                    return Err(CliError::Usage(
+                        "`math` accepts a single formula argument".to_owned(),
+                    ));
+                }
+                expression = Some(other.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let expression = expression
+        .ok_or_else(|| CliError::Usage("`math` requires a formula expression".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`math` requires `-o <out.pdf>`".to_owned()))?;
+    use pagella_ir::{Block, BlockKind, Document, FormulaNode, FormulaSource, Page, Rect};
+    let (source, raw) = match mode.as_str() {
+        "latex" => (FormulaSource::Unknown, None),
+        "omml" => {
+            pagella_typeset::math::parse_omml(&expression)
+                .map_err(|error| CliError::Usage(error.to_string()))?;
+            (FormulaSource::Omml, Some(expression.clone()))
+        }
+        other => {
+            return Err(CliError::Usage(format!(
+                "unsupported `--math` mode `{other}` (expected latex or omml)"
+            )));
+        }
+    };
+    if mode == "latex" {
+        pagella_typeset::math::parse_latex(&expression)
+            .map_err(|error| CliError::Usage(error.to_string()))?;
+    }
+    let document = Document {
+        pages: vec![Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![Block {
+                bbox: Rect::new(72.0, 72.0, 451.0, 60.0),
+                kind: BlockKind::Formula(FormulaNode {
+                    text: expression,
+                    display: true,
+                    source,
+                    raw,
+                }),
+                lines: Vec::new(),
+                reading_order: 0,
+            }],
+            reading_order: Vec::new(),
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+    };
+    let pdf = pagella_write::ir_to_pdf(&document)
+        .map_err(|error| CliError::Runtime(error.to_string()))?;
+    fs::write(&output, pdf).map_err(|error| {
+        CliError::Runtime(format!("failed to write `{}`: {error}", output.display()))
+    })?;
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_convert(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--output=") => {
+                output = Some(other["--output=".len()..].to_owned());
+                index += 1;
+            }
+            "--lang" => {
+                let _ = option_value(args, index, arg)?;
+                index += 2;
+            }
+            other if other.starts_with("--lang=") => {
+                index += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `convert`"
+                )));
+            }
+            other if input.is_none() => {
+                input = Some(other.to_owned());
+                index += 1;
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument `{other}` for `convert`"
+                )));
+            }
+        }
+    }
+    let input =
+        input.ok_or_else(|| CliError::Usage("`convert` requires an input file".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`convert` requires `-o <out.pdf>`".to_owned()))?;
+    let input_path = Path::new(&input);
+    let bytes = fs::read(input_path)
+        .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
+    let extension = input_path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let (ir, images) = match extension.as_str() {
+        "docx" => {
+            let package = pagella_docx::DocxPackage::parse(&bytes).map_err(|error| {
+                CliError::Runtime(format!("DOCX package parsing failed: {error}"))
+            })?;
+            let ir = pagella_docx::docx_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("DOCX conversion failed: {error}")))?;
+            (ir, package.media)
+        }
+        "epub" => {
+            let package = pagella_epub::EpubPackage::parse(&bytes).map_err(|error| {
+                CliError::Runtime(format!("EPUB package parsing failed: {error}"))
+            })?;
+            let ir = pagella_epub::epub_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("EPUB conversion failed: {error}")))?;
+            (ir, package.images)
+        }
+        "ofd" => {
+            let package = pagella_ofd::OfdPackage::parse(&bytes).map_err(|error| {
+                CliError::Runtime(format!("OFD package parsing failed: {error}"))
+            })?;
+            let ir = pagella_ofd::ofd_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("OFD conversion failed: {error}")))?;
+            (ir, package.images)
+        }
+        "json" => {
+            let value: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|error| CliError::Usage(format!("invalid OCR JSON: {error}")))?;
+            let pages = parse_ocr_pages(&value)?;
+            (
+                pagella_understand::ocr_to_ir(&pages),
+                std::collections::HashMap::new(),
+            )
+        }
+        "pdf" => {
+            let pages = ocr_pages_from_pdf_bytes(&bytes)?;
+            (
+                pagella_understand::ocr_to_ir(&pages),
+                std::collections::HashMap::new(),
+            )
+        }
+        other => {
+            return Err(CliError::Usage(format!(
+                "unsupported convert input extension `{other}` (expected docx, epub, ofd, json, or pdf)"
+            )));
+        }
+    };
+    if Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
+    {
+        let docx = pagella_docx::write::ir_to_docx(&ir)
+            .map_err(|error| CliError::Runtime(format!("DOCX writing failed: {error}")))?;
+        fs::write(&output, docx)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
+    let pdf = if images.is_empty() {
+        pagella_write::ir_to_pdf(&ir)
+    } else {
+        pagella_write::ir_to_pdf_with_images(&ir, &images)
+    }
+    .map_err(|error| CliError::Runtime(format!("PDF writing failed: {error}")))?;
+    fs::write(&output, pdf)
+        .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_tag(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut lang = "zh-CN".to_owned();
+    let mut tolerance = 4.0f64;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--output=") => {
+                output = Some(other["--output=".len()..].to_owned());
+                index += 1;
+            }
+            "--lang" => {
+                lang = option_value(args, index, arg)?;
+                index += 2;
+            }
+            other if other.starts_with("--lang=") => {
+                lang = other["--lang=".len()..].to_owned();
+                index += 1;
+            }
+            "--line-tolerance" => {
+                let value = option_value(args, index, arg)?;
+                tolerance = value.parse::<f64>().map_err(|_| {
+                    CliError::Usage(format!("invalid `--line-tolerance` `{value}`"))
+                })?;
+                index += 2;
+            }
+            other if other.starts_with("--line-tolerance=") => {
+                let value = &other["--line-tolerance=".len()..];
+                tolerance = value.parse::<f64>().map_err(|_| {
+                    CliError::Usage(format!("invalid `--line-tolerance` `{value}`"))
+                })?;
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `tag`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`tag` accepts exactly one input file".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input = input.ok_or_else(|| CliError::Usage("`tag` requires an input PDF".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`tag` requires `-o <out.pdf>`".to_owned()))?;
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(CliError::Usage(
+            "`--line-tolerance` must be a finite non-negative number".to_owned(),
+        ));
+    }
+    let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let document = pagella_pdf::Document::open(data)
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let options = pagella_write::TagOptions {
+        lang,
+        line_tolerance: tolerance,
+    };
+    let (updates, trailer) = pagella_write::tag_document_pdfua(&document, &options)
+        .map_err(|error| CliError::Runtime(error.to_string()))?;
+    let saved = pagella_write::incremental_save(&document, &updates, &trailer)
+        .map_err(|error| CliError::Runtime(error.to_string()))?;
+    fs::write(&output, saved).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    println!(
+        "tagged {input} -> {output} (lang={}, objects={})",
+        options.lang,
+        updates.len()
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_sbom(args: &[String]) -> Result<u8, CliError> {
+    let mut lock = PathBuf::from("Cargo.lock");
+    let mut output: Option<PathBuf> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--lock" => {
+                lock = PathBuf::from(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "-o" | "--output" => {
+                output = Some(PathBuf::from(option_value(args, index, arg)?));
+                index += 2;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `sbom`"
+                )));
+            }
+            positional => {
+                return Err(CliError::Usage(format!(
+                    "`sbom` does not accept positional argument `{positional}`"
+                )));
+            }
+        }
+    }
+    let text = fs::read_to_string(&lock)
+        .map_err(|error| CliError::Runtime(format!("{}: {error}", lock.display())))?;
+    let packages = sbom::parse_lockfile(&text);
+    if packages.is_empty() {
+        return Err(CliError::Runtime(format!(
+            "{} contains no package entries",
+            lock.display()
+        )));
+    }
+    let bom = sbom::cyclone_dx_json(&packages);
+    let rendered =
+        serde_json::to_string_pretty(&bom).map_err(|error| CliError::Runtime(error.to_string()))?;
+    match output {
+        Some(path) => {
+            fs::write(&path, format!("{rendered}\n"))
+                .map_err(|error| CliError::Runtime(format!("{}: {error}", path.display())))?;
+            println!(
+                "wrote SBOM: {} ({} components)",
+                path.display(),
+                packages.len()
+            );
+        }
+        None => println!("{rendered}"),
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_serve(args: &[String]) -> Result<u8, CliError> {
+    let mut port = 8710u16;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--port" => {
+                let value = option_value(args, index, arg)?;
+                port = value
+                    .parse::<u16>()
+                    .map_err(|_| CliError::Usage(format!("invalid `--port` `{value}`")))?;
+                index += 2;
+            }
+            other if other.starts_with("--port=") => {
+                let value = &other["--port=".len()..];
+                port = value
+                    .parse::<u16>()
+                    .map_err(|_| CliError::Usage(format!("invalid `--port` `{value}`")))?;
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `serve`"
+                )));
+            }
+            positional => {
+                return Err(CliError::Usage(format!(
+                    "`serve` does not accept positional argument `{positional}`"
+                )));
+            }
+        }
+    }
+    println!("pagella serve listening on http://127.0.0.1:{port}");
+    serve::serve(port).map_err(|error| CliError::Runtime(error.to_string()))?;
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_validate(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut profile = "pdfa".to_owned();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--profile" => {
+                profile = option_value(args, index, arg)?;
+                index += 2;
+            }
+            other if other.starts_with("--profile=") => {
+                profile = other["--profile=".len()..].to_owned();
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `validate`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage(
+                        "`validate` accepts exactly one input file".to_owned(),
+                    ));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input =
+        input.ok_or_else(|| CliError::Usage("`validate` requires an input PDF".to_owned()))?;
+    let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let document = pagella_pdf::Document::open(data)
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let report = pagella_write::validate_document(&document, &profile)
+        .map_err(|error| CliError::Usage(error.to_string()))?;
+    print!("{}", report.to_human());
+    if report.is_valid() {
+        Ok(EXIT_SUCCESS)
+    } else {
+        Ok(EXIT_VALIDATION)
+    }
 }
 
 fn run_bench(args: &[String]) -> Result<u8, CliError> {
@@ -323,6 +2537,179 @@ fn run_bench(args: &[String]) -> Result<u8, CliError> {
     }
 }
 
+fn run_oracle(args: &[String]) -> Result<u8, CliError> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage("`oracle` requires an action".to_owned()));
+    };
+    let mut json = false;
+    let mut suite: Option<String> = None;
+    let mut case: Option<String> = None;
+    let mut manifest = PathBuf::from("corpus/oracle/manifest.json");
+    let mut corpus = PathBuf::from("corpus");
+    let mut script: Option<PathBuf> = None;
+    let mut baseline: Option<PathBuf> = None;
+    let mut kind: Option<String> = None;
+    let mut golden: Option<PathBuf> = None;
+    let mut actual: Option<PathBuf> = None;
+    let mut index = 1usize;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            "--suite" => {
+                suite = Some(option_value(args, index, "--suite")?);
+                index += 2;
+            }
+            "--case" => {
+                case = Some(option_value(args, index, "--case")?);
+                index += 2;
+            }
+            "--manifest" => {
+                manifest = PathBuf::from(option_value(args, index, "--manifest")?);
+                index += 2;
+            }
+            "--corpus" => {
+                corpus = PathBuf::from(option_value(args, index, "--corpus")?);
+                index += 2;
+            }
+            "--script" => {
+                script = Some(PathBuf::from(option_value(args, index, "--script")?));
+                index += 2;
+            }
+            "--baseline" => {
+                baseline = Some(PathBuf::from(option_value(args, index, "--baseline")?));
+                index += 2;
+            }
+            "--kind" => {
+                kind = Some(option_value(args, index, "--kind")?);
+                index += 2;
+            }
+            "--golden" => {
+                golden = Some(PathBuf::from(option_value(args, index, "--golden")?));
+                index += 2;
+            }
+            "--actual" => {
+                actual = Some(PathBuf::from(option_value(args, index, "--actual")?));
+                index += 2;
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument `{other}` for `oracle {action}`"
+                )));
+            }
+        }
+    }
+    match action {
+        "diff" => {
+            let kind = kind.ok_or_else(|| {
+                CliError::Usage("`oracle diff` requires `--kind <docx|xlsx|pptx>`".to_owned())
+            })?;
+            let golden = golden.ok_or_else(|| {
+                CliError::Usage("`oracle diff` requires `--golden <file>`".to_owned())
+            })?;
+            let actual = actual.ok_or_else(|| {
+                CliError::Usage("`oracle diff` requires `--actual <file>`".to_owned())
+            })?;
+            let golden_data = fs::read(&golden)
+                .map_err(|error| CliError::Runtime(format!("{}: {error}", golden.display())))?;
+            let actual_data = fs::read(&actual)
+                .map_err(|error| CliError::Runtime(format!("{}: {error}", actual.display())))?;
+            let golden_json: serde_json::Value = serde_json::from_slice(&golden_data)
+                .map_err(|error| CliError::Runtime(format!("{}: {error}", golden.display())))?;
+            let actual_json: serde_json::Value = serde_json::from_slice(&actual_data)
+                .map_err(|error| CliError::Runtime(format!("{}: {error}", actual.display())))?;
+            let report = pagella_oracle::diff::diff_report(&kind, &golden_json, &actual_json)
+                .map_err(|error| CliError::Usage(error.to_string()))?;
+            if json {
+                println!("{}", report);
+            } else {
+                println!(
+                    "{}",
+                    pagella_oracle::diff::score_row(&report)
+                        .map_err(|error| CliError::Runtime(error.to_string()))?
+                );
+            }
+            Ok(EXIT_SUCCESS)
+        }
+        "list" => {
+            for name in pagella_oracle::suite_names() {
+                println!("{name}");
+            }
+            Ok(EXIT_SUCCESS)
+        }
+        "run" => {
+            let suite = suite.ok_or_else(|| {
+                CliError::Usage("`oracle run` requires `--suite <name>`".to_owned())
+            })?;
+            let reports = if let Some(script) = &script {
+                if suite != "office" {
+                    return Err(CliError::Usage(
+                        "`--script` is only valid for the office suite".to_owned(),
+                    ));
+                }
+                pagella_oracle::adapters::run_office_suite_with_script(&corpus, script)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?
+            } else {
+                pagella_oracle::run_suite_with_root(&suite, &corpus)
+                    .map_err(|error| CliError::Usage(error.to_string()))?
+            };
+            if json {
+                let values: Vec<_> = reports
+                    .iter()
+                    .map(pagella_oracle::Report::to_json)
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string(&values).expect("serialize reports")
+                );
+            } else {
+                for report in &reports {
+                    println!("{} {} {}", report.case_id, report.verdict, report.suite);
+                }
+            }
+            if reports.iter().all(|report| report.verdict == "pass") {
+                Ok(EXIT_SUCCESS)
+            } else {
+                Ok(EXIT_VALIDATION)
+            }
+        }
+        "baseline" => {
+            let path = baseline.ok_or_else(|| {
+                CliError::Usage("`oracle baseline` requires `--baseline <file>`".to_owned())
+            })?;
+            let text = fs::read_to_string(&path).map_err(|error| {
+                CliError::Runtime(format!("failed to read `{}`: {error}", path.display()))
+            })?;
+            let rows = pagella_oracle::baseline::read_baseline(&text)
+                .map_err(|error| CliError::Usage(error.to_string()))?;
+            print!(
+                "{}",
+                pagella_oracle::baseline::render_baseline_markdown(&rows)
+            );
+            Ok(EXIT_SUCCESS)
+        }
+        "verify" => {
+            let case = case.ok_or_else(|| {
+                CliError::Usage("`oracle verify` requires `--case <sha>`".to_owned())
+            })?;
+            let report = pagella_oracle::verify_case(&manifest, &case)
+                .map_err(|error| CliError::Usage(error.to_string()))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&report.to_json()).expect("serialize report")
+                );
+            } else {
+                println!("{} {} {}", report.case_id, report.verdict, report.sha256);
+            }
+            Ok(EXIT_SUCCESS)
+        }
+        other => Err(CliError::Usage(format!("unknown oracle action `{other}`"))),
+    }
+}
+
 fn run(args: &[String]) -> Result<u8, CliError> {
     let Some(first) = args.first() else {
         print!("{}", top_level_help(VERSION));
@@ -359,11 +2746,53 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             if name == "bench" {
                 return run_bench(rest);
             }
+            if name == "oracle" {
+                return run_oracle(rest);
+            }
             if name == "render" {
                 return run_render(rest);
             }
             if name == "diff" {
                 return run_diff(rest);
+            }
+            if name == "edit" {
+                return run_edit(rest);
+            }
+            if name == "merge" {
+                return run_merge(rest);
+            }
+            if name == "split" {
+                return run_split(rest);
+            }
+            if name == "sbom" {
+                return run_sbom(rest);
+            }
+            if name == "serve" {
+                return run_serve(rest);
+            }
+            if name == "tag" {
+                return run_tag(rest);
+            }
+            if name == "validate" {
+                return run_validate(rest);
+            }
+            if name == "convert" {
+                return run_convert(rest);
+            }
+            if name == "math" {
+                return run_math(rest);
+            }
+            if name == "models" {
+                return run_models(rest);
+            }
+            if name == "ocr" {
+                return run_ocr(rest);
+            }
+            if name == "sign" {
+                return run_sign(rest);
+            }
+            if name == "text" {
+                return run_text(rest);
             }
             Err(CliError::Runtime(format!(
                 "`{name}` is not implemented yet (planned for {}); this build ships the M0 skeleton",

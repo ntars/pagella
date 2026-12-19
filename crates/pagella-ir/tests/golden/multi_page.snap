@@ -1,0 +1,14 @@
+IR-SNAPSHOT 0
+resources 2
+resource Font:F1
+resource Image:Im1
+annotations 0
+pages 2
+page 200.000x100.000 reading=[0]
+  block rect=[10.000, 60.000, 12.000, 12.000] order=0 kind=text:"Hi" lines=1
+    line rect=[10.000, 60.000, 12.000, 12.000] baseline=70.000 text="Hi" glyphs=2 style=font:Some("Font:F1"),size:12.000,color:(0.000,0.000,1.000),tracking:0.500,scale:1.000,line_height:1.500,align:Center,indent:12.000
+      glyph rect=[10.000, 60.000, 6.000, 12.000] origin=(10.000, 70.000) char='H' advance=6.000 font=Some("Font:F1")
+      glyph rect=[16.000, 60.000, 6.000, 12.000] origin=(16.000, 70.000) char='i' advance=6.000 font=Some("Font:F1")
+page 300.000x400.000 reading=[1, 0]
+  block rect=[5.000, 5.000, 10.000, 10.000] order=1 kind=unknown lines=0
+  block rect=[20.000, 30.000, 40.000, 20.000] order=0 kind=image:resource=Image:Im1: alt=Some("Logo") lines=0

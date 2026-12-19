@@ -9,9 +9,9 @@ use crate::document::{Document, Page};
 use crate::error::PdfError;
 use crate::fonts::Font;
 use crate::geom::{
-    CalcOp, Color, ColorSpace, Device, FillRule, Function, Image, LineCap, LineJoin, Matrix,
-    MeshShading, MeshTriangle, MeshVertex, Path, Pattern, PatternKind, Shading, ShadingKind,
-    StrokeStyle, TextRun,
+    BlendMode, CalcOp, Color, ColorSpace, Device, FillRule, Function, Image, LineCap, LineJoin,
+    Matrix, MeshShading, MeshTriangle, MeshVertex, Path, Pattern, PatternKind, Shading,
+    ShadingKind, SoftMask, StrokeStyle, TextRun,
 };
 use crate::lexer::{Lexer, Token};
 use crate::object::{Dict, Object, Stream};
@@ -169,6 +169,8 @@ pub fn interpret_annotations(
         };
         if let Some(stream) = annotation_appearance(document, &annot) {
             draw_annotation_stream(document, page, &annot, &stream, rect, device);
+        } else if subtype == "Ink" {
+            draw_ink_fallback(document, &annot, device);
         } else if let Some(color) = fallback_annotation_color(subtype) {
             let x0 = rect[0].min(rect[2]);
             let y0 = rect[1].min(rect[3]);
@@ -189,6 +191,73 @@ pub fn interpret_annotations(
         }
     }
     Ok(())
+}
+
+fn annotation_stroke_color(document: &Document, annot: &Dict) -> Color {
+    annot
+        .get("C")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_array().map(<[Object]>::to_vec))
+        .and_then(|items| {
+            let channels: Vec<f64> = items
+                .iter()
+                .filter_map(|item| document.resolve(item).as_f64())
+                .collect();
+            match channels.len() {
+                1 => Some(Color::Gray(channels[0].clamp(0.0, 1.0))),
+                3 => Some(Color::Rgb(
+                    channels[0].clamp(0.0, 1.0),
+                    channels[1].clamp(0.0, 1.0),
+                    channels[2].clamp(0.0, 1.0),
+                )),
+                _ => None,
+            }
+        })
+        .unwrap_or(Color::Rgb(0.0, 0.0, 0.0))
+}
+
+fn draw_ink_fallback(document: &Document, annot: &Dict, device: &mut dyn Device) {
+    let Some(ink_list) = annot
+        .get("InkList")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_array().map(<[Object]>::to_vec))
+    else {
+        return;
+    };
+    let width = annot
+        .get("BS")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_dict_like().cloned())
+        .and_then(|dict| dict.get("W").and_then(Object::as_f64))
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.0);
+    let style = StrokeStyle {
+        width,
+        cap: LineCap::Round,
+        join: LineJoin::Round,
+        miter_limit: 10.0,
+        dash: Vec::new(),
+        dash_phase: 0.0,
+    };
+    let color = annotation_stroke_color(document, annot);
+    for stroke in ink_list {
+        let points: Vec<f64> = match document.resolve(&stroke) {
+            Object::Array(items) => items
+                .iter()
+                .filter_map(|item| document.resolve(item).as_f64())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if points.len() < 4 || points.len() % 2 != 0 {
+            continue;
+        }
+        let mut path = Path::new();
+        path.move_to(points[0], points[1]);
+        for pair in points.chunks_exact(2).skip(1) {
+            path.line_to(pair[0], pair[1]);
+        }
+        device.stroke_path(&path, &style, color, &Matrix::identity());
+    }
 }
 
 fn fallback_annotation_color(subtype: &str) -> Option<Color> {
@@ -411,6 +480,8 @@ struct GraphicsState {
     stroke_color: Color,
     fill_space: ColorSpaceKind,
     stroke_space: ColorSpaceKind,
+    fill_colorspace: Option<ColorSpace>,
+    stroke_colorspace: Option<ColorSpace>,
     fill_pattern: Option<String>,
     stroke_pattern: Option<String>,
     font_name: Option<String>,
@@ -424,6 +495,7 @@ struct GraphicsState {
     render_mode: u8,
     fill_alpha: f64,
     stroke_alpha: f64,
+    blend_mode: BlendMode,
     text_matrix: Matrix,
     text_line_matrix: Matrix,
 }
@@ -442,6 +514,8 @@ impl Default for GraphicsState {
             stroke_color: Color::Gray(0.0),
             fill_space: ColorSpaceKind::Gray,
             stroke_space: ColorSpaceKind::Gray,
+            fill_colorspace: None,
+            stroke_colorspace: None,
             fill_pattern: None,
             stroke_pattern: None,
             font_name: None,
@@ -455,6 +529,7 @@ impl Default for GraphicsState {
             render_mode: 0,
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
+            blend_mode: BlendMode::Normal,
             text_matrix: Matrix::identity(),
             text_line_matrix: Matrix::identity(),
         }
@@ -519,29 +594,36 @@ fn color_space_kind(name: &str) -> ColorSpaceKind {
     }
 }
 
-fn resolve_color_space(context: &Context<'_>, name: &str) -> ColorSpaceKind {
-    let direct = color_space_kind(name);
-    if direct != ColorSpaceKind::Other {
-        return direct;
+fn resolve_color_space(context: &Context<'_>, name: &str) -> (ColorSpaceKind, Option<ColorSpace>) {
+    if name == "Pattern" {
+        return (ColorSpaceKind::Pattern, None);
+    }
+    if let Some(space) = parse_color_space(context.document, &Object::Name(name.to_owned()), 0) {
+        let kind = color_space_kind(name);
+        return (kind, Some(space));
     }
     let Some(Object::Dict(spaces)) = context
         .resources
         .get("ColorSpace")
         .map(|value| context.document.resolve(value))
     else {
-        return ColorSpaceKind::Other;
+        return (ColorSpaceKind::Other, None);
     };
     let Some(reference) = spaces.get(name) else {
-        return ColorSpaceKind::Other;
+        return (ColorSpaceKind::Other, None);
     };
-    match context.document.resolve(reference) {
+    let Some(space) = parse_color_space(context.document, reference, 0) else {
+        return (ColorSpaceKind::Other, None);
+    };
+    let kind = match context.document.resolve(reference) {
         Object::Name(resolved) => color_space_kind(&resolved),
         Object::Array(items) => match items.first().map(|item| context.document.resolve(item)) {
-            Some(Object::Name(resolved)) => color_space_kind(&resolved),
+            Some(Object::Name(resolved)) if resolved == "Pattern" => ColorSpaceKind::Pattern,
             _ => ColorSpaceKind::Other,
         },
         _ => ColorSpaceKind::Other,
-    }
+    };
+    (kind, Some(space))
 }
 
 fn load_pattern(context: &Context<'_>, name: &str) -> Option<Pattern> {
@@ -1367,14 +1449,37 @@ fn parse_calc_block(tokens: &[String], index: &mut usize, nested: bool) -> Optio
 }
 
 fn color_space_components(space: &ColorSpace) -> usize {
-    match space {
-        ColorSpace::DeviceGray => 1,
-        ColorSpace::DeviceRgb => 3,
-        ColorSpace::DeviceCmyk => 4,
-        ColorSpace::Separation { .. } => 1,
-        ColorSpace::DeviceN { count, .. } => *count,
-        ColorSpace::Indexed { .. } => 1,
+    space.components()
+}
+
+fn object_numbers(document: &Document, object: Option<&Object>) -> Vec<f64> {
+    let mut values = Vec::new();
+    if let Some(object) = object {
+        if let Object::Array(items) = document.resolve(object) {
+            for item in items {
+                if let Some(value) = document.resolve(&item).as_f64() {
+                    values.push(value);
+                }
+            }
+        }
     }
+    values
+}
+
+fn object_dict(document: &Document, object: Option<&Object>) -> Option<Dict> {
+    match document.resolve(object?) {
+        Object::Dict(dict) => Some(dict),
+        _ => None,
+    }
+}
+
+fn parse_icc_color_space(stream: &Object) -> Option<ColorSpace> {
+    let Object::Stream(stream) = stream else {
+        return None;
+    };
+    let data = crate::filters::decode_stream(&stream.dict, &stream.data).ok()?;
+    let components = stream.dict.get_int("N").unwrap_or(0);
+    crate::geom::parse_icc_color_space(&data, components)
 }
 
 fn parse_color_space(document: &Document, object: &Object, depth: usize) -> Option<ColorSpace> {
@@ -1386,6 +1491,10 @@ fn parse_color_space(document: &Document, object: &Object, depth: usize) -> Opti
             "DeviceGray" | "G" | "CalGray" => Some(ColorSpace::DeviceGray),
             "DeviceRGB" | "RGB" | "CalRGB" => Some(ColorSpace::DeviceRgb),
             "DeviceCMYK" | "CMYK" => Some(ColorSpace::DeviceCmyk),
+            "Lab" => Some(ColorSpace::Lab {
+                white_point: [0.9642, 1.0, 0.8249],
+                range: [-100.0, 100.0, -100.0, 100.0],
+            }),
             _ => None,
         },
         Object::Array(items) => {
@@ -1394,9 +1503,112 @@ fn parse_color_space(document: &Document, object: &Object, depth: usize) -> Opti
                 return None;
             };
             match kind.as_str() {
-                "DeviceGray" | "G" | "CalGray" => Some(ColorSpace::DeviceGray),
-                "DeviceRGB" | "RGB" | "CalRGB" => Some(ColorSpace::DeviceRgb),
+                "DeviceGray" | "G" => Some(ColorSpace::DeviceGray),
+                "DeviceRGB" | "RGB" => Some(ColorSpace::DeviceRgb),
                 "DeviceCMYK" | "CMYK" => Some(ColorSpace::DeviceCmyk),
+                "CalGray" => {
+                    let dict = object_dict(document, items.get(1));
+                    let white = dict
+                        .as_ref()
+                        .map(|dict| {
+                            let values = object_numbers(document, dict.get("WhitePoint"));
+                            if values.len() >= 3 {
+                                [values[0], values[1], values[2]]
+                            } else {
+                                [0.9505, 1.0, 1.089]
+                            }
+                        })
+                        .unwrap_or([0.9505, 1.0, 1.089]);
+                    let gamma = dict
+                        .as_ref()
+                        .and_then(|dict| {
+                            object_numbers(document, dict.get("Gamma")).first().copied()
+                        })
+                        .unwrap_or(1.0);
+                    Some(ColorSpace::CalGray {
+                        gamma,
+                        white_point: white,
+                    })
+                }
+                "CalRGB" => {
+                    let dict = object_dict(document, items.get(1));
+                    let white = dict
+                        .as_ref()
+                        .map(|dict| {
+                            let values = object_numbers(document, dict.get("WhitePoint"));
+                            if values.len() >= 3 {
+                                [values[0], values[1], values[2]]
+                            } else {
+                                [0.9505, 1.0, 1.089]
+                            }
+                        })
+                        .unwrap_or([0.9505, 1.0, 1.089]);
+                    let gamma_values = dict
+                        .as_ref()
+                        .map(|dict| object_numbers(document, dict.get("Gamma")))
+                        .unwrap_or_default();
+                    let gamma = if gamma_values.len() >= 3 {
+                        [gamma_values[0], gamma_values[1], gamma_values[2]]
+                    } else {
+                        [1.0, 1.0, 1.0]
+                    };
+                    let matrix_values = dict
+                        .as_ref()
+                        .map(|dict| object_numbers(document, dict.get("Matrix")))
+                        .unwrap_or_default();
+                    let matrix = if matrix_values.len() >= 9 {
+                        [
+                            matrix_values[0],
+                            matrix_values[3],
+                            matrix_values[6],
+                            matrix_values[1],
+                            matrix_values[4],
+                            matrix_values[7],
+                            matrix_values[2],
+                            matrix_values[5],
+                            matrix_values[8],
+                        ]
+                    } else {
+                        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+                    };
+                    Some(ColorSpace::CalRgb {
+                        gamma,
+                        matrix,
+                        white_point: white,
+                    })
+                }
+                "Lab" => {
+                    let dict = object_dict(document, items.get(1));
+                    let white = dict
+                        .as_ref()
+                        .map(|dict| {
+                            let values = object_numbers(document, dict.get("WhitePoint"));
+                            if values.len() >= 3 {
+                                [values[0], values[1], values[2]]
+                            } else {
+                                [0.9642, 1.0, 0.8249]
+                            }
+                        })
+                        .unwrap_or([0.9642, 1.0, 0.8249]);
+                    let range_values = dict
+                        .as_ref()
+                        .map(|dict| object_numbers(document, dict.get("Range")))
+                        .unwrap_or_default();
+                    let range = if range_values.len() >= 4 {
+                        [
+                            range_values[0],
+                            range_values[1],
+                            range_values[2],
+                            range_values[3],
+                        ]
+                    } else {
+                        [-100.0, 100.0, -100.0, 100.0]
+                    };
+                    Some(ColorSpace::Lab {
+                        white_point: white,
+                        range,
+                    })
+                }
                 "Separation" => {
                     let alternate = parse_color_space(document, items.get(2)?, depth + 1)?;
                     let tint = parse_function(document, items.get(3)?, depth + 1)?;
@@ -1442,6 +1654,9 @@ fn parse_color_space(document: &Document, object: &Object, depth: usize) -> Opti
                 }
                 "ICCBased" => {
                     let profile = document.resolve(items.get(1)?);
+                    if let Some(space) = parse_icc_color_space(&profile) {
+                        return Some(space);
+                    }
                     let components = match profile {
                         Object::Stream(stream) => stream.dict.get_int("N").unwrap_or(0),
                         _ => 0,
@@ -1477,12 +1692,46 @@ fn load_font(context: &mut Context<'_>, name: &str) -> Option<Font> {
     font
 }
 
+fn document_resolve_integer(value: &Object, context: &Context<'_>) -> Option<i64> {
+    if let Some(integer) = value.as_int() {
+        return Some(integer);
+    }
+    let resolved = context.document.resolve(value);
+    resolved.as_int()
+}
+
 fn handle_operator(
     operator: &str,
     operands: &mut Vec<Object>,
     context: &mut Context<'_>,
 ) -> Result<(), PdfError> {
     match operator {
+        "BDC" => {
+            let tag = operands
+                .first()
+                .and_then(Object::as_name)
+                .unwrap_or_default()
+                .to_owned();
+            let mut mcid = None;
+            for operand in operands.iter().skip(1) {
+                if let Some(value) = document_resolve_integer(operand, context) {
+                    mcid = Some(value);
+                    break;
+                }
+            }
+            context.device.begin_marked_content(&tag, mcid);
+        }
+        "BMC" => {
+            let tag = operands
+                .first()
+                .and_then(Object::as_name)
+                .unwrap_or_default()
+                .to_owned();
+            context.device.begin_marked_content(&tag, None);
+        }
+        "EMC" => {
+            context.device.end_marked_content();
+        }
         "q" => {
             if context.stack.len() < 256 {
                 context.stack.push(context.state.clone());
@@ -1622,6 +1871,7 @@ fn handle_operator(
         "g" => {
             if let Some(value) = pop_number(operands) {
                 context.state.fill_space = ColorSpaceKind::Gray;
+                context.state.fill_colorspace = None;
                 context.state.fill_pattern = None;
                 context.state.fill_color = Color::Gray(value);
             }
@@ -1629,6 +1879,7 @@ fn handle_operator(
         "G" => {
             if let Some(value) = pop_number(operands) {
                 context.state.stroke_space = ColorSpaceKind::Gray;
+                context.state.stroke_colorspace = None;
                 context.state.stroke_pattern = None;
                 context.state.stroke_color = Color::Gray(value);
             }
@@ -1636,6 +1887,7 @@ fn handle_operator(
         "rg" => {
             if let Some(values) = take_numbers(operands, 3) {
                 context.state.fill_space = ColorSpaceKind::Rgb;
+                context.state.fill_colorspace = None;
                 context.state.fill_pattern = None;
                 context.state.fill_color = Color::Rgb(values[0], values[1], values[2]);
             }
@@ -1643,6 +1895,7 @@ fn handle_operator(
         "RG" => {
             if let Some(values) = take_numbers(operands, 3) {
                 context.state.stroke_space = ColorSpaceKind::Rgb;
+                context.state.stroke_colorspace = None;
                 context.state.stroke_pattern = None;
                 context.state.stroke_color = Color::Rgb(values[0], values[1], values[2]);
             }
@@ -1650,6 +1903,7 @@ fn handle_operator(
         "k" => {
             if let Some(values) = take_numbers(operands, 4) {
                 context.state.fill_space = ColorSpaceKind::Cmyk;
+                context.state.fill_colorspace = None;
                 context.state.fill_pattern = None;
                 context.state.fill_color = Color::Cmyk(values[0], values[1], values[2], values[3]);
             }
@@ -1657,6 +1911,7 @@ fn handle_operator(
         "K" => {
             if let Some(values) = take_numbers(operands, 4) {
                 context.state.stroke_space = ColorSpaceKind::Cmyk;
+                context.state.stroke_colorspace = None;
                 context.state.stroke_pattern = None;
                 context.state.stroke_color =
                     Color::Cmyk(values[0], values[1], values[2], values[3]);
@@ -1664,15 +1919,17 @@ fn handle_operator(
         }
         "cs" => {
             if let Some(Object::Name(name)) = operands.last().cloned() {
-                let space = resolve_color_space(context, &name);
+                let (space, rich) = resolve_color_space(context, &name);
                 context.state.fill_space = space;
+                context.state.fill_colorspace = rich;
                 context.state.fill_pattern = None;
             }
         }
         "CS" => {
             if let Some(Object::Name(name)) = operands.last().cloned() {
-                let space = resolve_color_space(context, &name);
+                let (space, rich) = resolve_color_space(context, &name);
                 context.state.stroke_space = space;
+                context.state.stroke_colorspace = rich;
                 context.state.stroke_pattern = None;
             }
         }
@@ -1688,6 +1945,9 @@ fn handle_operator(
                 if let Some(color) = color_from_components(&components) {
                     context.state.fill_color = color;
                 }
+            } else if let Some(space) = context.state.fill_colorspace.as_ref() {
+                context.state.fill_color = space.to_color(&components);
+                context.state.fill_pattern = None;
             } else if let Some(color) = set_color_components(context.state.fill_space, &components)
             {
                 context.state.fill_color = color;
@@ -1706,6 +1966,9 @@ fn handle_operator(
                 if let Some(color) = color_from_components(&components) {
                     context.state.stroke_color = color;
                 }
+            } else if let Some(space) = context.state.stroke_colorspace.as_ref() {
+                context.state.stroke_color = space.to_color(&components);
+                context.state.stroke_pattern = None;
             } else if let Some(color) =
                 set_color_components(context.state.stroke_space, &components)
             {
@@ -1818,11 +2081,19 @@ fn handle_operator(
                         Object::String(bytes) => show_text(context, &bytes),
                         Object::Integer(_) | Object::Real(_) => {
                             if let Some(adjust) = item.as_f64() {
-                                let tx = -adjust / 1000.0
-                                    * context.state.font_size
-                                    * context.state.h_scale;
+                                let vertical = context
+                                    .state
+                                    .font
+                                    .as_ref()
+                                    .is_some_and(|font| font.is_vertical());
+                                let (tx, ty) = tj_translation(
+                                    vertical,
+                                    adjust,
+                                    context.state.font_size,
+                                    context.state.h_scale,
+                                );
                                 context.state.text_matrix =
-                                    Matrix::translate(tx, 0.0).multiply(&context.state.text_matrix);
+                                    Matrix::translate(tx, ty).multiply(&context.state.text_matrix);
                             }
                         }
                         _ => {}
@@ -1934,6 +2205,54 @@ fn paint_path(context: &mut Context<'_>, fill: Option<FillRule>, stroke: bool, c
     context.path = Path::new();
 }
 
+fn load_soft_mask(context: &Context<'_>, object: &Object) -> Option<SoftMask> {
+    let resolved = context.document.resolve(object);
+    let dict = match &resolved {
+        Object::Dict(dict) => dict.clone(),
+        Object::Stream(stream) => stream.dict.clone(),
+        _ => return None,
+    };
+    let luminosity = dict
+        .get_name("S")
+        .is_some_and(|subtype| subtype == "Luminosity");
+    let Object::Stream(group) = context.document.resolve(dict.get("G")?) else {
+        return None;
+    };
+    let content = crate::filters::decode_stream(&group.dict, &group.data).ok()?;
+    let resources = match group
+        .dict
+        .get("Resources")
+        .map(|value| context.document.resolve(value))
+    {
+        Some(Object::Dict(resources)) => resources,
+        _ => context.resources.clone(),
+    };
+    let matrix = parse_matrix_value(context.document, group.dict.get("Matrix"))
+        .unwrap_or_else(Matrix::identity);
+    let matrix = matrix.multiply(&context.state.ctm);
+    let backdrop_values = dict
+        .get("BC")
+        .map(|value| resolve_numbers(context.document, value))
+        .unwrap_or_default();
+    let backdrop = match backdrop_values.as_slice() {
+        [gray] => [*gray, *gray, *gray],
+        [red, green, blue, ..] => [*red, *green, *blue],
+        _ => [0.0, 0.0, 0.0],
+    };
+    let transfer = dict
+        .get("TR")
+        .and_then(|value| parse_function(context.document, value, 0))
+        .map(Box::new);
+    Some(SoftMask {
+        content,
+        resources,
+        matrix,
+        luminosity,
+        backdrop,
+        transfer,
+    })
+}
+
 fn apply_ext_gstate(context: &mut Context<'_>, name: &str) {
     let Some(ext_gstates) = context.resources.get("ExtGState") else {
         return;
@@ -2008,9 +2327,65 @@ fn apply_ext_gstate(context: &mut Context<'_>, name: &str) {
             context.state.font_size = size;
         }
     }
+    if let Some(value) = state.get("SMask") {
+        match context.document.resolve(value) {
+            Object::Name(ref name) if name == "None" => {
+                context.device.set_soft_mask(None);
+            }
+            _ => {
+                if let Some(mask) = load_soft_mask(context, value) {
+                    context.device.set_soft_mask(Some(mask));
+                }
+            }
+        }
+    }
+    if let Some(value) = state.get("BM") {
+        let name = match context.document.resolve(value) {
+            Object::Name(name) => Some(name),
+            Object::Array(items) => {
+                items
+                    .first()
+                    .and_then(|item| match context.document.resolve(item) {
+                        Object::Name(name) => Some(name),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        };
+        if let Some(name) = name {
+            let mode = match name.as_str() {
+                "Multiply" => BlendMode::Multiply,
+                "Screen" => BlendMode::Screen,
+                "Overlay" => BlendMode::Overlay,
+                "Darken" => BlendMode::Darken,
+                "Lighten" => BlendMode::Lighten,
+                "ColorDodge" => BlendMode::ColorDodge,
+                "ColorBurn" => BlendMode::ColorBurn,
+                "HardLight" => BlendMode::HardLight,
+                "SoftLight" => BlendMode::SoftLight,
+                "Difference" => BlendMode::Difference,
+                "Exclusion" => BlendMode::Exclusion,
+                "Hue" => BlendMode::Hue,
+                "Saturation" => BlendMode::Saturation,
+                "Color" => BlendMode::Color,
+                "Luminosity" => BlendMode::Luminosity,
+                _ => BlendMode::Normal,
+            };
+            context.state.blend_mode = mode;
+            context.device.set_blend_mode(mode);
+        }
+    }
     let fill_alpha = context.state.fill_alpha;
     let stroke_alpha = context.state.stroke_alpha;
     context.device.set_graphics_state(fill_alpha, stroke_alpha);
+}
+
+fn tj_translation(vertical: bool, adjust: f64, font_size: f64, h_scale: f64) -> (f64, f64) {
+    if vertical {
+        (0.0, -adjust / 1000.0 * font_size)
+    } else {
+        (-adjust / 1000.0 * font_size * h_scale, 0.0)
+    }
 }
 
 fn show_text(context: &mut Context<'_>, bytes: &[u8]) {
@@ -2045,6 +2420,20 @@ fn show_text(context: &mut Context<'_>, bytes: &[u8]) {
     .multiply(&context.state.ctm);
 
     if font.subtype == "Type3" {
+        context.device.record_text(&TextRun {
+            bytes: bytes.to_vec(),
+            font_name: context.state.font_name.clone().unwrap_or_default(),
+            font_size: context.state.font_size,
+            transform: render_matrix,
+            fill_color: context.state.fill_color,
+            stroke_color: context.state.stroke_color,
+            render_mode: context.state.render_mode,
+            font: Some(font.clone()),
+            char_spacing: context.state.char_spacing,
+            word_spacing: context.state.word_spacing,
+            fill_alpha: context.state.fill_alpha,
+            stroke_alpha: context.state.stroke_alpha,
+        });
         if context.depth < 8 && context.state.font_size.abs() > 1e-9 {
             let font_matrix = font
                 .font_matrix
@@ -2321,6 +2710,50 @@ fn draw_xobject(context: &mut Context<'_>, name: &str) {
                 Some(Object::Dict(dict)) => dict,
                 _ => context.resources.clone(),
             };
+            let group = match stream
+                .dict
+                .get("Group")
+                .map(|value| context.document.resolve(value))
+            {
+                Some(Object::Dict(dict)) => Some(dict),
+                _ => None,
+            };
+            if let Some(group) = group.filter(|dict| {
+                dict.get_name("S")
+                    .is_some_and(|subtype| subtype == "Transparency")
+            }) {
+                let bbox_values = stream
+                    .dict
+                    .get("BBox")
+                    .map(|value| resolve_numbers(context.document, value))
+                    .unwrap_or_default();
+                let bbox = (bbox_values.len() >= 4).then(|| {
+                    [
+                        bbox_values[0],
+                        bbox_values[1],
+                        bbox_values[2],
+                        bbox_values[3],
+                    ]
+                });
+                let isolated = group
+                    .get("I")
+                    .map(|value| matches!(context.document.resolve(value), Object::Bool(true)))
+                    .unwrap_or(false);
+                let knockout = group
+                    .get("K")
+                    .map(|value| matches!(context.document.resolve(value), Object::Bool(true)))
+                    .unwrap_or(false);
+                let group_matrix = matrix.multiply(&context.state.ctm);
+                context.device.draw_transparency_group(
+                    &content,
+                    &resources,
+                    group_matrix,
+                    bbox,
+                    isolated,
+                    knockout,
+                );
+                return;
+            }
             let mut nested_state = context.state.clone();
             nested_state.ctm = matrix.multiply(&nested_state.ctm);
             context.device.save();
@@ -2342,6 +2775,18 @@ fn draw_xobject(context: &mut Context<'_>, name: &str) {
             context.device.restore();
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod text_advance_tests {
+    use super::tj_translation;
+
+    #[test]
+    fn tj_translation_respects_writing_mode_and_horizontal_scale() {
+        assert_eq!(tj_translation(false, -200.0, 40.0, 0.5), (4.0, 0.0));
+        assert_eq!(tj_translation(true, -200.0, 40.0, 0.5), (0.0, 8.0));
+        assert_eq!(tj_translation(true, 100.0, 20.0, 1.0), (0.0, -2.0));
     }
 }
 
@@ -2400,5 +2845,139 @@ mod mesh_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ink_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct StrokeCounter {
+        strokes: usize,
+        width: f64,
+    }
+
+    impl Device for StrokeCounter {
+        fn fill_path(&mut self, _path: &Path, _rule: FillRule, _color: Color, _transform: &Matrix) {
+        }
+        fn stroke_path(
+            &mut self,
+            _path: &Path,
+            style: &StrokeStyle,
+            _color: Color,
+            _transform: &Matrix,
+        ) {
+            self.strokes += 1;
+            self.width = style.width;
+        }
+        fn clip_path(&mut self, _path: &Path, _rule: FillRule, _transform: &Matrix) {}
+        fn draw_text(&mut self, _run: &TextRun) {}
+        fn draw_image(&mut self, _image: &Image, _transform: &Matrix, _fill_color: Color) {}
+    }
+
+    fn ink_pdf() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R] >>".to_owned(),
+            "<< /Type /Annot /Subtype /Ink /Rect [10 10 100 50] /C [1 0 0] /BS << /W 3 >> /InkList [[10 10 30 20 50 10] [60 40 90 30]] >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn renders_ink_annotation_strokes_without_appearance() {
+        let document = Document::open(ink_pdf()).expect("open ink pdf");
+        let pages = document.pages().expect("pages");
+        let mut device = StrokeCounter::default();
+        interpret_annotations(&document, &pages[0], &mut device).expect("interpret");
+        assert_eq!(device.strokes, 2);
+        assert_eq!(device.width, 3.0);
+    }
+}
+
+#[cfg(test)]
+mod marked_content_tests {
+    use crate::document::{Document, Page};
+    use crate::geom::{Color, Device, FillRule, Image, Matrix, Path, StrokeStyle, TextRun};
+
+    #[derive(Default)]
+    struct MarkCollector {
+        begins: Vec<(String, Option<i64>)>,
+        ends: usize,
+    }
+
+    impl Device for MarkCollector {
+        fn fill_path(&mut self, _p: &Path, _r: FillRule, _c: Color, _t: &Matrix) {}
+        fn stroke_path(&mut self, _p: &Path, _s: &StrokeStyle, _c: Color, _t: &Matrix) {}
+        fn clip_path(&mut self, _p: &Path, _r: FillRule, _t: &Matrix) {}
+        fn draw_text(&mut self, _run: &TextRun) {}
+        fn draw_image(&mut self, _i: &Image, _t: &Matrix, _c: Color) {}
+        fn begin_marked_content(&mut self, tag: &str, mcid: Option<i64>) {
+            self.begins.push((tag.to_owned(), mcid));
+        }
+        fn end_marked_content(&mut self) {
+            self.ends += 1;
+        }
+    }
+
+    fn marked_content_pdf() -> Vec<u8> {
+        let content = b"BT /P /MCID 0 BDC (Hello) Tj EMC BT /Span BMC (World) Tj EMC ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                content.len(),
+                String::from_utf8_lossy(content)
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn interprets_bdc_bmc_emc_operators() {
+        let document = Document::open(marked_content_pdf()).expect("open pdf");
+        let pages: Vec<Page> = document.pages().expect("pages");
+        let mut device = MarkCollector::default();
+        crate::content::interpret_page(&document, &pages[0], &mut device).expect("interpret");
+        assert_eq!(device.begins.len(), 2);
+        assert_eq!(device.begins[0], ("P".to_owned(), Some(0)));
+        assert_eq!(device.begins[1], ("Span".to_owned(), None));
+        assert_eq!(device.ends, 2);
     }
 }

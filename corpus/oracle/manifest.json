@@ -1,0 +1,29 @@
+{
+  "schema": "pagella-oracle/corpus@1",
+  "cases": [
+    {
+      "case_id": "smoke-docx",
+      "suite": "smoke",
+      "sha256": "auto",
+      "license": "MIT",
+      "redistributable": true,
+      "source": "corpus/smoke/docx/source.docx"
+    },
+    {
+      "case_id": "smoke-xlsx",
+      "suite": "smoke",
+      "sha256": "auto",
+      "license": "MIT",
+      "redistributable": true,
+      "source": "corpus/smoke/xlsx/source.xlsx"
+    },
+    {
+      "case_id": "smoke-pptx",
+      "suite": "smoke",
+      "sha256": "auto",
+      "license": "MIT",
+      "redistributable": true,
+      "source": "corpus/smoke/pptx/source.pptx"
+    }
+  ]
+}

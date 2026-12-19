@@ -32,7 +32,7 @@ fn top_level_help_lists_commands() {
     let text = stdout(&output);
     for command in [
         "render", "convert", "ocr", "edit", "sign", "validate", "merge", "split", "models",
-        "bench", "serve",
+        "bench", "serve", "tag", "sbom",
     ] {
         assert!(text.contains(command), "help missing `{command}`:\n{text}");
     }
@@ -130,4 +130,2117 @@ fn unimplemented_command_is_runtime_error() {
 fn unknown_command_is_usage_error() {
     let output = pagella(&["frobnicate"]);
     assert_eq!(output.status.code(), Some(2));
+}
+
+fn sample_pdf_bytes() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn edit_info_uses_incremental_save_and_reopens() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let ops = dir.join("ops.json");
+    let output = dir.join("out.pdf");
+    let original = sample_pdf_bytes();
+    std::fs::write(&input, &original).expect("write input");
+    std::fs::write(&ops, r#"{"info":{"Title":"CLI 测试","Author":"Pagella"}}"#).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input path"),
+        "--ops",
+        ops.to_str().expect("ops path"),
+        "-o",
+        output.to_str().expect("output path"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let saved = std::fs::read(&output).expect("saved output");
+    assert!(saved.starts_with(&original));
+    let reopened = pagella_pdf::Document::open(saved).expect("reopen edited pdf");
+    assert_eq!(reopened.page_count().expect("page count"), 1);
+    let info_ref = reopened.trailer.get("Info").expect("Info reference");
+    let info = reopened
+        .resolve(info_ref)
+        .as_dict_like()
+        .cloned()
+        .expect("Info dictionary");
+    assert_eq!(
+        info.get("Author").and_then(|value| value.as_bytes()),
+        Some(&b"Pagella"[..])
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_rotate_updates_page_rotation() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-rotate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let ops = dir.join("ops.json");
+    let output = dir.join("out.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    std::fs::write(&ops, r#"{"rotate":[90]}"#).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input path"),
+        "--ops",
+        ops.to_str().expect("ops path"),
+        "-o",
+        output.to_str().expect("output path"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened = pagella_pdf::Document::open(std::fs::read(&output).expect("saved output"))
+        .expect("reopen rotated pdf");
+    let pages = reopened.pages().expect("pages");
+    assert_eq!(pages[0].rotate, 90);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_pages_selects_pages() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-pages-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let ops = dir.join("ops.json");
+    let output = dir.join("out.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    std::fs::write(&ops, r#"{"pages":[1]}"#).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input path"),
+        "--ops",
+        ops.to_str().expect("ops path"),
+        "-o",
+        output.to_str().expect("output path"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened = pagella_pdf::Document::open(std::fs::read(&output).expect("saved output"))
+        .expect("reopen selected pdf");
+    assert_eq!(reopened.page_count().expect("page count"), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn merge_and_split_round_trip_pages() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-merge-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let a = dir.join("a.pdf");
+    let b = dir.join("b.pdf");
+    let merged = dir.join("merged.pdf");
+    let split_dir = dir.join("split");
+    std::fs::write(&a, sample_pdf_bytes()).expect("write a");
+    std::fs::write(&b, sample_pdf_bytes()).expect("write b");
+    let result = pagella(&[
+        "merge",
+        a.to_str().expect("a"),
+        b.to_str().expect("b"),
+        "-o",
+        merged.to_str().expect("merged"),
+    ]);
+    assert_eq!(result.status.code(), Some(0));
+    let document = pagella_pdf::Document::open(std::fs::read(&merged).expect("merged bytes"))
+        .expect("open merged");
+    assert_eq!(document.page_count().expect("count"), 2);
+    let result = pagella(&[
+        "split",
+        merged.to_str().expect("merged"),
+        "--pages",
+        "1,2",
+        "-o",
+        split_dir.to_str().expect("split dir"),
+    ]);
+    assert_eq!(result.status.code(), Some(0));
+    assert!(split_dir.join("page-1.pdf").exists());
+    assert!(split_dir.join("page-2.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn validate_basic_and_pdfa_profiles() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-validate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let basic = pagella(&[
+        "validate",
+        input.to_str().expect("input"),
+        "--profile",
+        "basic",
+    ]);
+    assert_eq!(basic.status.code(), Some(0), "stdout: {}", stdout(&basic));
+    assert!(stdout(&basic).contains("status: valid"));
+    let pdfa = pagella(&[
+        "validate",
+        input.to_str().expect("input"),
+        "--profile",
+        "pdfa",
+    ]);
+    assert_eq!(pdfa.status.code(), Some(3));
+    assert!(stdout(&pdfa).contains("pdfa.metadata"));
+    let unknown = pagella(&[
+        "validate",
+        input.to_str().expect("input"),
+        "--profile",
+        "nope",
+    ]);
+    assert_eq!(unknown.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn form_pdf_bytes() -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [10 10 110 30] /V () >>",
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn edit_form_fills_text_field() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-form-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let ops = dir.join("ops.json");
+    let output = dir.join("out.pdf");
+    std::fs::write(&input, form_pdf_bytes()).expect("write input");
+    std::fs::write(&ops, r#"{"form":{"name":"Alice"}}"#).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened =
+        pagella_pdf::Document::open(std::fs::read(&output).expect("saved")).expect("reopen");
+    let fields = pagella_write::read_form_fields(&reopened).expect("fields");
+    assert_eq!(fields[0].value, "Alice");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_inserts_pages_from_another_file() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-insert-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let source = dir.join("source.pdf");
+    let ops = dir.join("ops.json");
+    let output = dir.join("out.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    std::fs::write(&source, sample_pdf_bytes()).expect("write source");
+    std::fs::write(&ops, r#"{"insert":[{"after":0,"file":"source.pdf"}]}"#).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened =
+        pagella_pdf::Document::open(std::fs::read(&output).expect("saved")).expect("reopen");
+    assert_eq!(reopened.page_count().expect("count"), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_adds_and_deletes_annotations() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-annot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let add_ops = dir.join("add.json");
+    let update_ops = dir.join("update.json");
+    let delete_ops = dir.join("delete.json");
+    let first = dir.join("first.pdf");
+    let updated = dir.join("updated.pdf");
+    let second = dir.join("second.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    std::fs::write(
+        &add_ops,
+        r#"{"annotations":[{"action":"add","page":1,"kind":"highlight","rect":[10,20,80,32],"contents":"important"},{"action":"add","page":1,"kind":"free_text","rect":[100,40,180,70],"contents":"note here","color":[1,1,0.7]}]}"#,
+    )
+    .expect("write add ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        add_ops.to_str().expect("add ops"),
+        "-o",
+        first.to_str().expect("first"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened =
+        pagella_pdf::Document::open(std::fs::read(&first).expect("first bytes")).expect("reopen");
+    let page = reopened.get_object(3).expect("page");
+    let annots = page
+        .as_dict_like()
+        .and_then(|dict| dict.get("Annots"))
+        .map(|value| reopened.resolve(value))
+        .and_then(|object| {
+            object
+                .as_array()
+                .map(<[pagella_pdf::object::Object]>::to_vec)
+        })
+        .expect("annots");
+    assert_eq!(annots.len(), 2);
+    assert_eq!(
+        reopened
+            .resolve(&annots[1])
+            .as_dict_like()
+            .and_then(|dict| dict.get_name("Subtype")),
+        Some("FreeText")
+    );
+    std::fs::write(
+        &update_ops,
+        r#"{"annotations":[{"action":"update","page":1,"index":1,"rect":[110,45,190,75],"contents":"updated note","color":[1,1,1]}]}"#,
+    )
+    .expect("write update ops");
+    let result = pagella(&[
+        "edit",
+        first.to_str().expect("first"),
+        "--ops",
+        update_ops.to_str().expect("update ops"),
+        "-o",
+        updated.to_str().expect("updated"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened = pagella_pdf::Document::open(std::fs::read(&updated).expect("updated bytes"))
+        .expect("reopen updated");
+    let page = reopened.get_object(3).expect("page after update");
+    let annots = page
+        .as_dict_like()
+        .and_then(|dict| dict.get("Annots"))
+        .map(|value| reopened.resolve(value))
+        .and_then(|object| {
+            object
+                .as_array()
+                .map(<[pagella_pdf::object::Object]>::to_vec)
+        })
+        .expect("annots after update");
+    assert_eq!(
+        reopened
+            .resolve(&annots[1])
+            .as_dict_like()
+            .and_then(|dict| dict.get("Contents"))
+            .and_then(|value| match value {
+                pagella_pdf::object::Object::String(bytes) => {
+                    Some(String::from_utf8_lossy(bytes).into_owned())
+                }
+                _ => None,
+            }),
+        Some("updated note".to_owned())
+    );
+    std::fs::write(
+        &delete_ops,
+        r#"{"annotations":[{"action":"delete","page":1,"index":0}]}"#,
+    )
+    .expect("write delete ops");
+    let result = pagella(&[
+        "edit",
+        updated.to_str().expect("updated"),
+        "--ops",
+        delete_ops.to_str().expect("delete ops"),
+        "-o",
+        second.to_str().expect("second"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened =
+        pagella_pdf::Document::open(std::fs::read(&second).expect("second bytes")).expect("reopen");
+    let page = reopened.get_object(3).expect("page after delete");
+    let annots = page
+        .as_dict_like()
+        .and_then(|dict| dict.get("Annots"))
+        .map(|value| reopened.resolve(value))
+        .and_then(|object| {
+            object
+                .as_array()
+                .map(<[pagella_pdf::object::Object]>::to_vec)
+        })
+        .expect("annots after delete");
+    assert_eq!(annots.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_sets_and_removes_xmp_metadata() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-xmp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let set_ops = dir.join("set.json");
+    let remove_ops = dir.join("remove.json");
+    let with_xmp = dir.join("with_xmp.pdf");
+    let without_xmp = dir.join("without_xmp.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>"#;
+    let json_packet = packet.replace('"', "\\\"");
+    std::fs::write(&set_ops, format!(r#"{{"xmp":"{json_packet}"}}"#)).expect("write set ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        set_ops.to_str().expect("set ops"),
+        "-o",
+        with_xmp.to_str().expect("with xmp"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened = pagella_pdf::Document::open(std::fs::read(&with_xmp).expect("with xmp bytes"))
+        .expect("reopen");
+    let read = pagella_write::read_xmp(&reopened)
+        .expect("read xmp")
+        .expect("xmp present");
+    assert_eq!(String::from_utf8_lossy(&read), packet);
+    std::fs::write(&remove_ops, r#"{"remove_xmp":true}"#).expect("write remove ops");
+    let result = pagella(&[
+        "edit",
+        with_xmp.to_str().expect("with xmp"),
+        "--ops",
+        remove_ops.to_str().expect("remove ops"),
+        "-o",
+        without_xmp.to_str().expect("without xmp"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reopened =
+        pagella_pdf::Document::open(std::fs::read(&without_xmp).expect("without xmp bytes"))
+            .expect("reopen removed");
+    assert_eq!(
+        pagella_write::read_xmp(&reopened).expect("read removed"),
+        None
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn render_supports_png_and_raw_rgb_output() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-render-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let png_dir = dir.join("png");
+    let raw_dir = dir.join("raw");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let result = pagella(&[
+        "render",
+        input.to_str().expect("input"),
+        "-o",
+        png_dir.to_str().expect("png dir"),
+        "--dpi",
+        "72",
+        "--page",
+        "1",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let png_bytes = std::fs::read(png_dir.join("page-0001.png")).expect("png bytes");
+    let (width, height, png_rgb) = pagella_render::png::decode_rgb(&png_bytes).expect("decode png");
+
+    let result = pagella(&[
+        "render",
+        input.to_str().expect("input"),
+        "-o",
+        raw_dir.to_str().expect("raw dir"),
+        "--dpi",
+        "72",
+        "--page",
+        "1",
+        "--format",
+        "raw",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let raw_rgb = std::fs::read(raw_dir.join("page-0001.rgb")).expect("raw bytes");
+    assert_eq!(raw_rgb.len(), width * height * 3);
+    assert_eq!(raw_rgb, png_rgb);
+
+    let jpeg_dir = dir.join("jpeg");
+    let result = pagella(&[
+        "render",
+        input.to_str().expect("input"),
+        "-o",
+        jpeg_dir.to_str().expect("jpeg dir"),
+        "--dpi",
+        "72",
+        "--page",
+        "1",
+        "--format=jpeg",
+        "--quality=90",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let jpeg_bytes = std::fs::read(jpeg_dir.join("page-0001.jpg")).expect("jpeg bytes");
+    assert_eq!(&jpeg_bytes[..2], &[0xFF, 0xD8]);
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(&jpeg_bytes));
+    let decoded = decoder.decode().expect("decode jpeg");
+    let info = decoder.info().expect("jpeg info");
+    assert_eq!((info.width as usize, info.height as usize), (width, height));
+    assert_eq!(decoded.len(), width * height * 3);
+    let center = (height / 2 * width + width / 2) * 3;
+    assert!(decoded[center] > 240 && decoded[center + 1] > 240 && decoded[center + 2] > 240);
+
+    let bad = pagella(&[
+        "render",
+        input.to_str().expect("input"),
+        "-o",
+        dir.join("bad").to_str().expect("bad dir"),
+        "--format=webp",
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn two_page_content_pdf() -> Vec<u8> {
+    let page_one = b"0 0 1 rg 10 10 60 60 re f\n";
+    let page_two = b"1 0 0 rg 20 20 40 40 re f\n";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            page_one.len(),
+            String::from_utf8_lossy(page_one)
+        )
+        .into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 6 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            page_two.len(),
+            String::from_utf8_lossy(page_two)
+        )
+        .into_bytes(),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+fn render_page_rgb(document: &pagella_pdf::Document, page_index: usize) -> (usize, usize, Vec<u8>) {
+    let pages = document.pages().expect("pages");
+    let image = pagella_render::render_page(document, &pages[page_index], 72.0).expect("render");
+    (image.width, image.height, image.rgb)
+}
+
+#[test]
+fn edit_round_trip_preserves_untouched_page_pixels() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-roundtrip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let ops = dir.join("ops.json");
+    let edited = dir.join("edited.pdf");
+    std::fs::write(&input, two_page_content_pdf()).expect("write input");
+    let before = pagella_pdf::Document::open(std::fs::read(&input).expect("input bytes"))
+        .expect("open input");
+    let before_page_one = render_page_rgb(&before, 0);
+    let before_page_two = render_page_rgb(&before, 1);
+    assert!(
+        before_page_one
+            .2
+            .iter()
+            .any(|byte| *byte != before_page_one.2[0])
+    );
+
+    let ops_json = serde_json::json!({
+        "info": {"Title": "round trip"},
+        "xmp": "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"/>",
+        "annotations": [
+            {"action": "add", "page": 2, "kind": "highlight", "rect": [10, 10, 60, 60], "contents": "note"}
+        ]
+    });
+    std::fs::write(&ops, ops_json.to_string()).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "-o",
+        edited.to_str().expect("edited"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let after = pagella_pdf::Document::open(std::fs::read(&edited).expect("edited bytes"))
+        .expect("open edited");
+    assert_eq!(after.pages().expect("pages").len(), 2);
+    let after_page_one = render_page_rgb(&after, 0);
+    let after_page_two = render_page_rgb(&after, 1);
+    assert_eq!(after_page_one.0, before_page_one.0);
+    assert_eq!(after_page_one.1, before_page_one.1);
+    assert_eq!(
+        after_page_one.2, before_page_one.2,
+        "untouched page pixel diff must be 0"
+    );
+    assert_ne!(
+        after_page_two.2, before_page_two.2,
+        "edited page should re-render with annotation"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn text_pdf_bytes() -> Vec<u8> {
+    let content = b"BT /F1 12 Tf 10 20 Td (Hello) Tj ET";
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            content.len(),
+            String::from_utf8_lossy(content)
+        )
+        .into_bytes(),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for offset in offsets {
+        pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+#[test]
+fn text_command_extracts_plain_text_and_json_coordinates() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-text-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, text_pdf_bytes()).expect("write input");
+    let plain = pagella(&["text", input.to_str().expect("input")]);
+    assert_eq!(
+        plain.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert_eq!(stdout(&plain).trim(), "Hello");
+
+    let json_output = pagella(&["text", input.to_str().expect("input"), "--json"]);
+    assert_eq!(json_output.status.code(), Some(0));
+    let value: Value = serde_json::from_str(&stdout(&json_output)).expect("json");
+    assert_eq!(value["schema"], "pagella.text/v1");
+    let page = &value["pages"][0];
+    assert_eq!(page["page"], 1);
+    assert_eq!(page["width"], 200.0);
+    assert_eq!(page["height"], 100.0);
+    let span = &page["spans"][0];
+    assert_eq!(span["text"], "Hello");
+    assert_eq!(span["font"], "F1");
+    assert_eq!(span["font_size"], 12.0);
+    assert_eq!(span["baseline"], serde_json::json!([10.0, 20.0]));
+    assert_eq!(span["bbox"].as_array().expect("bbox").len(), 4);
+    assert_eq!(span["render_mode"], 0);
+
+    let page_two = pagella(&["text", input.to_str().expect("input"), "--page=2"]);
+    assert_eq!(page_two.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_adds_text_block_and_embeds_png_image() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-content-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+
+    let text_ops = dir.join("text.json");
+    std::fs::write(
+        &text_ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"World"}}"#,
+    )
+    .expect("write text ops");
+    let text_out = dir.join("text.pdf");
+    let edited = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        text_ops.to_str().expect("ops"),
+        "-o",
+        text_out.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        edited.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let extracted = pagella(&["text", text_out.to_str().expect("text pdf")]);
+    assert_eq!(extracted.status.code(), Some(0));
+    assert_eq!(stdout(&extracted).trim(), "World");
+
+    let png_path = dir.join("red.png");
+    std::fs::write(
+        &png_path,
+        pagella_render::png::encode_rgb(1, 1, &[255, 0, 0]),
+    )
+    .expect("png");
+    let image_ops = dir.join("image.json");
+    std::fs::write(
+        &image_ops,
+        r#"{"image":{"page":1,"rect":[0,0,100,100],"file":"red.png"}}"#,
+    )
+    .expect("write image ops");
+    let image_out = dir.join("image.pdf");
+    let edited = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        image_ops.to_str().expect("ops"),
+        "-o",
+        image_out.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        edited.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let document = pagella_pdf::Document::open(std::fs::read(&image_out).expect("image pdf"))
+        .expect("open image pdf");
+    let (width, height, rgb) = render_page_rgb(&document, 0);
+    assert_eq!((width, height), (100, 100));
+    let center = (50 * width + 50) * 3;
+    assert_eq!(&rgb[center..center + 3], &[255, 0, 0]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_attaches_and_detaches_embedded_files() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-attach-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let attach_ops = dir.join("attach.json");
+    let detach_ops = dir.join("detach.json");
+    let attached = dir.join("attached.pdf");
+    let detached = dir.join("detached.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("input");
+    std::fs::write(dir.join("notes.txt"), b"hello attachment").expect("notes");
+    std::fs::write(dir.join("data.bin"), [1u8, 2, 3, 4]).expect("data");
+    std::fs::write(
+        &attach_ops,
+        r#"{"attach":[{"name":"notes.txt","file":"notes.txt","description":"greeting"},{"name":"data.bin","file":"data.bin"}]}"#,
+    )
+    .expect("attach ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        attach_ops.to_str().expect("ops"),
+        "-o",
+        attached.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let document = pagella_pdf::Document::open(std::fs::read(&attached).expect("attached"))
+        .expect("open attached");
+    let list = pagella_write::list_attachments(&document).expect("list");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].name, "data.bin");
+    assert_eq!(list[0].size, 4);
+    assert_eq!(list[1].name, "notes.txt");
+    assert_eq!(list[1].description, "greeting");
+    assert_eq!(list[1].size, b"hello attachment".len());
+
+    std::fs::write(&detach_ops, r#"{"detach":["notes.txt"]}"#).expect("detach ops");
+    let result = pagella(&[
+        "edit",
+        attached.to_str().expect("input"),
+        "--ops",
+        detach_ops.to_str().expect("ops"),
+        "-o",
+        detached.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let document = pagella_pdf::Document::open(std::fs::read(&detached).expect("detached"))
+        .expect("open detached");
+    let list = pagella_write::list_attachments(&document).expect("list");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "data.bin");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in entries {
+            writer.start_file(*name, options).expect("start zip entry");
+            writer.write_all(data).expect("write zip entry");
+        }
+        writer.finish().expect("finish zip");
+    }
+    cursor.into_inner()
+}
+
+#[test]
+fn convert_docx_epub_ofd_to_pdf() {
+    let dir = std::env::temp_dir().join(format!("pagella-convert-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let docx = zip_bytes(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Converted DOCX</w:t></w:r></w:p></w:body></w:document>"#,
+        ),
+    ]);
+    let epub = zip_bytes(&[
+        (
+            "META-INF/container.xml",
+            br#"<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+        ),
+        (
+            "OEBPS/content.opf",
+            br#"<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf"><metadata><title>CLI Book</title></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+        ),
+        (
+            "OEBPS/ch1.xhtml",
+            br#"<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Converted EPUB</p></body></html>"#,
+        ),
+    ]);
+    let ofd = zip_bytes(&[
+        (
+            "OFD.xml",
+            br#"<?xml version="1.0"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>"#,
+        ),
+        (
+            "Doc_0/Document.xml",
+            br#"<?xml version="1.0"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>"#,
+        ),
+        (
+            "Doc_0/Pages/Page_0/Content.xml",
+            br#"<?xml version="1.0"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content><ofd:Layer><ofd:TextObject ID="2" Boundary="10 20 80 12" Size="12"><ofd:TextCode X="10" Y="32">Converted OFD</ofd:TextCode></ofd:TextObject></ofd:Layer></ofd:Content></ofd:Page>"#,
+        ),
+    ]);
+
+    for (name, data, marker) in [
+        ("sample.docx", docx, "Converted DOCX"),
+        ("sample.epub", epub, "Converted EPUB"),
+        ("sample.ofd", ofd, "Converted OFD"),
+    ] {
+        let input = dir.join(name);
+        let output = dir.join(format!("{name}.pdf"));
+        std::fs::write(&input, data).expect("write input");
+        let result = pagella(&[
+            "convert",
+            input.to_str().expect("input"),
+            "-o",
+            output.to_str().expect("output"),
+        ]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "convert {name} stderr: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let pdf = std::fs::read(&output).expect("read pdf");
+        assert!(pdf.starts_with(b"%PDF-1.4\n"));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains(marker), "missing {marker} in {name} PDF");
+        let parsed = pagella_pdf::Document::open(pdf).expect("parse converted pdf");
+        assert!(!parsed.pages().expect("pages").is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_embeds_media_image_as_pdf_xobject() {
+    const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let dir = std::env::temp_dir().join(format!("pagella-convert-image-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let docx = zip_bytes(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Image doc</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Pic" descr="Tiny"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#,
+        ),
+        ("word/media/pic.png", TINY_PNG),
+    ]);
+    let input = dir.join("image.docx");
+    let output = dir.join("image.pdf");
+    std::fs::write(&input, docx).expect("write input");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "convert image docx stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf = std::fs::read(&output).expect("read pdf");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/XObject << /Im1"));
+    assert!(text.contains("/Subtype /Image"));
+    assert!(text.contains("/Im1 Do"));
+    let parsed = pagella_pdf::Document::open(pdf).expect("parse converted pdf");
+    assert_eq!(parsed.pages().expect("pages").len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn math_latex_writes_formula_pdf_with_primitives() {
+    let dir = std::env::temp_dir().join(format!("pagella-math-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let output = dir.join("formula.pdf");
+    let result = pagella(&[
+        "math",
+        r"\frac{a}{b}",
+        "-o",
+        output.to_str().expect("output"),
+        "--math",
+        "latex",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "math stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf = std::fs::read(&output).expect("read formula pdf");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("(a) Tj"), "missing numerator in {text}");
+    assert!(text.contains("(b) Tj"), "missing denominator in {text}");
+    assert!(text.contains(" l S Q"), "missing fraction line in {text}");
+    let parsed = pagella_pdf::Document::open(pdf).expect("parse formula pdf");
+    assert_eq!(parsed.pages().expect("pages").len(), 1);
+    let bad = pagella(&[
+        "math",
+        r"\frac{a}{b}",
+        "-o",
+        output.to_str().expect("output"),
+        "--math",
+        "bad",
+    ]);
+    assert_ne!(bad.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn models_pull_verifies_hash_and_populates_cache() {
+    let dir = std::env::temp_dir().join(format!("pagella-models-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let source = dir.join("demo.bin");
+    std::fs::write(&source, b"abc").expect("write source");
+    let manifest = dir.join("manifest.tsv");
+    std::fs::write(
+        &manifest,
+        "demo\tdemo.bin\tba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\t3\tMIT\n",
+    )
+    .expect("write manifest");
+    let cache = dir.join("cache");
+    let result = pagella(&[
+        "models",
+        "pull",
+        "demo",
+        "--manifest",
+        manifest.to_str().expect("manifest"),
+        "--cache-dir",
+        cache.to_str().expect("cache"),
+        "--source",
+        source.to_str().expect("source"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "models pull stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        std::fs::read(cache.join("demo.bin")).expect("cached"),
+        b"abc"
+    );
+    assert!(stdout(&result).contains("demo.bin"));
+    let bad_manifest = dir.join("bad.tsv");
+    std::fs::write(
+        &bad_manifest,
+        "demo\tdemo.bin\t0000000000000000000000000000000000000000000000000000000000000000\t3\tMIT\n",
+    )
+    .expect("write bad manifest");
+    let bad = pagella(&[
+        "models",
+        "pull",
+        "demo",
+        "--manifest",
+        bad_manifest.to_str().expect("manifest"),
+        "--cache-dir",
+        cache.to_str().expect("cache"),
+        "--source",
+        source.to_str().expect("source"),
+    ]);
+    assert_ne!(bad.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ocr_json_fixture_writes_markdown_with_coordinates() {
+    let dir = std::env::temp_dir().join(format!("pagella-ocr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let input = dir.join("ocr.json");
+    std::fs::write(
+        &input,
+        r#"{
+            "width": 595.0,
+            "height": 842.0,
+            "blocks": [
+                {"kind":"text","bbox":[10,10,100,20],"lines":[{"text":"你好世界","bbox":[10,10,100,20],"font_size":12}]},
+                {"kind":"formula","bbox":[10,40,100,20],"text":"a^2+b^2","display":true},
+                {"kind":"table","bbox":[10,80,200,40],"rows":1,"columns":2,"lines":[
+                    {"text":"列一","bbox":[10,80,40,12]},
+                    {"text":"列二","bbox":[80,80,40,12]}
+                ]}
+            ]
+        }"#,
+    )
+    .expect("write input");
+    let output = dir.join("out.md");
+    let result = pagella(&[
+        "ocr",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+        "--coordinates",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "ocr stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let markdown = std::fs::read_to_string(&output).expect("read markdown");
+    assert!(markdown.contains("你好世界"));
+    assert!(markdown.contains("$$\na^2+b^2\n$$"));
+    assert!(markdown.contains("| 列一 | 列二 |"));
+    assert!(markdown.contains("<!-- bbox: 10,10,100,20 -->"));
+    let pdf = dir.join("scan.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").expect("write pdf");
+    let unsupported = pagella(&[
+        "ocr",
+        pdf.to_str().expect("pdf"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_ne!(unsupported.status.code(), Some(0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_ocr_json_to_pdf_preserves_text_and_formula() {
+    let dir = std::env::temp_dir().join(format!("pagella-convert-ocr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let input = dir.join("ocr.json");
+    std::fs::write(
+        &input,
+        r#"{
+            "width": 595.0,
+            "height": 842.0,
+            "blocks": [
+                {"kind":"text","bbox":[72,72,300,20],"lines":[{"text":"OCR PDF","bbox":[72,72,300,20],"font_size":12}]},
+                {"kind":"formula","bbox":[72,110,100,20],"text":"a","display":true}
+            ]
+        }"#,
+    )
+    .expect("write json");
+    let output = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "convert OCR stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf = std::fs::read(&output).expect("read pdf");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("OCR PDF"), "missing OCR text in PDF");
+    assert!(text.contains("(a) Tj"), "missing OCR formula in PDF");
+    let parsed = pagella_pdf::Document::open(pdf).expect("parse converted pdf");
+    assert_eq!(parsed.pages().expect("pages").len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edit_replaces_existing_text_bytes() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-replace-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let add_ops = dir.join("add.json");
+    std::fs::write(
+        &add_ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"Hello"}}"#,
+    )
+    .expect("add ops");
+    let added = dir.join("added.pdf");
+    let edited = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        add_ops.to_str().expect("ops"),
+        "-o",
+        added.to_str().expect("out"),
+    ]);
+    assert_eq!(edited.status.code(), Some(0));
+    let replace_ops = dir.join("replace.json");
+    std::fs::write(
+        &replace_ops,
+        r#"{"replace_text":{"page":1,"target":"Hello","replacement":"World"}}"#,
+    )
+    .expect("replace ops");
+    let replaced = dir.join("replaced.pdf");
+    let edited = pagella(&[
+        "edit",
+        added.to_str().expect("input"),
+        "--ops",
+        replace_ops.to_str().expect("ops"),
+        "-o",
+        replaced.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        edited.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&edited.stderr)
+    );
+    let extracted = pagella(&["text", replaced.to_str().expect("pdf")]);
+    assert_eq!(extracted.status.code(), Some(0));
+    assert_eq!(stdout(&extracted).trim(), "World");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_reflow_error_rejects_overflowing_replacement() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-reflow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let add_ops = dir.join("add.json");
+    std::fs::write(
+        &add_ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"Hello"}}"#,
+    )
+    .expect("add ops");
+    let added = dir.join("added.pdf");
+    assert_eq!(
+        pagella(&[
+            "edit",
+            input.to_str().expect("input"),
+            "--ops",
+            add_ops.to_str().expect("ops"),
+            "-o",
+            added.to_str().expect("out"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let ops = dir.join("replace.json");
+    std::fs::write(
+        &ops,
+        format!(
+            "{{\"replace_text\":{{\"page\":1,\"target\":\"Hello\",\"replacement\":\"{}\"}}}}",
+            "W".repeat(100)
+        ),
+    )
+    .expect("replace ops");
+    let output = dir.join("out.pdf");
+    let rejected = pagella(&[
+        "edit",
+        added.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "--reflow",
+        "error",
+        "-o",
+        output.to_str().expect("out"),
+    ]);
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("exceeds available width"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ocr_pdf_uses_embedded_text_when_no_recognition_model() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-ocr-pdf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("input pdf");
+    let ops = dir.join("ops.json");
+    std::fs::write(
+        &ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"Hello PDF OCR"}}"#,
+    )
+    .expect("ops");
+    let edited = dir.join("edited.pdf");
+    assert_eq!(
+        pagella(&[
+            "edit",
+            input.to_str().expect("input"),
+            "--ops",
+            ops.to_str().expect("ops"),
+            "-o",
+            edited.to_str().expect("out"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let output = dir.join("out.md");
+    let result = pagella(&[
+        "ocr",
+        edited.to_str().expect("pdf"),
+        "-o",
+        output.to_str().expect("md"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let markdown = std::fs::read_to_string(&output).expect("markdown");
+    assert!(markdown.contains("Hello PDF OCR"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn convert_pdf_uses_embedded_text_through_ocr_to_ir() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-convert-pdf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("input pdf");
+    let ops = dir.join("ops.json");
+    std::fs::write(
+        &ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"PDF"}}"#,
+    )
+    .expect("ops");
+    let edited = dir.join("edited.pdf");
+    assert_eq!(
+        pagella(&[
+            "edit",
+            input.to_str().expect("input"),
+            "--ops",
+            ops.to_str().expect("ops"),
+            "-o",
+            edited.to_str().expect("out"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let output = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        edited.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let extracted = pagella(&["text", output.to_str().expect("pdf")]);
+    assert_eq!(extracted.status.code(), Some(0));
+    assert_eq!(stdout(&extracted).trim(), "PDF");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bench_ocr_suite_outputs_json_report() {
+    let list = pagella(&["bench", "--list"]);
+    assert_eq!(list.status.code(), Some(0));
+    assert!(stdout(&list).lines().any(|line| line == "ocr"));
+
+    let report = pagella(&["bench", "--suite", "ocr", "--json"]);
+    assert_eq!(
+        report.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&report).trim()).expect("bench JSON");
+    assert_eq!(value["suite"], "ocr");
+    assert_eq!(value["cases"].as_array().expect("cases").len(), 5);
+    assert_eq!(value["metrics"][1]["name"], "cases_passed");
+    assert_eq!(value["metrics"][1]["value"], 5.0);
+}
+
+#[test]
+fn edit_removes_existing_text_bytes() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-remove-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let add_ops = dir.join("add.json");
+    std::fs::write(
+        &add_ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"Remove"}}"#,
+    )
+    .expect("add ops");
+    let added = dir.join("added.pdf");
+    assert_eq!(
+        pagella(&[
+            "edit",
+            input.to_str().expect("input"),
+            "--ops",
+            add_ops.to_str().expect("ops"),
+            "-o",
+            added.to_str().expect("out"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let ops = dir.join("remove.json");
+    std::fs::write(&ops, r#"{"remove_text":{"page":1,"target":"Remove"}}"#).expect("remove ops");
+    let output = dir.join("out.pdf");
+    let result = pagella(&[
+        "edit",
+        added.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "-o",
+        output.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let extracted = pagella(&["text", output.to_str().expect("pdf")]);
+    assert_eq!(extracted.status.code(), Some(0));
+    assert_eq!(stdout(&extracted).trim(), "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn models_verify_rechecks_cached_model_and_prints_license() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-verify-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let source = dir.join("demo.bin");
+    std::fs::write(&source, b"abc").expect("source");
+    let manifest = dir.join("manifest.tsv");
+    std::fs::write(
+        &manifest,
+        format!(
+            "demo\tdemo.bin\t{}\t3\tMIT\t{}\n",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            source.display()
+        ),
+    )
+    .expect("manifest");
+    let cache = dir.join("cache");
+    let pulled = pagella(&[
+        "models",
+        "pull",
+        "demo",
+        "--manifest",
+        manifest.to_str().expect("manifest"),
+        "--cache-dir",
+        cache.to_str().expect("cache"),
+    ]);
+    assert_eq!(pulled.status.code(), Some(0));
+    let verified = pagella(&[
+        "models",
+        "verify",
+        "demo",
+        "--manifest",
+        manifest.to_str().expect("manifest"),
+        "--cache-dir",
+        cache.to_str().expect("cache"),
+    ]);
+    assert_eq!(verified.status.code(), Some(0));
+    assert!(stdout(&verified).contains("license=MIT"));
+    std::fs::write(cache.join("demo.bin"), b"bad").expect("corrupt cache");
+    let failed = pagella(&[
+        "models",
+        "verify",
+        "demo",
+        "--manifest",
+        manifest.to_str().expect("manifest"),
+        "--cache-dir",
+        cache.to_str().expect("cache"),
+    ]);
+    assert_eq!(failed.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_reflow_shrink_fits_overflowing_replacement() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-shrink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let add_ops = dir.join("add.json");
+    std::fs::write(
+        &add_ops,
+        r#"{"text_block":{"page":1,"position":[70,20],"size":12,"text":"Hi"}}"#,
+    )
+    .expect("add ops");
+    let added = dir.join("added.pdf");
+    assert_eq!(
+        pagella(&[
+            "edit",
+            input.to_str().expect("input"),
+            "--ops",
+            add_ops.to_str().expect("ops"),
+            "-o",
+            added.to_str().expect("out"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let ops = dir.join("replace.json");
+    std::fs::write(
+        &ops,
+        r#"{"replace_text":{"page":1,"target":"Hi","replacement":"Longer text"}}"#,
+    )
+    .expect("replace ops");
+    let output = dir.join("out.pdf");
+    let result = pagella(&[
+        "edit",
+        added.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "--reflow",
+        "shrink",
+        "-o",
+        output.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let extracted = pagella(&["text", output.to_str().expect("pdf")]);
+    let text = stdout(&extracted);
+    assert!(text.contains("Longer text"), "text: {text}");
+    assert!(!text.contains("Hi"), "text: {text}");
+    let bytes = std::fs::read(&output).expect("read output");
+    let content = String::from_utf8_lossy(&bytes);
+    let smallest_size = content
+        .split(" Tf")
+        .filter_map(|part| part.split_whitespace().last())
+        .filter_map(|token| token.parse::<f64>().ok())
+        .fold(f64::INFINITY, f64::min);
+    assert!(smallest_size < 8.0, "font sizes did not shrink: {content}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn models_inspect_prints_gguf_tensors_and_metadata() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-inspect-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let tensors = vec![pagella_understand::gguf::GgufTensor {
+        name: "layers.0.weight".to_owned(),
+        dims: vec![2, 3],
+        data: vec![0.0; 6],
+    }];
+    let source = dir.join("demo.gguf");
+    std::fs::write(
+        &source,
+        pagella_understand::gguf::write_gguf_f32_multi(&tensors).expect("gguf"),
+    )
+    .expect("source");
+    let digest = pagella_understand::models::sha256_hex(&std::fs::read(&source).expect("read"));
+    let manifest = dir.join("manifest.tsv");
+    std::fs::write(
+        &manifest,
+        format!(
+            "demo\tdemo.gguf\t{digest}\t{}\tApache-2.0\t{}\n",
+            source.metadata().expect("meta").len(),
+            source.display()
+        ),
+    )
+    .expect("manifest");
+    let cache = dir.join("cache");
+    assert_eq!(
+        pagella(&[
+            "models",
+            "pull",
+            "demo",
+            "--manifest",
+            manifest.to_str().expect("manifest"),
+            "--cache-dir",
+            cache.to_str().expect("cache"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let result = pagella(&[
+        "models",
+        "inspect",
+        "demo",
+        "--manifest",
+        manifest.to_str().expect("manifest"),
+        "--cache-dir",
+        cache.to_str().expect("cache"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let out = stdout(&result);
+    assert!(out.contains("license=Apache-2.0"));
+    assert!(out.contains("TENSOR layers.0.weight 2x3"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn edit_random_ops_do_not_panic_and_keep_output_readable() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-fuzz-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let base = dir.join("base.pdf");
+    std::fs::write(&base, sample_pdf_bytes()).expect("base pdf");
+    let add_ops = dir.join("add.json");
+    std::fs::write(
+        &add_ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"Fuzz"}}"#,
+    )
+    .expect("add ops");
+    let seeded = dir.join("seeded.pdf");
+    assert_eq!(
+        pagella(&[
+            "edit",
+            base.to_str().expect("base"),
+            "--ops",
+            add_ops.to_str().expect("ops"),
+            "-o",
+            seeded.to_str().expect("out"),
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let ops_templates = [
+        r#"{"info":{"Title":"Fuzz"}}"#,
+        r#"{"remove_info":["Title"]}"#,
+        r#"{"rotate":[90,null]}"#,
+        r#"{"pages":[1]}"#,
+        r#"{"text_block":{"page":1,"position":[12,24],"size":9,"text":"Random"}}"#,
+        r#"{"remove_text":{"page":1,"target":"Fuzz"}}"#,
+        r#"{"replace_text":{"page":1,"target":"Fuzz","replacement":"Fuzz2"}}"#,
+        r#"{"form":{}}"#,
+        r#"{"xmp":{"dc:title":"Fuzz"}}"#,
+    ];
+    let mut state = 0x9E37_79B9u64;
+    for case in 0..18usize {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let template = ops_templates[(state as usize) % ops_templates.len()];
+        let ops = dir.join(format!("ops-{case}.json"));
+        std::fs::write(&ops, template).expect("ops");
+        let output = dir.join(format!("out-{case}.pdf"));
+        let result = pagella(&[
+            "edit",
+            seeded.to_str().expect("input"),
+            "--ops",
+            ops.to_str().expect("ops"),
+            "-o",
+            output.to_str().expect("out"),
+        ]);
+        let code = result.status.code();
+        assert_ne!(code, Some(101), "case {case} panicked: {template}");
+        if code == Some(0) {
+            let extracted = pagella(&["text", output.to_str().expect("pdf")]);
+            assert_eq!(
+                extracted.status.code(),
+                Some(0),
+                "case {case} produced unreadable PDF: {template}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn oracle_suite_and_manifest_cli_work() {
+    let list = pagella(&["oracle", "list"]);
+    assert_eq!(list.status.code(), Some(0));
+    assert!(stdout(&list).lines().any(|line| line == "smoke"));
+
+    let first = pagella(&["oracle", "run", "--suite", "smoke", "--json"]);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = pagella(&["oracle", "run", "--suite", "smoke", "--json"]);
+    assert_eq!(stdout(&first), stdout(&second));
+    let reports: serde_json::Value =
+        serde_json::from_str(stdout(&first).trim()).expect("oracle reports");
+    let reports = reports.as_array().expect("report array");
+    assert_eq!(reports.len(), 3);
+    assert_eq!(reports[0]["schema"], "pagella-oracle/report@1");
+    assert_eq!(reports[0]["verdict"], "pass");
+
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root")
+        .join("corpus/oracle/manifest.json");
+    let verified = pagella(&[
+        "oracle",
+        "verify",
+        "--case",
+        "smoke-docx",
+        "--manifest",
+        manifest.to_str().expect("manifest"),
+        "--json",
+    ]);
+    assert_eq!(verified.status.code(), Some(0));
+    assert!(stdout(&verified).contains("\"case_id\":\"smoke-docx\""));
+}
+
+#[test]
+fn oracle_office_suite_reads_corpus_artifacts() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let result = pagella(&[
+        "oracle",
+        "run",
+        "--suite",
+        "office",
+        "--json",
+        "--corpus",
+        root.join("corpus").to_str().expect("corpus"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reports: serde_json::Value =
+        serde_json::from_str(stdout(&result).trim()).expect("office reports");
+    let reports = reports.as_array().expect("array");
+    assert_eq!(reports.len(), 3);
+    assert!(
+        reports
+            .iter()
+            .all(|report| report["suite"] == "office" && report["verdict"] == "pass")
+    );
+}
+
+#[test]
+fn corpus_verification_script_checks_manifest() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let output = std::process::Command::new("bash")
+        .arg(root.join("scripts/verify_corpus.sh"))
+        .env("PAGELLA_BIN", env!("CARGO_BIN_EXE_pagella"))
+        .output()
+        .expect("run verify corpus script");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout_text = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout_text.contains("ok smoke-docx"));
+    assert!(stdout_text.contains("ok smoke-xlsx"));
+    assert!(stdout_text.contains("ok smoke-pptx"));
+}
+
+#[test]
+fn oracle_office_suite_can_use_external_script() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let dir = std::env::temp_dir().join(format!("pagella-oracle-script-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let script = dir.join("oracle.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' '{\"metrics\":{\"structural_pages\":1,\"geometry_max_delta\":0.0,\"pixel_ssim\":1.0}}'\n",
+    )
+    .expect("script");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&script).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+    }
+    let result = pagella(&[
+        "oracle",
+        "run",
+        "--suite",
+        "office",
+        "--json",
+        "--corpus",
+        root.join("corpus").to_str().expect("corpus"),
+        "--script",
+        script.to_str().expect("script"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reports: serde_json::Value =
+        serde_json::from_str(stdout(&result).trim()).expect("script reports");
+    assert_eq!(reports.as_array().expect("array").len(), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn oracle_baseline_renders_markdown_table() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let result = pagella(&[
+        "oracle",
+        "baseline",
+        "--baseline",
+        root.join("corpus/oracle/baseline-smoke.json")
+            .to_str()
+            .expect("baseline"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let table = stdout(&result);
+    assert!(table.starts_with("| App | Suite | Case |"));
+    assert!(table.contains("| smoke-fixture | smoke | smoke-docx |"));
+    assert_eq!(table.lines().count(), 5);
+}
+
+#[test]
+fn tag_command_adds_pdfua_structure_and_language() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-tag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let output = dir.join("out.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let result = pagella(&[
+        "tag",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+        "--lang",
+        "en-US",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stdout: {} stderr: {}",
+        stdout(&result),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(stdout(&result).contains("lang=en-US"));
+    let validate = pagella(&[
+        "validate",
+        output.to_str().expect("output"),
+        "--profile",
+        "pdfua",
+    ]);
+    let report = stdout(&validate);
+    assert!(!report.contains("pdfua.structure"), "report: {report}");
+    let missing = pagella(&["tag", input.to_str().expect("input")]);
+    assert_eq!(missing.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn serve_rejects_invalid_port() {
+    let output = pagella(&["serve", "--port", "not-a-number"]);
+    assert_eq!(output.status.code(), Some(2));
+    let help = pagella(&["serve", "--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(stdout(&help).contains("--port <port>"));
+}
+
+#[test]
+fn oracle_diff_emits_unified_json_and_score_row() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-oracle-diff-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let golden = dir.join("golden.json");
+    let actual = dir.join("actual.json");
+    std::fs::write(&golden, r#"{"pages":[{"lines":[{"y":10.0,"text":"a"}]}]}"#)
+        .expect("write golden");
+    std::fs::write(&actual, r#"{"pages":[{"lines":[{"y":12.0,"text":"a"}]}]}"#)
+        .expect("write actual");
+    let json = pagella(&[
+        "oracle",
+        "diff",
+        "--kind",
+        "docx",
+        "--golden",
+        golden.to_str().expect("golden"),
+        "--actual",
+        actual.to_str().expect("actual"),
+        "--json",
+    ]);
+    assert_eq!(json.status.code(), Some(0));
+    let value: Value = serde_json::from_str(&stdout(&json)).expect("json report");
+    assert_eq!(value["schema"], "pagella-oracle/diff@1");
+    assert_eq!(value["metrics"]["line_y_max_delta"], 2.0);
+    let row = pagella(&[
+        "oracle",
+        "diff",
+        "--kind",
+        "docx",
+        "--golden",
+        golden.to_str().expect("golden"),
+        "--actual",
+        actual.to_str().expect("actual"),
+    ]);
+    assert_eq!(row.status.code(), Some(0));
+    assert!(stdout(&row).starts_with("| docx |"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sbom_command_generates_cyclonedx_json() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let dir = std::env::temp_dir().join(format!("pagella-cli-sbom-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let output = dir.join("bom.json");
+    let result = pagella(&[
+        "sbom",
+        "--lock",
+        root.join("Cargo.lock").to_str().expect("lock"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bom: Value =
+        serde_json::from_slice(&std::fs::read(&output).expect("read bom")).expect("parse bom");
+    assert_eq!(bom["bomFormat"], "CycloneDX");
+    assert!(bom["components"].as_array().is_some_and(|c| c.len() > 50));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn diff_command_reports_regions_and_heatmap() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-diff-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let reference_path = dir.join("ref.png");
+    let actual_path = dir.join("act.png");
+    let width = 16usize;
+    let height = 16usize;
+    let reference = vec![100u8; width * height * 3];
+    let mut actual = reference.clone();
+    for y in 0..2usize {
+        for x in 0..2usize {
+            let index = (y * width + x) * 3;
+            actual[index] = 255;
+        }
+    }
+    std::fs::write(
+        &reference_path,
+        pagella_render::png::encode_rgb(width, height, &reference),
+    )
+    .expect("write ref");
+    std::fs::write(
+        &actual_path,
+        pagella_render::png::encode_rgb(width, height, &actual),
+    )
+    .expect("write act");
+    let result = pagella(&[
+        "diff",
+        reference_path.to_str().expect("ref"),
+        actual_path.to_str().expect("act"),
+        "--regions",
+        "--heatmap",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        stdout.contains("region x0=0 y0=0 x1=1 y1=1 pixels=4"),
+        "{stdout}"
+    );
+    assert!(stdout.contains('░'), "heatmap line present: {stdout}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn adr_files_cover_recorded_decisions() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let adr = root.join("docs/adr");
+    for name in [
+        "0001-rust.md",
+        "0002-license.md",
+        "0009-versioning.md",
+        "0010-xlsx-in-core.md",
+        "0011-oracle-schema.md",
+        "0012-pdfua-dss.md",
+        "0003-ffi-boundary.md",
+        "0004-raster-backend.md",
+        "0005-hayro.md",
+        "0006-model-sources.md",
+        "0007-metric-fonts.md",
+        "0008-wasm-bindings.md",
+    ] {
+        let path = adr.join(name);
+        assert!(path.is_file(), "missing ADR {}", path.display());
+        let content = std::fs::read_to_string(&path).expect("read ADR");
+        assert!(content.contains("## Context") && content.contains("## Decision"));
+    }
+}
+
+#[test]
+fn docs_site_links_resolve() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let index = std::fs::read_to_string(root.join("docs/index.md")).expect("docs index");
+    assert!(index.contains("quickstart.md") && index.contains("api.md"));
+    for page in [
+        "docs/quickstart.md",
+        "docs/api.md",
+        "docs/ir.md",
+        "docs/oracle.md",
+        "docs/adr/README.md",
+    ] {
+        assert!(root.join(page).is_file(), "missing docs page {page}");
+    }
+    let pages =
+        std::fs::read_to_string(root.join(".github/workflows/pages.yml")).expect("pages workflow");
+    assert!(pages.contains("actions/deploy-pages@v4"));
+    assert!(pages.contains("path: docs"));
+    let competitive =
+        std::fs::read_to_string(root.join("docs/competitive.md")).expect("competitive review");
+    assert!(competitive.contains("smoke") && competitive.contains("pdf-render"));
+    assert!(competitive.contains("决策点"));
 }

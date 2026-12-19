@@ -19,6 +19,8 @@ md5.workspace = true
 aes.workspace = true
 cbc.workspace = true
 cipher.workspace = true
+encoding_rs.workspace = true
+pagella-ir.workspace = true
 
 [lints]
 workspace = true

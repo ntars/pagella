@@ -1,8 +1,1910 @@
-//! Pagella DOCX crate — **M0 skeleton**.
-//!
-//! WordprocessingML reading lands in M3.
+//! Pagella DOCX crate — WordprocessingML package reading and basic IR conversion.
 
 #![forbid(unsafe_code)]
 
+use pagella_ir::{
+    Block, BlockKind, Color, Document as IrDocument, FormulaNode, FormulaSource, Glyph, Line, Page,
+    Point, Rect, ResourceKind, ResourceRef, Style,
+};
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+
+pub mod write;
+
 /// Human-readable status of the DOCX crate.
-pub const DOCX_STATUS: &str = "M0 skeleton (read in M3)";
+pub const DOCX_STATUS: &str = "M3 in progress: ZIP package, styles inheritance, and paragraph IR";
+
+/// Errors returned while reading a DOCX package or converting it to IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocxError {
+    /// The ZIP container could not be opened or an entry failed to read.
+    Zip(String),
+    /// A required package part was missing.
+    MissingPart(String),
+    /// A text part was not valid UTF-8.
+    Encoding(String),
+    /// An XML part could not be parsed.
+    Xml(String),
+    /// The main document XML had no body element.
+    MissingBody,
+    /// A package part could not be written.
+    Write(String),
+}
+
+impl core::fmt::Display for DocxError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Zip(error) => write!(f, "DOCX zip error: {error}"),
+            Self::MissingPart(part) => write!(f, "DOCX package is missing required part: {part}"),
+            Self::Encoding(error) => write!(f, "DOCX text part is not UTF-8: {error}"),
+            Self::Xml(error) => write!(f, "DOCX XML error: {error}"),
+            Self::MissingBody => f.write_str("DOCX document.xml has no w:body element"),
+            Self::Write(error) => write!(f, "DOCX write error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for DocxError {}
+
+/// Warning produced while converting DOCX content into IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocxWarning {
+    /// An unsupported direct element was skipped in `w:body` while preserving
+    /// the surrounding document.
+    UnknownBodyElement(String),
+    /// An unsupported child element inside a `w:r` run was skipped.
+    UnsupportedRunChild(String),
+}
+
+/// One auxiliary WordprocessingML part (header, footer, footnote, endnote, or comment).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocxPart {
+    /// Part path inside the ZIP package.
+    pub name: String,
+    /// Raw XML text of the part.
+    pub xml: String,
+}
+
+/// The minimal OPC package parts needed by the DOCX reader.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocxPackage {
+    /// `[Content_Types].xml` text.
+    pub content_types: String,
+    /// `_rels/.rels` relationship text.
+    pub rels: String,
+    /// `word/document.xml` main document text.
+    pub document_xml: String,
+    /// Optional `word/styles.xml` text.
+    pub styles_xml: Option<String>,
+    /// Optional `word/numbering.xml` text.
+    pub numbering_xml: Option<String>,
+    /// Optional `word/theme/theme1.xml` text.
+    pub theme_xml: Option<String>,
+    /// Optional `word/_rels/document.xml.rels` text.
+    pub document_rels_xml: Option<String>,
+    /// Header parts discovered under `word/header*.xml`.
+    pub headers: Vec<DocxPart>,
+    /// Footer parts discovered under `word/footer*.xml`.
+    pub footers: Vec<DocxPart>,
+    /// Footnote part (`word/footnotes.xml`) when present.
+    pub footnotes: Option<DocxPart>,
+    /// Endnote part (`word/endnotes.xml`) when present.
+    pub endnotes: Option<DocxPart>,
+    /// Comment part (`word/comments.xml`) when present.
+    pub comments: Option<DocxPart>,
+    /// Binary media parts keyed by package path (for example `word/media/pic.png`).
+    pub media: HashMap<String, Vec<u8>>,
+}
+
+impl DocxPackage {
+    /// Parses a DOCX package from ZIP bytes.
+    pub fn parse(bytes: &[u8]) -> Result<Self, DocxError> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|error| DocxError::Zip(error.to_string()))?;
+        let content_types = read_part(&mut archive, "[Content_Types].xml")?;
+        let rels = read_part(&mut archive, "_rels/.rels")?;
+        let document_xml = read_part(&mut archive, "word/document.xml")?;
+        let styles_xml = read_optional_part(&mut archive, "word/styles.xml")?;
+        let numbering_xml = read_optional_part(&mut archive, "word/numbering.xml")?;
+        let theme_xml = read_optional_part(&mut archive, "word/theme/theme1.xml")?;
+        let document_rels_xml = read_optional_part(&mut archive, "word/_rels/document.xml.rels")?;
+        let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        let mut headers = Vec::new();
+        let mut footers = Vec::new();
+        for name in &names {
+            if name.starts_with("word/header") && name.ends_with(".xml") {
+                headers.push(DocxPart {
+                    name: name.clone(),
+                    xml: read_part(&mut archive, name)?,
+                });
+            } else if name.starts_with("word/footer") && name.ends_with(".xml") {
+                footers.push(DocxPart {
+                    name: name.clone(),
+                    xml: read_part(&mut archive, name)?,
+                });
+            }
+        }
+        headers.sort_by(|left, right| left.name.cmp(&right.name));
+        footers.sort_by(|left, right| left.name.cmp(&right.name));
+        let read_named_part = |archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str| {
+            read_optional_part(archive, name)
+        };
+        let footnotes = read_named_part(&mut archive, "word/footnotes.xml")?.map(|xml| DocxPart {
+            name: "word/footnotes.xml".to_owned(),
+            xml,
+        });
+        let endnotes = read_named_part(&mut archive, "word/endnotes.xml")?.map(|xml| DocxPart {
+            name: "word/endnotes.xml".to_owned(),
+            xml,
+        });
+        let comments = read_named_part(&mut archive, "word/comments.xml")?.map(|xml| DocxPart {
+            name: "word/comments.xml".to_owned(),
+            xml,
+        });
+        let mut media = HashMap::new();
+        for name in &names {
+            if name.starts_with("word/media/") {
+                media.insert(name.clone(), read_binary_part(&mut archive, name)?);
+            }
+        }
+        Ok(Self {
+            content_types,
+            rels,
+            document_xml,
+            styles_xml,
+            numbering_xml,
+            theme_xml,
+            document_rels_xml,
+            headers,
+            footers,
+            footnotes,
+            endnotes,
+            comments,
+            media,
+        })
+    }
+
+    /// Extracts paragraph text from headers, footers, footnotes, endnotes, and comments.
+    #[must_use]
+    pub fn auxiliary_paragraphs(&self) -> Vec<(String, String)> {
+        let mut paragraphs = Vec::new();
+        let parts = self
+            .headers
+            .iter()
+            .chain(self.footers.iter())
+            .chain(self.footnotes.iter())
+            .chain(self.endnotes.iter())
+            .chain(self.comments.iter());
+        for part in parts {
+            let Ok(xml) = roxmltree::Document::parse(&part.xml) else {
+                continue;
+            };
+            for paragraph in xml
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "p")
+            {
+                let text = paragraph
+                    .descendants()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                    .filter_map(|node| node.text())
+                    .collect::<String>();
+                if !text.is_empty() {
+                    paragraphs.push((part.name.clone(), text));
+                }
+            }
+        }
+        paragraphs
+    }
+}
+
+fn read_part(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> Result<String, DocxError> {
+    let mut entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => {
+            return Err(DocxError::MissingPart(name.to_owned()));
+        }
+        Err(error) => return Err(DocxError::Zip(error.to_string())),
+    };
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| DocxError::Zip(error.to_string()))?;
+    String::from_utf8(bytes).map_err(|error| DocxError::Encoding(error.to_string()))
+}
+
+fn read_binary_part(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> Result<Vec<u8>, DocxError> {
+    let mut entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => {
+            return Err(DocxError::MissingPart(name.to_owned()));
+        }
+        Err(error) => return Err(DocxError::Zip(error.to_string())),
+    };
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| DocxError::Zip(error.to_string()))?;
+    Ok(bytes)
+}
+
+fn read_optional_part(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+) -> Result<Option<String>, DocxError> {
+    match archive.by_name(name) {
+        Ok(mut entry) => {
+            let mut bytes = Vec::new();
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|error| DocxError::Zip(error.to_string()))?;
+            let text =
+                String::from_utf8(bytes).map_err(|error| DocxError::Encoding(error.to_string()))?;
+            Ok(Some(text))
+        }
+        Err(zip::result::ZipError::FileNotFound) => Ok(None),
+        Err(error) => Err(DocxError::Zip(error.to_string())),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct RunProps {
+    size_half_points: Option<f64>,
+    color: Option<(f64, f64, f64)>,
+    font_family: Option<String>,
+    font_theme: Option<String>,
+}
+
+impl RunProps {
+    fn merge(&self, overrides: &Self) -> Self {
+        let (font_family, font_theme) = if overrides.font_family.is_some() {
+            (overrides.font_family.clone(), None)
+        } else if overrides.font_theme.is_some() {
+            (None, overrides.font_theme.clone())
+        } else {
+            (self.font_family.clone(), self.font_theme.clone())
+        };
+        Self {
+            size_half_points: overrides.size_half_points.or(self.size_half_points),
+            color: overrides.color.or(self.color),
+            font_family,
+            font_theme,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ThemeFonts {
+    major_latin: Option<String>,
+    minor_latin: Option<String>,
+    major_ea: Option<String>,
+    minor_ea: Option<String>,
+    major_cs: Option<String>,
+    minor_cs: Option<String>,
+}
+
+impl ThemeFonts {
+    fn resolve(&self, token: &str) -> Option<String> {
+        let lower = token.to_ascii_lowercase();
+        let major = lower.starts_with("major");
+        let latin = if major {
+            &self.major_latin
+        } else {
+            &self.minor_latin
+        };
+        let selected = if lower.contains("eastasia") {
+            if major {
+                &self.major_ea
+            } else {
+                &self.minor_ea
+            }
+        } else if lower.contains("bidi") || lower.contains("cs") {
+            if major {
+                &self.major_cs
+            } else {
+                &self.minor_cs
+            }
+        } else {
+            latin
+        };
+        selected.clone().or_else(|| latin.clone())
+    }
+}
+
+fn parse_theme(xml: &str) -> Result<ThemeFonts, DocxError> {
+    let document =
+        roxmltree::Document::parse(xml).map_err(|error| DocxError::Xml(error.to_string()))?;
+    let mut theme = ThemeFonts::default();
+    for (name, major) in [("majorFont", true), ("minorFont", false)] {
+        let Some(font_node) = document
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == name)
+        else {
+            continue;
+        };
+        let slot = |tag: &str| -> Option<String> {
+            child_element(font_node, tag)
+                .and_then(|node| attr_value(node, "typeface"))
+                .filter(|value| !value.is_empty())
+        };
+        if major {
+            theme.major_latin = slot("latin");
+            theme.major_ea = slot("ea");
+            theme.major_cs = slot("cs");
+        } else {
+            theme.minor_latin = slot("latin");
+            theme.minor_ea = slot("ea");
+            theme.minor_cs = slot("cs");
+        }
+    }
+    Ok(theme)
+}
+
+fn attr_value(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
+    node.attributes()
+        .find(|attribute| attribute.name() == name)
+        .map(|attribute| attribute.value().to_owned())
+}
+
+fn child_element<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    node.children()
+        .find(|child| child.is_element() && child.tag_name().name() == name)
+}
+
+fn parse_run_props(rpr: roxmltree::Node<'_, '_>) -> RunProps {
+    let mut props = RunProps::default();
+    for child in rpr.children().filter(|child| child.is_element()) {
+        match child.tag_name().name() {
+            "sz" => {
+                if let Some(value) = child
+                    .attributes()
+                    .find(|attribute| attribute.name() == "val")
+                    .and_then(|attribute| attribute.value().parse::<f64>().ok())
+                {
+                    if value.is_finite() && value >= 0.0 {
+                        props.size_half_points = Some(value);
+                    }
+                }
+            }
+            "color" => {
+                if let Some(value) = child
+                    .attributes()
+                    .find(|attribute| attribute.name() == "val")
+                    .map(|attribute| attribute.value())
+                {
+                    if let Some(color) = parse_hex_color(value) {
+                        props.color = Some(color);
+                    }
+                }
+            }
+            "rFonts" => {
+                if let Some(value) = child
+                    .attributes()
+                    .find(|attribute| attribute.name() == "ascii")
+                    .or_else(|| {
+                        child
+                            .attributes()
+                            .find(|attribute| attribute.name() == "eastAsia")
+                    })
+                    .map(|attribute| attribute.value())
+                    .filter(|value| !value.is_empty())
+                {
+                    props.font_family = Some(value.to_owned());
+                    props.font_theme = None;
+                } else if let Some(value) = child
+                    .attributes()
+                    .find(|attribute| attribute.name() == "asciiTheme")
+                    .or_else(|| {
+                        child
+                            .attributes()
+                            .find(|attribute| attribute.name() == "eastAsiaTheme")
+                    })
+                    .map(|attribute| attribute.value())
+                    .filter(|value| !value.is_empty())
+                {
+                    props.font_family = None;
+                    props.font_theme = Some(value.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    props
+}
+
+fn parse_hex_color(value: &str) -> Option<(f64, f64, f64)> {
+    if value.len() != 6 || !value.is_ascii() {
+        return None;
+    }
+    let red = u8::from_str_radix(&value[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&value[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&value[4..6], 16).ok()?;
+    Some((
+        f64::from(red) / 255.0,
+        f64::from(green) / 255.0,
+        f64::from(blue) / 255.0,
+    ))
+}
+
+#[derive(Debug, Clone, Default)]
+struct Styles {
+    defaults: RunProps,
+    props: HashMap<String, RunProps>,
+    numbering: HashMap<String, (String, String)>,
+    based_on: HashMap<String, String>,
+    theme: ThemeFonts,
+}
+
+impl Styles {
+    fn chain(&self, style_id: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut current = Some(style_id.to_owned());
+        while let Some(id) = current {
+            if chain.len() >= 32 || chain.iter().any(|seen| seen == &id) {
+                break;
+            }
+            chain.push(id.clone());
+            current = self.based_on.get(&id).cloned();
+        }
+        chain.reverse();
+        chain
+    }
+
+    fn resolved_props(&self, style_id: &str) -> RunProps {
+        let mut props = RunProps::default();
+        for id in self.chain(style_id) {
+            if let Some(style) = self.props.get(&id) {
+                props = props.merge(style);
+            }
+        }
+        props
+    }
+
+    fn resolved_numbering(&self, style_id: &str) -> Option<(String, String)> {
+        for id in self.chain(style_id).into_iter().rev() {
+            if let Some(link) = self.numbering.get(&id) {
+                return Some(link.clone());
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NumberingLevel {
+    num_format: String,
+    level_text: String,
+    start: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Numbering {
+    levels: HashMap<(String, String), NumberingLevel>,
+    nums: HashMap<String, String>,
+}
+
+fn parse_num_pr(node: roxmltree::Node<'_, '_>) -> Option<(String, String)> {
+    let num_id = child_element(node, "numId").and_then(|child| attr_value(child, "val"))?;
+    let ilvl = child_element(node, "ilvl")
+        .and_then(|child| attr_value(child, "val"))
+        .unwrap_or_else(|| "0".to_owned());
+    Some((num_id, ilvl))
+}
+
+fn parse_styles(xml: &str) -> Result<Styles, DocxError> {
+    let document =
+        roxmltree::Document::parse(xml).map_err(|error| DocxError::Xml(error.to_string()))?;
+    let mut styles = Styles::default();
+    if let Some(doc_defaults) = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "docDefaults")
+    {
+        if let Some(rpr_default) = child_element(doc_defaults, "rPrDefault") {
+            if let Some(rpr) = child_element(rpr_default, "rPr") {
+                styles.defaults = parse_run_props(rpr);
+            }
+        }
+    }
+    for style in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "style")
+    {
+        let Some(style_id) = attr_value(style, "styleId") else {
+            continue;
+        };
+        if let Some(rpr) = child_element(style, "rPr") {
+            styles.props.insert(style_id.clone(), parse_run_props(rpr));
+        }
+        if let Some(ppr) = child_element(style, "pPr") {
+            if let Some(num_pr) = child_element(ppr, "numPr") {
+                if let Some(link) = parse_num_pr(num_pr) {
+                    styles.numbering.insert(style_id.clone(), link);
+                }
+            }
+        }
+        if let Some(based_on) =
+            child_element(style, "basedOn").and_then(|node| attr_value(node, "val"))
+        {
+            styles.based_on.insert(style_id, based_on);
+        }
+    }
+    Ok(styles)
+}
+
+fn parse_numbering(xml: &str) -> Result<Numbering, DocxError> {
+    let document =
+        roxmltree::Document::parse(xml).map_err(|error| DocxError::Xml(error.to_string()))?;
+    let mut numbering = Numbering::default();
+    for abstract_num in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "abstractNum")
+    {
+        let Some(abstract_id) = attr_value(abstract_num, "abstractNumId") else {
+            continue;
+        };
+        for level in abstract_num
+            .children()
+            .filter(|child| child.is_element() && child.tag_name().name() == "lvl")
+        {
+            let ilvl = attr_value(level, "ilvl").unwrap_or_else(|| "0".to_owned());
+            let num_format = child_element(level, "numFmt")
+                .and_then(|child| attr_value(child, "val"))
+                .unwrap_or_else(|| "decimal".to_owned());
+            let level_text = child_element(level, "lvlText")
+                .and_then(|child| attr_value(child, "val"))
+                .unwrap_or_default();
+            let start = child_element(level, "start")
+                .and_then(|child| attr_value(child, "val"))
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(1);
+            numbering.levels.insert(
+                (abstract_id.clone(), ilvl),
+                NumberingLevel {
+                    num_format,
+                    level_text,
+                    start,
+                },
+            );
+        }
+    }
+    for num in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "num")
+    {
+        let Some(num_id) = attr_value(num, "numId") else {
+            continue;
+        };
+        if let Some(abstract_id) =
+            child_element(num, "abstractNumId").and_then(|child| attr_value(child, "val"))
+        {
+            numbering.nums.insert(num_id, abstract_id);
+        }
+    }
+    Ok(numbering)
+}
+
+impl Numbering {
+    fn prefix(
+        &self,
+        num_id: &str,
+        ilvl: &str,
+        counters: &mut HashMap<(String, String), u64>,
+    ) -> Option<String> {
+        let abstract_id = self.nums.get(num_id)?;
+        let level = self.levels.get(&(abstract_id.clone(), ilvl.to_owned()))?;
+        if level.num_format == "bullet" {
+            let bullet = if level.level_text.is_empty() {
+                "•"
+            } else {
+                level.level_text.as_str()
+            };
+            return Some(bullet.to_owned());
+        }
+        let level_index = ilvl.parse::<u32>().unwrap_or(0);
+        let key = (num_id.to_owned(), ilvl.to_owned());
+        let current_value = {
+            let counter = counters
+                .entry(key)
+                .or_insert_with(|| level.start.saturating_sub(1));
+            *counter = counter.saturating_add(1);
+            *counter
+        };
+        counters.retain(|(existing_num, existing_level), _| {
+            existing_num != num_id
+                || existing_level
+                    .parse::<u32>()
+                    .is_ok_and(|index| index <= level_index)
+        });
+        let mut rendered = level.level_text.clone();
+        for placeholder_index in 0..9u32 {
+            let placeholder = format!("%{}", placeholder_index + 1);
+            if !rendered.contains(&placeholder) {
+                continue;
+            }
+            let target_ilvl = placeholder_index.to_string();
+            let value = if placeholder_index == level_index {
+                current_value
+            } else {
+                counters
+                    .get(&(num_id.to_owned(), target_ilvl.clone()))
+                    .copied()
+                    .or_else(|| {
+                        self.levels
+                            .get(&(abstract_id.clone(), target_ilvl.clone()))
+                            .map(|level| level.start)
+                    })
+                    .unwrap_or(1)
+            };
+            let num_format = self
+                .levels
+                .get(&(abstract_id.clone(), target_ilvl))
+                .map_or("decimal", |level| level.num_format.as_str());
+            rendered = rendered.replace(&placeholder, &format_counter(value, num_format));
+        }
+        Some(rendered)
+    }
+}
+
+fn format_counter(value: u64, num_format: &str) -> String {
+    match num_format {
+        "lowerLetter" => to_letters(value).to_ascii_lowercase(),
+        "upperLetter" => to_letters(value),
+        "lowerRoman" => to_roman(value).to_ascii_lowercase(),
+        "upperRoman" => to_roman(value),
+        _ => value.to_string(),
+    }
+}
+
+fn to_letters(mut value: u64) -> String {
+    if value == 0 {
+        return "0".to_owned();
+    }
+    let mut letters = Vec::new();
+    while value > 0 {
+        value -= 1;
+        letters.push((b'A' + (value % 26) as u8) as char);
+        value /= 26;
+    }
+    letters.iter().rev().collect()
+}
+
+fn to_roman(mut value: u64) -> String {
+    if value == 0 || value > 3999 {
+        return value.to_string();
+    }
+    let table = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut output = String::new();
+    for (amount, symbol) in table {
+        while value >= amount {
+            output.push_str(symbol);
+            value -= amount;
+        }
+    }
+    output
+}
+
+fn parse_document_rels(xml: &str) -> Result<HashMap<String, String>, DocxError> {
+    let document =
+        roxmltree::Document::parse(xml).map_err(|error| DocxError::Xml(error.to_string()))?;
+    let mut relationships = HashMap::new();
+    for relationship in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
+    {
+        let Some(id) = attr_value(relationship, "Id") else {
+            continue;
+        };
+        let Some(target) = attr_value(relationship, "Target") else {
+            continue;
+        };
+        let normalized = if let Some(stripped) = target.strip_prefix('/') {
+            stripped.to_owned()
+        } else if target.starts_with("word/") {
+            target
+        } else {
+            format!("word/{target}")
+        };
+        relationships.insert(id, normalized);
+    }
+    Ok(relationships)
+}
+
+fn collect_drawing_resource(
+    drawing: roxmltree::Node<'_, '_>,
+    relationships: &HashMap<String, String>,
+    resources: &mut Vec<ResourceRef>,
+) -> Option<(ResourceRef, Option<String>)> {
+    let relationship_id = drawing
+        .descendants()
+        .filter(|node| node.is_element())
+        .find_map(|node| {
+            if node.tag_name().name() == "blip" {
+                attr_value(node, "embed")
+            } else if node.tag_name().name() == "imagedata" {
+                attr_value(node, "id")
+            } else {
+                None
+            }
+        })?;
+    let name = relationships
+        .get(&relationship_id)
+        .cloned()
+        .unwrap_or(relationship_id);
+    let alt = drawing
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "docPr")
+        .and_then(|node| {
+            attr_value(node, "descr")
+                .or_else(|| attr_value(node, "title"))
+                .filter(|value| !value.is_empty())
+        });
+    let resource = if let Some(existing) = resources
+        .iter()
+        .find(|resource| resource.kind == ResourceKind::Image && resource.name == name)
+    {
+        existing.clone()
+    } else {
+        let resource = ResourceRef {
+            kind: ResourceKind::Image,
+            name,
+        };
+        resources.push(resource.clone());
+        resource
+    };
+    Some((resource, alt))
+}
+
+fn is_wordprocessingml(node: roxmltree::Node<'_, '_>) -> bool {
+    node.tag_name()
+        .namespace()
+        .is_none_or(|namespace| namespace.contains("wordprocessingml"))
+}
+
+fn is_math_namespace(node: roxmltree::Node<'_, '_>) -> bool {
+    node.tag_name()
+        .namespace()
+        .is_some_and(|namespace| namespace.contains("officeDocument/2006/math"))
+}
+
+fn collect_math_items(
+    paragraph: roxmltree::Node<'_, '_>,
+    xml: &str,
+) -> Vec<(String, bool, Option<String>)> {
+    let has_para = paragraph.descendants().any(|node| {
+        node.is_element() && is_math_namespace(node) && node.tag_name().name() == "oMathPara"
+    });
+    paragraph
+        .descendants()
+        .filter(|node| {
+            node.is_element()
+                && is_math_namespace(*node)
+                && if has_para {
+                    node.tag_name().name() == "oMathPara"
+                } else {
+                    node.tag_name().name() == "oMath"
+                }
+        })
+        .filter_map(|node| {
+            let nested = node
+                .ancestors()
+                .skip(1)
+                .take_while(|ancestor| ancestor.range() != paragraph.range())
+                .any(|ancestor| {
+                    is_math_namespace(ancestor)
+                        && matches!(ancestor.tag_name().name(), "oMath" | "oMathPara")
+                });
+            if nested {
+                return None;
+            }
+            let text = node
+                .descendants()
+                .filter(|descendant| descendant.is_element() && descendant.tag_name().name() == "t")
+                .filter_map(|text_node| text_node.text())
+                .collect::<String>();
+            if text.is_empty() {
+                return None;
+            }
+            let range = node.range();
+            let raw = xml.get(range).map(str::to_owned);
+            Some((text, node.tag_name().name() == "oMathPara", raw))
+        })
+        .collect()
+}
+
+fn is_inside_textbox(node: roxmltree::Node<'_, '_>, stop: roxmltree::Node<'_, '_>) -> bool {
+    node.ancestors()
+        .skip(1)
+        .take_while(|ancestor| ancestor.range() != stop.range())
+        .any(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "txbxContent")
+}
+
+fn intern_font(resources: &mut Vec<ResourceRef>, family: String) -> ResourceRef {
+    if let Some(existing) = resources
+        .iter()
+        .find(|resource| resource.kind == ResourceKind::Font && resource.name == family)
+    {
+        return existing.clone();
+    }
+    let resource = ResourceRef {
+        kind: ResourceKind::Font,
+        name: family,
+    };
+    resources.push(resource.clone());
+    resource
+}
+
+/// Converts DOCX bytes into the document IR using basic paragraph extraction.
+///
+/// Direct `w:p` children of `w:body` become text blocks laid out on one A4
+/// page with a simple vertical cursor. Paragraph text is the concatenation of
+/// descendant `w:t` text nodes. Style properties inherit from docDefaults,
+/// paragraph styles, paragraph properties, and the first run's direct
+/// formatting. Tables, numbering, images, and formulae are not yet converted.
+pub fn docx_to_ir(bytes: &[u8]) -> Result<IrDocument, DocxError> {
+    convert_docx(bytes).map(|(document, _warnings)| document)
+}
+
+/// Converts DOCX bytes into IR and returns warnings for skipped unknown nodes.
+pub fn docx_to_ir_with_warnings(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxError> {
+    convert_docx(bytes)
+}
+
+fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxError> {
+    let package = DocxPackage::parse(bytes)?;
+    let xml = roxmltree::Document::parse(&package.document_xml)
+        .map_err(|error| DocxError::Xml(error.to_string()))?;
+    let mut styles = match package.styles_xml.as_deref() {
+        Some(styles) => parse_styles(styles)?,
+        None => Styles::default(),
+    };
+    if let Some(theme_xml) = package.theme_xml.as_deref() {
+        styles.theme = parse_theme(theme_xml)?;
+    }
+    let numbering = match package.numbering_xml.as_deref() {
+        Some(numbering) => parse_numbering(numbering)?,
+        None => Numbering::default(),
+    };
+    let relationships = match package.document_rels_xml.as_deref() {
+        Some(rels) => parse_document_rels(rels)?,
+        None => HashMap::new(),
+    };
+    let body = xml
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "body")
+        .ok_or(DocxError::MissingBody)?;
+    let mut blocks = Vec::new();
+    let mut resources = Vec::new();
+    let mut warnings: Vec<DocxWarning> = Vec::new();
+    let mut list_counters = HashMap::new();
+    let mut cursor_y = 72.0;
+    for node in body.children() {
+        if !node.is_element() {
+            continue;
+        }
+        let body_tag = node.tag_name().name();
+        if !matches!(body_tag, "p" | "tbl" | "sectPr") {
+            let warning = DocxWarning::UnknownBodyElement(body_tag.to_owned());
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        for run in node.descendants().filter(|descendant| {
+            descendant.is_element()
+                && descendant.tag_name().name() == "r"
+                && is_wordprocessingml(*descendant)
+        }) {
+            for child in run.children().filter(|child| child.is_element()) {
+                let name = child.tag_name().name();
+                if !matches!(
+                    name,
+                    "rPr"
+                        | "t"
+                        | "tab"
+                        | "br"
+                        | "drawing"
+                        | "pict"
+                        | "fldChar"
+                        | "instrText"
+                        | "lastRenderedPageBreak"
+                        | "sym"
+                        | "noBreakHyphen"
+                        | "softHyphen"
+                        | "delText"
+                        | "rPrChange"
+                        | "footnoteReference"
+                        | "endnoteReference"
+                        | "commentReference"
+                ) {
+                    let warning = DocxWarning::UnsupportedRunChild(name.to_owned());
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+            }
+        }
+        if body_tag != "p" {
+            continue;
+        }
+        let mut base_props = styles.defaults.clone();
+        let mut paragraph_number: Option<(String, String)> = None;
+        if let Some(paragraph_props) = child_element(node, "pPr") {
+            if let Some(style_node) = child_element(paragraph_props, "pStyle") {
+                if let Some(style_id) = attr_value(style_node, "val") {
+                    if styles.props.contains_key(&style_id)
+                        || styles.based_on.contains_key(&style_id)
+                    {
+                        base_props = base_props.merge(&styles.resolved_props(&style_id));
+                    }
+                    if let Some(link) = styles.resolved_numbering(&style_id) {
+                        paragraph_number = Some(link);
+                    }
+                }
+            }
+            if let Some(rpr) = child_element(paragraph_props, "rPr") {
+                base_props = base_props.merge(&parse_run_props(rpr));
+            }
+            if let Some(num_pr) = child_element(paragraph_props, "numPr") {
+                if let Some(link) = parse_num_pr(num_pr) {
+                    paragraph_number = Some(link);
+                }
+            }
+        }
+        let mut runs: Vec<(String, RunProps)> = node
+            .descendants()
+            .filter(|descendant| {
+                descendant.is_element()
+                    && descendant.tag_name().name() == "r"
+                    && is_wordprocessingml(*descendant)
+                    && !is_inside_textbox(*descendant, node)
+            })
+            .filter_map(|run| {
+                let run_text = run
+                    .descendants()
+                    .filter(|descendant| {
+                        descendant.is_element()
+                            && descendant.tag_name().name() == "t"
+                            && is_wordprocessingml(*descendant)
+                            && !is_inside_textbox(*descendant, run)
+                    })
+                    .filter_map(|text_node| text_node.text())
+                    .collect::<String>();
+                if run_text.is_empty() {
+                    return None;
+                }
+                let mut run_props = base_props.clone();
+                if let Some(rpr) = child_element(run, "rPr") {
+                    run_props = run_props.merge(&parse_run_props(rpr));
+                }
+                Some((run_text, run_props))
+            })
+            .collect();
+        let math_items = collect_math_items(node, &package.document_xml);
+        if runs.is_empty() {
+            let fallback_text = node
+                .descendants()
+                .filter(|descendant| {
+                    descendant.is_element()
+                        && descendant.tag_name().name() == "t"
+                        && is_wordprocessingml(*descendant)
+                        && !is_inside_textbox(*descendant, node)
+                })
+                .filter_map(|text_node| text_node.text())
+                .collect::<String>();
+            if fallback_text.is_empty() {
+                if math_items.is_empty() {
+                    continue;
+                }
+            } else {
+                runs.push((fallback_text, base_props));
+            }
+        }
+        if !runs.is_empty() {
+            if let Some((num_id, ilvl)) = paragraph_number {
+                if let Some(prefix) = numbering.prefix(&num_id, &ilvl, &mut list_counters) {
+                    if !prefix.is_empty() {
+                        if let Some((first_text, _)) = runs.first_mut() {
+                            *first_text = format!("{prefix} {first_text}");
+                        }
+                    }
+                }
+            }
+        }
+        let max_font_size = runs
+            .iter()
+            .map(|(_, props)| {
+                props
+                    .size_half_points
+                    .map(|value| value / 2.0)
+                    .unwrap_or(12.0)
+            })
+            .fold(0.0f64, f64::max)
+            .max(1.0);
+        let baseline = cursor_y + max_font_size * 0.8;
+        let mut x = 72.0;
+        let mut lines = Vec::new();
+        let mut text = String::new();
+        for (run_text, props) in runs {
+            let font_size = props
+                .size_half_points
+                .map(|value| value / 2.0)
+                .unwrap_or(12.0);
+            let advance = font_size * 0.5;
+            let (red, green, blue) = props.color.unwrap_or((0.0, 0.0, 0.0));
+            let font_resource = props
+                .font_family
+                .clone()
+                .or_else(|| {
+                    props
+                        .font_theme
+                        .as_deref()
+                        .and_then(|token| styles.theme.resolve(token))
+                })
+                .map(|family| intern_font(&mut resources, family));
+            let width = advance * run_text.chars().count() as f64;
+            let bbox = Rect::new(x, cursor_y, width, font_size);
+            let glyphs = run_text
+                .chars()
+                .enumerate()
+                .map(|(index, character)| Glyph {
+                    bbox: Rect::new(x + index as f64 * advance, cursor_y, advance, font_size),
+                    origin: Point {
+                        x: x + index as f64 * advance,
+                        y: baseline,
+                    },
+                    character,
+                    advance,
+                    resource: font_resource.clone(),
+                })
+                .collect();
+            text.push_str(&run_text);
+            lines.push(Line {
+                bbox,
+                baseline,
+                glyphs,
+                text: run_text,
+                style: Style {
+                    font: font_resource,
+                    font_size,
+                    color: Color { red, green, blue },
+                    ..Style::default()
+                },
+            });
+            x += width;
+        }
+        if !text.is_empty() || !lines.is_empty() {
+            blocks.push(Block {
+                bbox: Rect::new(72.0, cursor_y, x - 72.0, max_font_size),
+                kind: BlockKind::Text(text),
+                lines,
+                reading_order: blocks.len() as u32,
+            });
+            cursor_y += max_font_size * 1.2;
+        }
+        for (formula_text, display, raw) in math_items {
+            let width = 12.0 * 0.5 * formula_text.chars().count() as f64;
+            let bbox = Rect::new(72.0, cursor_y, width.max(12.0), 12.0);
+            blocks.push(Block {
+                bbox,
+                kind: BlockKind::Formula(FormulaNode {
+                    text: formula_text,
+                    display,
+                    source: FormulaSource::Omml,
+                    raw,
+                }),
+                lines: Vec::new(),
+                reading_order: blocks.len() as u32,
+            });
+            cursor_y += 20.0;
+        }
+    }
+    for table in body
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "tbl")
+    {
+        let column_widths: Vec<f64> = child_element(table, "tblGrid")
+            .map(|grid| {
+                grid.children()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "gridCol")
+                    .filter_map(|column| attr_value(column, "w"))
+                    .filter_map(|width| width.parse::<f64>().ok())
+                    .map(|twips| twips / 20.0)
+                    .filter(|width| *width > 0.0)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let table_width = column_widths.iter().sum::<f64>();
+        let mut rows = 0usize;
+        let mut columns = 0usize;
+        let mut cell_texts = Vec::new();
+        let mut cell_row_spans = Vec::new();
+        for row in table
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "tr")
+        {
+            rows += 1;
+            let mut row_columns = 0usize;
+            for cell in row
+                .children()
+                .filter(|node| node.is_element() && node.tag_name().name() == "tc")
+            {
+                let span = child_element(cell, "tcPr")
+                    .and_then(|properties| child_element(properties, "gridSpan"))
+                    .and_then(|span| attr_value(span, "val"))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > 0)
+                    .unwrap_or(1);
+                row_columns += span;
+                let row_span = child_element(cell, "tcPr")
+                    .and_then(|properties| child_element(properties, "vMerge"))
+                    .and_then(|merge| attr_value(merge, "val"))
+                    .map(|value| match value.as_str() {
+                        "continue" => 0,
+                        "restart" => 1,
+                        other => other.parse::<usize>().unwrap_or(1),
+                    })
+                    .unwrap_or(1);
+                cell_row_spans.push(row_span);
+                let text = cell
+                    .children()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "p")
+                    .filter(|paragraph| {
+                        // Skip paragraphs nested inside an inner table; the
+                        // nested table is emitted as its own Table block.
+                        !paragraph.descendants().any(|descendant| {
+                            descendant.is_element() && descendant.tag_name().name() == "tbl"
+                        })
+                    })
+                    .map(|paragraph| {
+                        paragraph
+                            .descendants()
+                            .filter(|descendant| {
+                                descendant.is_element() && descendant.tag_name().name() == "t"
+                            })
+                            .filter_map(|text_node| text_node.text())
+                            .collect::<String>()
+                    })
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !text.is_empty() {
+                    cell_texts.push(text);
+                }
+            }
+            columns = columns.max(row_columns);
+        }
+        let table_height = rows as f64 * 24.0;
+        blocks.push(Block {
+            bbox: Rect::new(
+                72.0,
+                cursor_y,
+                if table_width > 0.0 {
+                    table_width
+                } else {
+                    451.0
+                },
+                table_height.max(24.0),
+            ),
+            kind: BlockKind::Table {
+                rows,
+                columns,
+                row_spans: cell_row_spans,
+                column_widths: column_widths.clone(),
+            },
+            lines: Vec::new(),
+            reading_order: blocks.len() as u32,
+        });
+        cursor_y += table_height.max(24.0) + 6.0;
+        for text in cell_texts {
+            let style = styles.defaults.clone();
+            let font_size = style
+                .size_half_points
+                .map(|value| value / 2.0)
+                .unwrap_or(12.0);
+            let advance = font_size * 0.5;
+            let width = advance * text.chars().count() as f64;
+            let bbox = Rect::new(72.0, cursor_y, width, font_size);
+            let font_resource = style
+                .font_family
+                .clone()
+                .or_else(|| {
+                    style
+                        .font_theme
+                        .as_deref()
+                        .and_then(|token| styles.theme.resolve(token))
+                })
+                .map(|family| intern_font(&mut resources, family));
+            let (red, green, blue) = style.color.unwrap_or((0.0, 0.0, 0.0));
+            let glyphs = text
+                .chars()
+                .enumerate()
+                .map(|(index, character)| Glyph {
+                    bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
+                    origin: Point {
+                        x: 72.0 + index as f64 * advance,
+                        y: cursor_y + font_size * 0.8,
+                    },
+                    character,
+                    advance,
+                    resource: font_resource.clone(),
+                })
+                .collect();
+            blocks.push(Block {
+                bbox,
+                kind: BlockKind::Text(text.clone()),
+                lines: vec![Line {
+                    bbox,
+                    baseline: cursor_y + font_size * 0.8,
+                    glyphs,
+                    text,
+                    style: Style {
+                        font: font_resource,
+                        font_size,
+                        color: Color { red, green, blue },
+                        ..Style::default()
+                    },
+                }],
+                reading_order: blocks.len() as u32,
+            });
+            cursor_y += font_size * 1.2;
+        }
+        cursor_y += 6.0;
+    }
+    for textbox in body
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "txbxContent")
+    {
+        for paragraph in textbox
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "p")
+        {
+            let text = paragraph
+                .descendants()
+                .filter(|descendant| {
+                    descendant.is_element()
+                        && descendant.tag_name().name() == "t"
+                        && is_wordprocessingml(*descendant)
+                })
+                .filter_map(|text_node| text_node.text())
+                .collect::<String>();
+            if text.is_empty() {
+                continue;
+            }
+            let style = styles.defaults.clone();
+            let font_size = style
+                .size_half_points
+                .map(|value| value / 2.0)
+                .unwrap_or(12.0);
+            let advance = font_size * 0.5;
+            let width = advance * text.chars().count() as f64;
+            let bbox = Rect::new(72.0, cursor_y, width, font_size);
+            let font_resource = style
+                .font_family
+                .clone()
+                .or_else(|| {
+                    style
+                        .font_theme
+                        .as_deref()
+                        .and_then(|token| styles.theme.resolve(token))
+                })
+                .map(|family| intern_font(&mut resources, family));
+            let (red, green, blue) = style.color.unwrap_or((0.0, 0.0, 0.0));
+            let glyphs = text
+                .chars()
+                .enumerate()
+                .map(|(index, character)| Glyph {
+                    bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
+                    origin: Point {
+                        x: 72.0 + index as f64 * advance,
+                        y: cursor_y + font_size * 0.8,
+                    },
+                    character,
+                    advance,
+                    resource: font_resource.clone(),
+                })
+                .collect();
+            blocks.push(Block {
+                bbox,
+                kind: BlockKind::Text(text.clone()),
+                lines: vec![Line {
+                    bbox,
+                    baseline: cursor_y + font_size * 0.8,
+                    glyphs,
+                    text,
+                    style: Style {
+                        font: font_resource,
+                        font_size,
+                        color: Color { red, green, blue },
+                        ..Style::default()
+                    },
+                }],
+                reading_order: blocks.len() as u32,
+            });
+            cursor_y += font_size * 1.2;
+        }
+    }
+    for drawing in body
+        .descendants()
+        .filter(|node| node.is_element() && matches!(node.tag_name().name(), "drawing" | "pict"))
+    {
+        let Some((resource, alt)) =
+            collect_drawing_resource(drawing, &relationships, &mut resources)
+        else {
+            continue;
+        };
+        let bbox = Rect::new(72.0, cursor_y, 120.0, 80.0);
+        blocks.push(Block {
+            bbox,
+            kind: BlockKind::Image {
+                resource: Some(resource),
+                alt,
+            },
+            lines: Vec::new(),
+            reading_order: blocks.len() as u32,
+        });
+        cursor_y += 90.0;
+    }
+    let reading_order = (0..blocks.len() as u32).collect();
+    Ok((
+        IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order,
+            }],
+            resources,
+            annotations: Vec::new(),
+        },
+        warnings,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    const DOCUMENT_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p><w:p><w:r><w:t>World</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+
+    fn docx_archive(document_xml: Option<&str>, styles_xml: Option<&str>) -> Vec<u8> {
+        docx_archive_full(document_xml, styles_xml, None, None, None)
+    }
+
+    fn docx_archive_with_parts(
+        document_xml: Option<&str>,
+        styles_xml: Option<&str>,
+        numbering_xml: Option<&str>,
+    ) -> Vec<u8> {
+        docx_archive_full(document_xml, styles_xml, numbering_xml, None, None)
+    }
+
+    fn docx_archive_full(
+        document_xml: Option<&str>,
+        styles_xml: Option<&str>,
+        numbering_xml: Option<&str>,
+        theme_xml: Option<&str>,
+        document_rels_xml: Option<&str>,
+    ) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("[Content_Types].xml", options)
+                .expect("start content types");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+                )
+                .expect("write content types");
+            writer
+                .start_file("_rels/.rels", options)
+                .expect("start rels");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+                )
+                .expect("write rels");
+            if let Some(document_xml) = document_xml {
+                writer
+                    .start_file("word/document.xml", options)
+                    .expect("start document");
+                writer
+                    .write_all(document_xml.as_bytes())
+                    .expect("write document");
+            }
+            if let Some(styles_xml) = styles_xml {
+                writer
+                    .start_file("word/styles.xml", options)
+                    .expect("start styles");
+                writer
+                    .write_all(styles_xml.as_bytes())
+                    .expect("write styles");
+            }
+            if let Some(numbering_xml) = numbering_xml {
+                writer
+                    .start_file("word/numbering.xml", options)
+                    .expect("start numbering");
+                writer
+                    .write_all(numbering_xml.as_bytes())
+                    .expect("write numbering");
+            }
+            if let Some(theme_xml) = theme_xml {
+                writer
+                    .start_file("word/theme/theme1.xml", options)
+                    .expect("start theme");
+                writer.write_all(theme_xml.as_bytes()).expect("write theme");
+            }
+            if let Some(document_rels_xml) = document_rels_xml {
+                writer
+                    .start_file("word/_rels/document.xml.rels", options)
+                    .expect("start document rels");
+                writer
+                    .write_all(document_rels_xml.as_bytes())
+                    .expect("write document rels");
+            }
+            writer.finish().expect("finish zip");
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn reads_package_parts_and_converts_paragraphs_to_ir() {
+        let bytes = docx_archive(Some(DOCUMENT_XML), None);
+        let package = DocxPackage::parse(&bytes).expect("parse package");
+        assert!(package.content_types.contains("word/document.xml"));
+        assert!(package.rels.contains("officeDocument"));
+        assert!(package.styles_xml.is_none());
+        let ir = docx_to_ir(&bytes).expect("convert docx");
+        assert_eq!(ir.pages.len(), 1);
+        assert_eq!(ir.pages[0].width, 595.0);
+        assert_eq!(ir.pages[0].height, 842.0);
+        assert_eq!(ir.pages[0].reading_order, vec![0, 1]);
+        assert_eq!(ir.pages[0].blocks.len(), 2);
+        assert_eq!(
+            ir.pages[0].blocks[0].kind,
+            BlockKind::Text("Hello".to_owned())
+        );
+        assert_eq!(
+            ir.pages[0].blocks[1].kind,
+            BlockKind::Text("World".to_owned())
+        );
+        assert_eq!(ir.pages[0].blocks[0].lines[0].glyphs.len(), 5);
+        assert_eq!(ir.pages[0].blocks[0].lines[0].style.font_size, 12.0);
+        assert!(ir.pages[0].blocks[0].bbox.y < ir.pages[0].blocks[1].bbox.y);
+    }
+
+    #[test]
+    fn reports_missing_required_part() {
+        let bytes = docx_archive(None, None);
+        assert_eq!(
+            DocxPackage::parse(&bytes),
+            Err(DocxError::MissingPart("word/document.xml".to_owned()))
+        );
+    }
+
+    #[test]
+    fn applies_docdefaults_style_and_direct_run_properties() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Large"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p><w:p><w:r><w:rPr><w:sz w:val="40"/><w:color w:val="0000FF"/></w:rPr><w:t>Direct</w:t></w:r></w:p><w:p><w:r><w:t>Default</w:t></w:r></w:p></w:body></w:document>"#;
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/><w:color w:val="000000"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Large"><w:rPr><w:sz w:val="32"/><w:color w:val="FF0000"/></w:rPr></w:style></w:styles>"#;
+        let bytes = docx_archive(Some(document), Some(styles));
+        let ir = docx_to_ir(&bytes).expect("convert styled docx");
+        let page = &ir.pages[0];
+        assert_eq!(page.blocks.len(), 3);
+        let styled = page.blocks[0].lines[0].style.clone();
+        assert_eq!(styled.font_size, 16.0);
+        assert_eq!(
+            (styled.color.red, styled.color.green, styled.color.blue),
+            (1.0, 0.0, 0.0)
+        );
+        let direct = page.blocks[1].lines[0].style.clone();
+        assert_eq!(direct.font_size, 20.0);
+        assert_eq!(
+            (direct.color.red, direct.color.green, direct.color.blue),
+            (0.0, 0.0, 1.0)
+        );
+        let default_style = page.blocks[2].lines[0].style.clone();
+        assert_eq!(default_style.font_size, 11.0);
+        assert_eq!(
+            (
+                default_style.color.red,
+                default_style.color.green,
+                default_style.color.blue
+            ),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(
+            styled.font,
+            Some(ResourceRef {
+                kind: ResourceKind::Font,
+                name: "Calibri".to_owned()
+            })
+        );
+        assert_eq!(ir.resources.len(), 1);
+        assert_eq!(ir.resources[0].name, "Calibri");
+    }
+
+    #[test]
+    fn applies_decimal_and_bullet_list_numbering() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Alpha</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Beta</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Gamma</w:t></w:r></w:p></w:body></w:document>"#;
+        let numbering = r#"<?xml version="1.0" encoding="UTF-8"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#;
+        let bytes = docx_archive_with_parts(Some(document), None, Some(numbering));
+        let package = DocxPackage::parse(&bytes).expect("parse numbered package");
+        assert!(package.numbering_xml.is_some());
+        let ir = docx_to_ir(&bytes).expect("convert numbered docx");
+        let blocks = &ir.pages[0].blocks;
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].kind, BlockKind::Text("1. Alpha".to_owned()));
+        assert_eq!(blocks[1].kind, BlockKind::Text("2. Beta".to_owned()));
+        assert_eq!(blocks[2].kind, BlockKind::Text("• Gamma".to_owned()));
+    }
+
+    #[test]
+    fn keeps_mixed_run_styles_within_one_paragraph() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>Big</w:t></w:r><w:r><w:rPr><w:sz w:val="20"/><w:color w:val="FF0000"/><w:rFonts w:ascii="Arial"/></w:rPr><w:t>Small</w:t></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let ir = docx_to_ir(&bytes).expect("convert mixed runs");
+        let block = &ir.pages[0].blocks[0];
+        assert_eq!(block.kind, BlockKind::Text("BigSmall".to_owned()));
+        assert_eq!(block.lines.len(), 2);
+        assert_eq!(block.lines[0].text, "Big");
+        assert_eq!(block.lines[0].style.font_size, 16.0);
+        assert_eq!(block.lines[1].text, "Small");
+        assert_eq!(block.lines[1].style.font_size, 10.0);
+        assert_eq!(block.lines[1].style.color.red, 1.0);
+        assert_eq!(
+            block.lines[1].style.font,
+            Some(ResourceRef {
+                kind: ResourceKind::Font,
+                name: "Arial".to_owned()
+            })
+        );
+        assert_eq!(block.lines[1].bbox.x, block.lines[0].bbox.x + 24.0);
+        assert_eq!(block.lines[0].baseline, block.lines[1].baseline);
+        assert_eq!(ir.resources.len(), 1);
+    }
+
+    #[test]
+    fn resolves_style_based_on_chain_and_inherited_numbering() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Child"/></w:pPr><w:r><w:t>Inherited</w:t></w:r></w:p></w:body></w:document>"#;
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:rPr><w:sz w:val="32"/><w:color w:val="0000FF"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/><w:rPr><w:color w:val="FF0000"/></w:rPr></w:style></w:styles>"#;
+        let numbering = r#"<?xml version="1.0" encoding="UTF-8"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
+        let bytes = docx_archive_with_parts(Some(document), Some(styles), Some(numbering));
+        let ir = docx_to_ir(&bytes).expect("convert basedOn docx");
+        let block = &ir.pages[0].blocks[0];
+        assert_eq!(block.kind, BlockKind::Text("1. Inherited".to_owned()));
+        let style = &block.lines[0].style;
+        assert_eq!(style.font_size, 16.0);
+        assert_eq!(style.color.red, 1.0);
+        assert_eq!(style.color.blue, 0.0);
+    }
+
+    #[test]
+    fn resolves_theme_fonts_from_ascii_theme_attributes() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Minor</w:t></w:r></w:p><w:p><w:r><w:rPr><w:rFonts w:asciiTheme="majorHAnsi"/></w:rPr><w:t>Major</w:t></w:r></w:p></w:body></w:document>"#;
+        let styles = r#"<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#;
+        let theme = r#"<?xml version="1.0" encoding="UTF-8"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:fontScheme name="Office"><a:majorFont><a:latin typeface="ThemeMajor"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="ThemeMinor"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
+        let bytes = docx_archive_full(Some(document), Some(styles), None, Some(theme), None);
+        let package = DocxPackage::parse(&bytes).expect("parse themed package");
+        assert!(package.theme_xml.is_some());
+        let ir = docx_to_ir(&bytes).expect("convert themed docx");
+        assert_eq!(
+            ir.pages[0].blocks[0].lines[0].style.font,
+            Some(ResourceRef {
+                kind: ResourceKind::Font,
+                name: "ThemeMinor".to_owned()
+            })
+        );
+        assert_eq!(
+            ir.pages[0].blocks[1].lines[0].style.font,
+            Some(ResourceRef {
+                kind: ResourceKind::Font,
+                name: "ThemeMajor".to_owned()
+            })
+        );
+        assert_eq!(ir.resources.len(), 2);
+    }
+
+    #[test]
+    fn renders_multilevel_numbering_and_resets_deeper_levels() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>OneA</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>OneB</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>TwoA</w:t></w:r></w:p></w:body></w:document>"#;
+        let numbering = r#"<?xml version="1.0" encoding="UTF-8"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
+        let bytes = docx_archive_with_parts(Some(document), None, Some(numbering));
+        let ir = docx_to_ir(&bytes).expect("convert multilevel docx");
+        let texts: Vec<String> = ir.pages[0]
+            .blocks
+            .iter()
+            .map(|block| match &block.kind {
+                BlockKind::Text(text) => text.clone(),
+                other => panic!("expected text block, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["1. One", "1.1 OneA", "1.2 OneB", "2. Two", "2.1 TwoA"]
+        );
+    }
+
+    #[test]
+    fn converts_drawing_image_with_relationship_and_alt_text() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Pic" descr="Alt text"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#;
+        let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#;
+        let bytes = docx_archive_full(Some(document), None, None, None, Some(rels));
+        let package = DocxPackage::parse(&bytes).expect("parse image docx");
+        assert!(package.document_rels_xml.is_some());
+        let ir = docx_to_ir(&bytes).expect("convert image docx");
+        assert_eq!(ir.pages[0].blocks.len(), 1);
+        match &ir.pages[0].blocks[0].kind {
+            BlockKind::Image { resource, alt } => {
+                assert_eq!(
+                    resource,
+                    &Some(ResourceRef {
+                        kind: ResourceKind::Image,
+                        name: "word/media/pic.png".to_owned()
+                    })
+                );
+                assert_eq!(alt.as_deref(), Some("Alt text"));
+            }
+            other => panic!("expected image block, got {other:?}"),
+        }
+        assert_eq!(ir.resources.len(), 1);
+        assert_eq!(ir.resources[0].kind, ResourceKind::Image);
+    }
+
+    #[test]
+    fn converts_table_rows_columns_grid_span_and_cell_text() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="2160"/><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let ir = docx_to_ir(&bytes).expect("convert table docx");
+        let blocks = &ir.pages[0].blocks;
+        assert!(blocks.iter().any(|block| {
+            block.kind
+                == BlockKind::Table {
+                    rows: 2,
+                    columns: 2,
+                    row_spans: vec![1, 1, 1],
+                    column_widths: vec![108.0, 216.0],
+                }
+        }));
+        let texts: Vec<String> = blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Header", "A", "B"]);
+    }
+
+    fn docx_archive_extra(document_xml: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("[Content_Types].xml", options)
+                .expect("start content types");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#,
+                )
+                .expect("write content types");
+            writer
+                .start_file("_rels/.rels", options)
+                .expect("start rels");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#,
+                )
+                .expect("write rels");
+            writer
+                .start_file("word/document.xml", options)
+                .expect("start document");
+            writer
+                .write_all(document_xml.as_bytes())
+                .expect("write document");
+            for (name, xml) in extra {
+                writer.start_file(*name, options).expect("start extra");
+                writer.write_all(xml.as_bytes()).expect("write extra");
+            }
+            writer.finish().expect("finish zip");
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn reads_header_footer_footnote_endnote_and_comment_parts() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive_extra(
+            document,
+            &[
+                (
+                    "word/header1.xml",
+                    r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header Text</w:t></w:r></w:p></w:hdr>"#,
+                ),
+                (
+                    "word/footer1.xml",
+                    r#"<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Footer Text</w:t></w:r></w:p></w:ftr>"#,
+                ),
+                (
+                    "word/footnotes.xml",
+                    r#"<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Footnote Text</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+                ),
+                (
+                    "word/endnotes.xml",
+                    r#"<?xml version="1.0"?><w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:endnote w:id="1"><w:p><w:r><w:t>Endnote Text</w:t></w:r></w:p></w:endnote></w:endnotes>"#,
+                ),
+                (
+                    "word/comments.xml",
+                    r#"<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1"><w:p><w:r><w:t>Comment Text</w:t></w:r></w:p></w:comment></w:comments>"#,
+                ),
+            ],
+        );
+        let package = DocxPackage::parse(&bytes).expect("parse auxiliary parts");
+        assert_eq!(package.headers.len(), 1);
+        assert_eq!(package.headers[0].name, "word/header1.xml");
+        assert_eq!(package.footers.len(), 1);
+        assert_eq!(
+            package.footnotes.as_ref().map(|part| part.name.as_str()),
+            Some("word/footnotes.xml")
+        );
+        assert_eq!(
+            package.endnotes.as_ref().map(|part| part.name.as_str()),
+            Some("word/endnotes.xml")
+        );
+        assert_eq!(
+            package.comments.as_ref().map(|part| part.name.as_str()),
+            Some("word/comments.xml")
+        );
+        let paragraphs = package.auxiliary_paragraphs();
+        let texts: Vec<&str> = paragraphs.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Header Text",
+                "Footer Text",
+                "Footnote Text",
+                "Endnote Text",
+                "Comment Text"
+            ]
+        );
+    }
+
+    #[test]
+    fn converts_omml_inline_and_display_formula_blocks() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body><w:p><w:r><w:t>Inline </w:t></w:r><m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath></w:p><w:p><m:oMathPara><m:oMath><m:r><m:t>a^2+b^2=c^2</m:t></m:r></m:oMath></m:oMathPara></w:p></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let ir = docx_to_ir(&bytes).expect("convert omml docx");
+        let blocks = &ir.pages[0].blocks;
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].kind, BlockKind::Text("Inline ".to_owned()));
+        match &blocks[1].kind {
+            BlockKind::Formula(formula) => {
+                assert_eq!(formula.text, "x+1");
+                assert!(!formula.display);
+                assert_eq!(formula.source, FormulaSource::Omml);
+                assert!(formula.raw.as_deref().unwrap_or("").contains("m:oMath"));
+            }
+            other => panic!("expected inline formula, got {other:?}"),
+        }
+        match &blocks[2].kind {
+            BlockKind::Formula(formula) => {
+                assert_eq!(formula.text, "a^2+b^2=c^2");
+                assert!(formula.display);
+                assert_eq!(formula.source, FormulaSource::Omml);
+                assert!(formula.raw.as_deref().unwrap_or("").contains("oMathPara"));
+            }
+            other => panic!("expected display formula, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reports_warnings_for_unknown_body_and_run_children() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:sdt><w:p><w:r><w:t>Ignored</w:t></w:r></w:p></w:sdt><w:p><w:r><w:t>Kept</w:t><w:object/></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let (ir, warnings) = docx_to_ir_with_warnings(&bytes).expect("convert with warnings");
+        assert_eq!(ir.pages[0].blocks.len(), 1);
+        assert_eq!(
+            ir.pages[0].blocks[0].kind,
+            BlockKind::Text("Kept".to_owned())
+        );
+        assert!(warnings.contains(&DocxWarning::UnknownBodyElement("sdt".to_owned())));
+        assert!(warnings.contains(&DocxWarning::UnsupportedRunChild("object".to_owned())));
+    }
+
+    #[test]
+    fn reads_binary_media_parts_from_docx_package() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#;
+        let bytes = docx_archive_extra(document, &[("word/media/pic.png", "PNGDATA")]);
+        let package = DocxPackage::parse(&bytes).expect("parse media docx");
+        assert_eq!(
+            package.media.get("word/media/pic.png").map(Vec::as_slice),
+            Some(b"PNGDATA".as_slice())
+        );
+    }
+
+    #[test]
+    fn converts_text_box_content_without_duplicating_outer_paragraph() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:p><w:r><w:drawing><wp:inline><wps:txbx><w:txbxContent><w:p><w:r><w:t>Textbox</w:t></w:r></w:p></w:txbxContent></wps:txbx></wp:inline></w:drawing></w:r></w:p><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let ir = docx_to_ir(&bytes).expect("convert textbox docx");
+        let texts: Vec<String> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Body", "Textbox"]);
+    }
+
+    #[test]
+    fn converts_nested_table_without_duplicate_cell_text() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc><w:tc><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let (ir, warnings) = docx_to_ir_with_warnings(&bytes).expect("convert");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let tables = ir.pages[0]
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
+            .count();
+        assert_eq!(tables, 2, "outer and nested table both emitted");
+        let texts: Vec<&str> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"Outer"), "outer cell text kept: {texts:?}");
+        assert!(texts.contains(&"Inner"), "inner cell text kept: {texts:?}");
+        assert!(texts.contains(&"Right"));
+        assert!(
+            !texts.iter().any(|text| text.contains("Outer Inner")),
+            "no duplicated nested text: {texts:?}"
+        );
+    }
+
+    #[test]
+    fn converts_table_vertical_merge_into_row_spans() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Merged</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p><w:r><w:t/></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let ir = docx_to_ir(&bytes).expect("convert merged docx table");
+        assert!(ir.pages[0].blocks.iter().any(|block| {
+            block.kind
+                == BlockKind::Table {
+                    rows: 2,
+                    columns: 2,
+                    row_spans: vec![1, 1, 0, 1],
+                    column_widths: Vec::new(),
+                }
+        }));
+    }
+}

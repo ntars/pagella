@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/pagella/pagella/schema/oracle-report-v1.json",
+  "title": "pagella-oracle/report@1",
+  "type": "object",
+  "required": ["schema", "suite", "case_id", "sha256", "oracle", "metrics", "verdict", "tolerance"],
+  "properties": {
+    "schema": { "const": "pagella-oracle/report@1" },
+    "suite": { "type": "string", "minLength": 1 },
+    "case_id": { "type": "string", "minLength": 1 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$|^auto$" },
+    "oracle": {
+      "type": "object",
+      "required": ["app", "version", "build"],
+      "properties": {
+        "app": { "type": "string" },
+        "version": { "type": "string" },
+        "build": { "type": "string" }
+      }
+    },
+    "metrics": { "type": "object", "additionalProperties": { "type": "number" } },
+    "verdict": { "enum": ["pass", "fail", "skip"] },
+    "tolerance": { "type": "number", "minimum": 0 }
+  },
+  "additionalProperties": false
+}

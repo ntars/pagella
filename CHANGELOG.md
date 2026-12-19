@@ -39,10 +39,16 @@ Version rules for this repository:
   ASCII85/Hex, RunLength, CCITT Group 3/4, JBIG2, JPX, predictors) and page
   tree traversal in `pagella-pdf`.
 - M1: content-stream interpreter (paths, graphics state, text, XObjects, forms,
-  images, marked content, patterns, shadings, ExtGState, transparency alpha)
+  images, marked content, patterns, shadings, ExtGState, transparency alpha,
+  all 16 PDF blend modes from `/BM`, Alpha/Luminosity soft masks from
+  `/SMask`, and transparency-group Form XObjects)
   and font pipeline: Type1/CFF/TrueType/Type0/CIDFont, Encodings, ToUnicode,
-  embedded CMaps, vertical writing metrics and glyph outlines.
-- M1: color spaces (Gray/RGB/CMYK/ICCBased/Indexed/Separation/DeviceN) and
+  embedded CMaps, predefined Unicode/GBK/Shift-JIS/Big5/EUC-KR/UHC CMaps,
+  vertical writing
+  metrics and glyph outlines.
+- M1: color spaces (Gray/RGB/CMYK/ICCBased/Indexed/Separation/DeviceN,
+  CalGray/CalRGB/Lab, ICC matrix-shaper profiles with Bradford adaptation,
+  shared by content fills, shadings, and images) and
   shadings Type 1–7 (function, axial, radial, free-form/lattice/Coons/tensor
   mesh patches), tiling patterns, and image decoding with SMask masks.
 - M1: `pagella render` scanline canvas, anti-aliased fills/strokes, clipping,
@@ -51,6 +57,212 @@ Version rules for this repository:
   and wasm32/quality gates in `pagella-render`.
 - M1 preview documentation and benchmark baselines updated for `pdf-render`
   (67 cases, p95 within gate) and full pdf.js corpus regression.
+- M2: PDF writer (`pagella-write`) with object serialization, classic xref
+  rebuild, object-stream (`/ObjStm`) + xref-stream (`/Type /XRef`) writing,
+  byte-preserving incremental save preserving `/Prev` chains, and
+  `pagella edit --ops` metadata (`/Info`), page-rotation, and page
+  reorder/delete updates, plus `pagella merge`, `pagella split`, and
+  `pagella validate --profile pdfa|pdfua|signature|basic` structural checks,
+  coordinate-bearing text extraction (`pagella-pdf::text_extract`), and
+  AcroForm field reading plus text, checkbox, radio, and choice filling with
+  generated appearances and `/DR` `/DA` font reuse, and page insertion from
+  another PDF via `pagella edit` `insert` operations, and annotation
+  add/update/delete (`highlight`, `text`, `free_text`, `stamp`) with appearances,
+  `pagella sign` detached CMS (RSA SHA-256) signing with ByteRange patching,
+  hex-string PDF object serialization, XMP metadata read/update/remove via
+  `pagella edit` `xmp` / `remove_xmp`, and cryptographic detached CMS
+  verification in `pagella validate --profile signature` (RSA PKCS#1 v1.5,
+  SHA-256, `/ByteRange` offset/length pairs), and raw 8-bit RGB render
+  output via `pagella render --format raw`, and inherited AcroForm field
+  flags/options/default-appearance resolution, and `pagella text` extraction
+  (`--json` emits `pagella.text/v1` spans with coordinates), including text
+  from annotation appearance streams and logical Type 3 glyph text (without
+  rendering fallback glyphs), plus page content additions for Helvetica text
+  blocks and raw RGB image XObjects (`edit` ops `text_block`/`image`).
+- M1: pure-Rust baseline JPEG encoder (`render --format jpeg --quality`).
+- AcroForm multi-select choice filling (`/V` arrays and `/I` indices).
+- PDF/A validation: OutputIntent structure/profile checks and recursive Form XObject font checks.
+- AcroForm rich-text fields write escaped `/RV` XHTML alongside `/V`.
+- AcroForm inherited `/DR /Font` lookup across parent fields.
+- Embedded file attachments: add/list/remove APIs and `edit` ops `attach`/`detach`.
+- AcroForm rotated widget appearances via `/MK /R` (BBox + Form `/Matrix`).
+- AcroForm `/Q` alignment with inherited quadding and Helvetica/`/Widths` measurement.
+- PAdES signing: optional SHA-512 CMS digest via `sign_pdf_with_digest` and `pagella sign --digest`.
+- PAdES signing: RSASSA-PSS with SHA-256/SHA-512 via `sign_pdf_pss_with_digest` and `pagella sign --pss`.
+- Vertical writing: Tz applies to glyph horizontal scale only, with regression coverage for vertical advances and TJ offsets.
+- Renderer: transparency group Form `/BBox` clipping.
+- Renderer: knockout transparency group path fills reset against the group backdrop.
+- Renderer: knockout transparency group images reset against the group backdrop.
+- Renderer: non-isolated transparency groups composite directly against the page backdrop.
+- PDF/UA validation: structure-tree `/S`, `/P`, cycle, RoleMap, MCR/OBJR and `/Tabs` checks.
+- PDF/A validation: resource color spaces (ICCBased, Indexed, Separation, DeviceN, device RGB/CMYK output-intent matching).
+- PDF/A validation: content-stream device color operators with recursive Form XObject scanning.
+- PDF/A validation: tiling pattern streams and pattern/shading color spaces.
+- PDF/A validation: ExtGState soft-mask group resources and content.
+- PDF/A validation: inline image `/CS` color spaces.
+- PDF/A validation: resource color space aliases and nested Indexed base spaces.
+- PDF/A validation: ExtGState blend modes, alpha ranges, and soft-mask structure.
+- PDF/A validation: page, Form XObject, and soft-mask transparency group structure.
+- PDF/UA validation: annotation `/Contents` or `/Alt` descriptions and widget `/TU` inheritance.
+- PDF/UA validation: Figure `/Alt` or `/ActualText` requirement.
+- PDF/UA validation: Table row and TR cell requirements.
+- PDF/UA validation: TH `/A` table scope attribute requirement.
+- PDF/UA validation: List/LI and LBody requirements.
+- PDF/UA validation: structure types must be standard or mapped through RoleMap.
+- PDF/A validation: XMP metadata PDF/A identification warning; fixed XMP magic window length check.
+- PDF/A validation: reject embedded JavaScript actions across all objects.
+- PDF/A validation: also reject Launch, Sound, Movie, ResetForm, and ImportData actions.
+- PDF/A validation: annotation dictionary/subtype checks and missing normal appearance warning.
+- Document IR: added `docs/ir.md` pre-freeze spec and extended `pagella-ir` with lines, glyphs, styles, font metrics, formula nodes, annotations, and resource references.
+- Document IR: added `pagella-pdf::pdf_to_ir` converting text spans into IR blocks, lines, glyphs, and resource references with page rotation handling.
+- Document IR: `pdf_to_ir` now also converts page annotations with rects, contents, alt text, and widget parent titles.
+- Document IR: added five golden snapshot fixtures and a snapshot test harness under `crates/pagella-ir/tests`.
+- DOCX: added OPC package reader and basic paragraph-to-IR conversion with ZIP/XML error handling.
+- DOCX: added docDefaults/style/direct run property inheritance for font size, color, and font family in IR conversion.
+- DOCX: added numbering.xml parsing with decimal and bullet list prefixes in IR conversion.
+- DOCX: preserved per-run font size, color, and font family across mixed runs in one paragraph.
+- DOCX: resolved style basedOn chains for run properties and inherited numbering.
+- DOCX: resolved word/theme/theme1.xml major/minor fonts from rFonts theme attributes.
+- DOCX: added multilevel list placeholder numbering with letter/Roman formats and deeper-level resets.
+- DOCX: converted drawing/pict image relationships into IR image blocks with alt text.
+- DOCX: converted w:tbl tables to IR Table blocks with gridSpan column counts and cell text blocks.
+- DOCX: read header, footer, footnote, endnote, and comment parts with paragraph text extraction.
+- DOCX: converted inline/display OMML formulas into IR Formula blocks with raw markup.
+- Document IR: FormulaNode gained optional raw source markup.
+- Understand: added OCR page/block/line source model with OCR-to-IR conversion.
+- DOCX: added `docx_to_ir_with_warnings` diagnostics for unknown body and run elements.
+- OFD: parsed PageArea/PhysicalBox page dimensions and TextObject FillColor.
+- EPUB: flattened nested block containers and converted img elements to IR image resources with alt text.
+- EPUB: converted HTML tables with colspan column counts and cell text blocks.
+- Write: added `ir_to_pdf_with_images` embedding JPEG and 8-bit PNG images as PDF XObjects.
+- Write: added `ir_to_pdf_with_font_and_images` combining subset font embedding with image XObjects.
+- DOCX: read word/media binary parts and embed DOCX images in CLI conversion.
+- DOCX: extracted text box (`w:txbxContent`) paragraphs without duplicating outer paragraph text.
+- Docs: added document IR v1 freeze review with golden snapshot hashes and post-freeze rules.
+- Typeset: added greedy and simplified Knuth-Plass line breaking with configurable kinsoku and first-line indent.
+- Typeset: added punctuation compression, CJK-Latin spacing insertion, and line justification spacing.
+- Typeset: added OMML parser producing a formula layout tree (fractions, radicals, scripts, n-ary, matrices, delimiters, functions).
+- Typeset: added LaTeX math subset parser into the same formula tree.
+- Typeset: add LaTeX matrix/pmatrix/bmatrix environments mapped to Matrix/Delimiter nodes.
+- Typeset: add baseline-relative formula metrics measurement (`MathMetrics`, `measure_math`).
+- Typeset: add inline formula line-box metrics (`inline_line_metrics`, `InlineLineMetrics`).
+- Typeset: add document grid snapping and widow/orphan page-break adjustment.
+- Typeset: add fixed/multiple/at-least line spacing resolution and digit-unit spacing insertion.
+- Typeset: add normalized CJK font metrics reference table with aliases and fallback.
+- Typeset: add clreq baseline geometric integration tests for kinsoku, punctuation, spacing, grid, widow/orphan.
+- Bench: added `typeset` suite with 8 clreq/formula cases and a passing suite test.
+- Typeset: add hanging punctuation offsets and equal-width column layout interface.
+- Typeset: add formula layout primitives (`FormulaDrawOp`, `FormulaLayout`, `layout_math`).
+- Write: render Formula IR blocks as text and stroked-line PDF content primitives.
+- Typeset: add 100 generated formula structural cases covering trees, metrics, and layout primitives.
+- Typeset: add multi-line formula block layout with alignment and numbering.
+- Typeset: render tall formula delimiters as stretchy vector line segments.
+- Typeset: add punctuation-compressed justification widths and mixed justification helper.
+- Typeset: apply hanging punctuation offset to trailing line units.
+- Typeset: add vertical column line breaking by column height.
+- CLI: add `pagella math <expr>` for LaTeX/OMML formula PDF output.
+- Understand: add scan preprocessing (grayscale, Otsu binarization, median denoise, skew estimation).
+- Understand: add shadow removal, grayscale rotation, and deskew wrapper.
+- Understand: add symmetric int8/int4 weight quantize/dequantize helpers with packed nibbles.
+- Understand: add OCR reading-order helpers for horizontal, multi-column, and vertical-RTL layouts.
+- Understand: add OCR table structure recognition from positioned text lines.
+- Understand: add pure-Rust dense tensor primitives (matmul, relu, argmax, softmax).
+- Understand: add OCR layout region classification (header/footer/watermark/body kinds).
+- Understand: add model manifest parsing, SHA-256 verification, and local cache installation helpers.
+- Understand: add OCR page Markdown export with formula/image/table and optional bbox comments.
+- Understand: add OCR benchmark metrics (CER, table cells, formula match, pages/s).
+- Understand: add minimal GGUF v3 single-tensor F32 reader/writer with alignment checks.
+- Understand: add ink connected-component detection and horizontal line grouping helpers.
+- Understand: add heuristic linear formula to LaTeX normalization for OCR formula blocks.
+- Understand: infer table row/column spans from OCR cell bounding boxes.
+- Understand: expose recognized OCR table cells as IR text blocks.
+- Typeset: add common unit/quantifier tokens and extended digit-unit spacing.
+- Typeset: add dictionary segmentation and word-aware line breaking helpers.
+- Typeset: add CJK metrics license classification and audit helpers.
+- Write: add visual text-block cover rectangle helper.
+- Write: add byte-level text replacement for simple unfiltered content streams.
+- CLI: expose `replace_text` edit operation for simple PDF text replacement.
+- Write/CLI: estimate replacement overflow and reject with `--reflow error`.
+- Understand/CLI: fetch model sources over plain HTTP with redirect and size limits.
+- Understand: detect reading-order columns from OCR block x-intervals.
+- Understand: add multi-tensor F32 GGUF read/write support.
+- Understand: read and write GGUF string metadata alongside tensors.
+- Understand: add Q8_0-style quantized int8 GGUF tensor codec.
+- Understand: execute small feed-forward tensor graphs.
+- CLI: derive OCR Markdown from embedded PDF text when no recognition model is available.
+- CLI: convert PDF embedded text through the OCR-to-IR pipeline.
+- Bench: add synthetic OCR suite with CER, throughput, layout, table, and fixture cases.
+- CLI: verify OCR benchmark suite JSON report.
+- Write/CLI: remove text from simple PDF content streams via `remove_text`.
+- Write: render inline color runs in rich-text form field appearances.
+- Write: add bold/italic font variants for rich-text form appearances.
+- CLI: verify cached model hashes and print model licenses.
+- Typeset/Write: parse inline formulas and expand real text line boxes.
+- Write: draw inline formulas as PDF primitives instead of literal dollar text.
+- CLI: shrink-to-fit mode for overflowing text replacements.
+- IR/EPUB: preserve HTML table row spans in IR.
+- DOCX: preserve vertical cell merges in IR row spans.
+- Understand: build executable model graphs from GGUF weights.
+- IR/DOCX: preserve table column widths from tblGrid.
+- CLI: inspect cached GGUF model tensors and metadata.
+- CLI: deterministic random edit-operation robustness test.
+- Understand: ignore image blocks when detecting text columns.
+- Oracle: add pagella-oracle crate, report schema, smoke suite, and CLI commands.
+- Oracle: add JSON artifact adapters for docx/xlsx/pptx office suites.
+- Oracle: add corpus verification script and oracle documentation.
+- Oracle: add script-backed adapters and Windows Office oracle scripts.
+- Oracle: render reproducible baseline tables from reports.
+- Bench: add 100 generated CJK line-breaking cases to typeset suite.
+- Typeset: read normalized metrics from real TrueType font files.
+- Understand: multi-tensor Q8_0 GGUF and dequantized model graph.
+- Write: automatic PDF/UA structure-tree tagging.
+- CLI: `pagella tag` command for PDF/UA tagging.
+- Write: PAdES DSS validation-data streams and VRI.
+- CLI: local HTTP/JSON service with MCP-style tool adapter.
+- Oracle: structured docx/xlsx/pptx diff comparators and CLI diff subcommand.
+- Understand: sigmoid and broadcast multiply tensor graph nodes.
+- Bench: refresh score table for all registered suites.
+- CLI: CycloneDX SBOM generation from Cargo.lock.
+- PDF: fallback rendering for Ink annotations.
+- Docs: ADR 0010–0012 for XLSX core scope, oracle schemas and PDF/UA/DSS.
+- Docs: ADR 0003–0008 for FFI, rasterizer, hayro, models, fonts and WASM.
+- Docs: GitHub Pages site skeleton and quickstart.
+- Docs: first competitive and benchmark review snapshot.
+- Corpus: provenance governance audit and separate oracle manifest.
+- Typeset: vertical glyph placement with rotation and baselines.
+- Write: vertical PDF text matrices for rotated glyphs.
+- Typeset: real CJK font metric verification with OFL fixture.
+- Typeset: expanded LaTeX math symbol table.
+- DOCX: minimal IR-to-DOCX writer with tables, vMerge and formulas; convert can emit .docx.
+- Render: shared blend-run hot loop with backend detection.
+- Write: emit Tc/Tz from IR tracking and horizontal scale.
+- Write: CFF (OTTO) font embedding via CIDFontType0 and FontFile3.
+- Models: unified F32/Q8_0 GGUF inspection for pagella models inspect.
+- Math: matrix cell centering covered by layout test.
+- DOCX: nested table reading with per-cell text deduplication.
+- Write: specific unsupported-image diagnostics for GIF and EMF.
+- Render: PNG gray+alpha and RGBA decode composited over white.
+- Render: palette (color type 3) PNG decode via PLTE.
+- Render: diff regions and ASCII heatmap helpers.
+- CLI: pagella diff --regions and --heatmap outputs.
+- Typeset: open-font substitution mapping and line-break compatibility check.
+- Write: MCID marked-content references and ParentTree entries in PDF/UA tagging.
+- PDF: BDC/BMC/EMC content-operator handling with MCID callbacks.
+- CLI: add `pagella ocr <ocr.json> -o out.md` JSON fixture to Markdown path.
+- CLI: add `pagella convert <ocr.json> -o out.pdf` OCR fixture to IR to PDF path.
+- CLI: wire `pagella models pull <name>` with manifest source, SHA-256 verification, and cache installation.
+- EPUB: read manifest image bytes and embed EPUB images in CLI conversion.
+- OFD: read MultiMedia image bytes and embed OFD images in CLI conversion.
+- CLI: added end-to-end test for DOCX media image embedding in `convert`.
+- EPUB: added container/OPF package parsing (metadata, manifest, spine) and basic XHTML-to-IR page conversion.
+- EPUB: added EPUB3 nav and EPUB2 NCX table-of-contents parsing with nesting depth.
+- EPUB: added minimal CSS rule/inline style application to XHTML IR blocks.
+- OFD: added package parsing (OFD/Document/Content/fonts/signatures) and basic text/image content-to-IR conversion.
+- Write: added basic Helvetica IR-to-PDF serialization.
+- Write: added greedy Latin wrapping with hyphenation and page pagination for IR-to-PDF output.
+- Write: added `ir_to_pdf_with_font` with TrueType glyf/loca subsetting and Type0/Identity-H font embedding.
+- CLI: added `convert <in> -o <out.pdf>` for DOCX, EPUB, and OFD inputs.
+- Document IR: Style now carries line_height, text_align, and text_indent.
 - Repository documentation completed against the sopbook standard: 20-section
   bilingual README, THIRD-PARTY.md, docs/api.md, docs/naming.md,
   docs/release.md, GitHub issue/PR templates, and bilingual repo metadata.
