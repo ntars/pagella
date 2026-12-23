@@ -215,13 +215,19 @@ fn validate_pdfa(document: &Document, report: &mut ValidationReport) {
                 {
                     let text = String::from_utf8_lossy(&data);
                     let has_namespace = text.contains("http://www.aiim.org/pdfa/ns/id/");
-                    let has_part = text.contains("pdfaid:part") || text.contains("pdfa:part");
-                    let has_conformance =
-                        text.contains("pdfaid:conformance") || text.contains("pdfa:conformance");
-                    if !(has_namespace && has_part && has_conformance) {
+                    let summary = crate::xmp::summarize_xmp(&data);
+                    let part_ok = summary
+                        .pdfa_part
+                        .as_deref()
+                        .is_some_and(|part| matches!(part, "1" | "2" | "3"));
+                    let conformance_ok = summary
+                        .pdfa_conformance
+                        .as_deref()
+                        .is_some_and(|value| matches!(value, "A" | "B" | "U"));
+                    if !(has_namespace && part_ok && conformance_ok) {
                         report.warning(
                             "pdfa.xmp_identification",
-                            "XMP metadata should declare the PDF/A identification namespace, part, and conformance",
+                            "XMP metadata should declare the PDF/A identification namespace, part (1-3), and conformance (A/B/U)",
                         );
                     }
                 }
@@ -1595,6 +1601,43 @@ fn check_structure_tree(document: &Document, root_value: &Object, report: &mut V
             );
         }
     }
+    // PDF/UA requires a ParentTree number tree mapping every marked-content
+    // identifier to its enclosing structure elements, plus ParentTreeNextKey.
+    match root.get("ParentTree").map(|value| document.resolve(value)) {
+        Some(Object::Dict(tree)) => {
+            if let Some(nums) = tree.get("Nums").map(|value| document.resolve(value)) {
+                match nums.as_array() {
+                    Some(items) if items.len() % 2 != 0 => error(
+                        report,
+                        "pdfua.parent_tree",
+                        "/ParentTree /Nums must contain key/value pairs",
+                    ),
+                    None => error(
+                        report,
+                        "pdfua.parent_tree",
+                        "/ParentTree /Nums must be an array",
+                    ),
+                    _ => {}
+                }
+            } else {
+                error(report, "pdfua.parent_tree", "/ParentTree is missing /Nums");
+            }
+        }
+        Some(_) => error(
+            report,
+            "pdfua.parent_tree",
+            "/ParentTree must be a dictionary",
+        ),
+        None => {
+            report.warning("pdfua.parent_tree", "/StructTreeRoot requires /ParentTree");
+        }
+    }
+    if root.get("ParentTreeNextKey").is_none() {
+        report.warning(
+            "pdfua.parent_tree_next_key",
+            "/StructTreeRoot is missing /ParentTreeNextKey",
+        );
+    }
     let role_map = root
         .get("RoleMap")
         .map(|value| document.resolve(value))
@@ -1995,8 +2038,8 @@ fn validate_signature(document: &Document, report: &mut ValidationReport) {
         .unwrap_or_default();
     let mut has_signature = false;
     let mut verified = 0usize;
-    for field in fields {
-        let field = document.resolve(&field);
+    for field in &fields {
+        let field = document.resolve(field);
         let Some(dict) = field.as_dict_like() else {
             continue;
         };
@@ -2041,6 +2084,78 @@ fn validate_signature(document: &Document, report: &mut ValidationReport) {
             "signature.none_verified",
             "no signature field passed CMS verification",
         );
+    }
+    check_dss(document, &catalog, &fields, report);
+}
+
+fn check_dss(
+    document: &Document,
+    catalog: &Dict,
+    fields: &[Object],
+    report: &mut ValidationReport,
+) {
+    let Some(dss_value) = catalog.get("DSS") else {
+        return;
+    };
+    let resolved_dss = document.resolve(dss_value);
+    let Some(dss) = resolved_dss.as_dict_like() else {
+        error(report, "signature.dss", "catalog /DSS is not a dictionary");
+        return;
+    };
+    for key in ["Certs", "CRLs", "OCSPs"] {
+        let Some(items) = dss.get(key) else {
+            continue;
+        };
+        let resolved_items = document.resolve(items);
+        let Some(array) = resolved_items.as_array() else {
+            error(
+                report,
+                "signature.dss",
+                format!("/DSS /{key} is not an array"),
+            );
+            continue;
+        };
+        for item in array {
+            let resolved = document.resolve(item);
+            if !matches!(resolved, Object::Stream(_)) {
+                error(
+                    report,
+                    "signature.dss",
+                    format!("/DSS /{key} entries must be streams"),
+                );
+                break;
+            }
+        }
+    }
+    let Some(vri_value) = dss.get("VRI") else {
+        report.warning("signature.dss_vri", "/DSS is missing /VRI");
+        return;
+    };
+    let resolved_vri = document.resolve(vri_value);
+    let Some(vri) = resolved_vri.as_dict_like() else {
+        error(report, "signature.dss_vri", "/DSS /VRI is not a dictionary");
+        return;
+    };
+    for field in fields {
+        let Some(name) = document
+            .resolve(field)
+            .as_dict_like()
+            .and_then(|dict| dict.get("T"))
+            .and_then(|value| {
+                document
+                    .resolve(value)
+                    .as_bytes()
+                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            })
+        else {
+            continue;
+        };
+        if vri.get(&name).is_none() {
+            report.warning(
+                "signature.dss_vri",
+                format!("signature field {name} has no /DSS /VRI entry"),
+            );
+        }
     }
 }
 
@@ -2403,6 +2518,101 @@ mod tests {
             format!("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
         );
         pdf
+    }
+
+    #[test]
+    fn signature_validates_dss_entries_and_vri_coverage() {
+        let build = |cert_object: &str| -> Vec<u8> {
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /DSS << /Certs [5 0 R] /VRI << >> >> >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R] >>".to_owned(),
+                "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Signature1) /Rect [10 10 110 30] /V 6 0 R >>".to_owned(),
+                cert_object.to_owned(),
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1 2 3] /Contents <00> >>".to_owned(),
+            ];
+            let mut pdf = b"%PDF-1.4\n".to_vec();
+            let mut offsets = Vec::new();
+            for (index, body) in objects.iter().enumerate() {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(
+                    format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes(),
+                );
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+            for offset in offsets {
+                pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                    .as_bytes(),
+            );
+            pdf
+        };
+        // Stream certificate: DSS structure valid, but Signature1 lacks a VRI entry.
+        let ok = Document::open(build("<< /Length 4 >>\nstream\nCERT\nendstream"))
+            .expect("open valid dss");
+        let report = validate_document(&ok, "signature").expect("report");
+        assert!(
+            !report.issues.iter().any(|i| i.code == "signature.dss"),
+            "{:?}",
+            report.issues
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| { i.code == "signature.dss_vri" && i.message.contains("Signature1") })
+        );
+        // Non-stream certificate entry: structure error.
+        let bad = Document::open(build("42")).expect("open bad dss");
+        let report = validate_document(&bad, "signature").expect("report");
+        assert!(report.issues.iter().any(|i| i.code == "signature.dss"));
+    }
+
+    #[test]
+    fn pdfua_validates_parent_tree_nums_shape() {
+        let build = |nums: &str, next_key: &str| -> Vec<u8> {
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R /Lang (en-US) /MarkInfo << /Marked true >> /ViewerPreferences << /DisplayDocTitle true >> /StructTreeRoot 4 0 R >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Tabs /S >>".to_owned(),
+                format!("<< /Type /StructTreeRoot /K [5 0 R] /ParentTree 6 0 R {next_key} >>"),
+                "<< /Type /StructElem /S /Document /P 4 0 R /K [] >>".to_owned(),
+                format!("<< /Nums [{nums}] >>"),
+            ];
+            let mut pdf = b"%PDF-1.4\n".to_vec();
+            let mut offsets = Vec::new();
+            for (index, body) in objects.iter().enumerate() {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(
+                    format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes(),
+                );
+            }
+            let xref = pdf.len();
+            pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+            for offset in offsets {
+                pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(
+                format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                    .as_bytes(),
+            );
+            pdf
+        };
+        let odd = Document::open(build("0 [5 0 R] 1", "/ParentTreeNextKey 2")).expect("open odd");
+        let report = validate_document(&odd, "pdfua").expect("report");
+        assert!(report.issues.iter().any(|i| i.code == "pdfua.parent_tree"));
+        let valid = Document::open(build("0 [5 0 R]", "/ParentTreeNextKey 1")).expect("open valid");
+        let report = validate_document(&valid, "pdfua").expect("report");
+        assert!(report.is_valid(), "{:?}", report.issues);
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code.starts_with("pdfua.parent_tree"))
+        );
     }
 
     #[test]
@@ -3186,6 +3396,32 @@ mod tests {
             format!("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
         );
         pdf
+    }
+
+    #[test]
+    fn pdfa_warns_on_invalid_xmp_pdfa_part_or_conformance() {
+        let bad_part = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="9" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta>"#;
+        let document = Document::open(pdfa_xmp_pdf(bad_part)).expect("open bad part");
+        let report = validate_document(&document, "pdfa").expect("validate bad part");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "pdfa.xmp_identification"),
+            "{:?}",
+            report.issues
+        );
+        let bad_conf = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="Z"/></rdf:RDF></x:xmpmeta>"#;
+        let document = Document::open(pdfa_xmp_pdf(bad_conf)).expect("open bad conformance");
+        let report = validate_document(&document, "pdfa").expect("validate bad conformance");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "pdfa.xmp_identification"),
+            "{:?}",
+            report.issues
+        );
     }
 
     #[test]

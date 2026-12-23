@@ -5,6 +5,7 @@ members = [
     "crates/pagella-pdf",
     "crates/pagella-ofd",
     "crates/pagella-docx",
+    "crates/pagella-pptx",
     "crates/pagella-epub",
     "crates/pagella-typeset",
     "crates/pagella-understand",
@@ -34,6 +35,7 @@ pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.2" }
 pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.2" }
 pagella-write = { path = "crates/pagella-write", version = "1.0.0-alpha.2" }
 pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.2" }
+pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-alpha.2" }
 pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.2" }
 pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-alpha.2" }
 pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-alpha.2" }

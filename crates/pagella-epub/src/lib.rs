@@ -389,11 +389,155 @@ fn parse_metadata(root: roxmltree::Node<'_, '_>) -> EpubMetadata {
     }
 }
 
+/// Appends one XHTML table (and any nested tables) to the IR block stream.
+fn append_html_table<'a, 'b>(
+    node: roxmltree::Node<'a, 'b>,
+    rules: &[css::CssRule],
+    blocks: &mut Vec<Block>,
+    cursor_y: &mut f64,
+) {
+    let mut rows = 0usize;
+    let mut columns = 0usize;
+    let mut cell_texts: Vec<(String, css::CssProperties)> = Vec::new();
+    let mut cell_row_spans = Vec::new();
+    let mut nested_tables = Vec::new();
+    for row in node
+        .descendants()
+        .filter(|row| row.is_element() && row.tag_name().name() == "tr")
+    {
+        // A `tr` belongs to the nearest enclosing table; skip rows inside a
+        // nested table so they are emitted separately.
+        if row
+            .ancestors()
+            .find(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "table")
+            != Some(node)
+        {
+            continue;
+        }
+        rows += 1;
+        let mut row_columns = 0usize;
+        for cell in row
+            .children()
+            .filter(|cell| cell.is_element() && matches!(cell.tag_name().name(), "td" | "th"))
+        {
+            let span = attr_local(cell, "colspan")
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(1);
+            row_columns += span;
+            let row_span = attr_local(cell, "rowspan")
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(1);
+            cell_row_spans.push(row_span);
+            let text = cell
+                .descendants()
+                .filter(|descendant| {
+                    descendant.is_text()
+                        && !descendant
+                            .ancestors()
+                            .take_while(|a| a.id() != cell.id())
+                            .any(|a| a.is_element() && a.tag_name().name() == "table")
+                })
+                .filter_map(|descendant| descendant.text())
+                .collect::<String>();
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                let class_attr = attr_local(cell, "class").unwrap_or_default();
+                let classes: Vec<&str> = class_attr.split_whitespace().collect();
+                let props = css::apply_rules(
+                    rules,
+                    cell.tag_name().name(),
+                    attr_local(cell, "id").as_deref(),
+                    &classes,
+                    attr_local(cell, "style").as_deref(),
+                );
+                cell_texts.push((text, props));
+            }
+            for nested in cell
+                .descendants()
+                .filter(|d| d.is_element() && d.tag_name().name() == "table")
+            {
+                nested_tables.push(nested);
+            }
+        }
+        columns = columns.max(row_columns);
+    }
+    if rows == 0 {
+        return;
+    }
+    let table_height = rows as f64 * 24.0;
+    blocks.push(Block {
+        bbox: Rect::new(72.0, *cursor_y, 451.0, table_height),
+        kind: BlockKind::Table {
+            rows,
+            columns,
+            row_spans: cell_row_spans,
+            column_widths: Vec::new(),
+        },
+        lines: Vec::new(),
+        reading_order: blocks.len() as u32,
+    });
+    *cursor_y += table_height + 6.0;
+    for (text, props) in cell_texts {
+        let font_size = props.font_size.unwrap_or(12.0);
+        let color = props.color.unwrap_or_default();
+        let advance = font_size * 0.5;
+        let width = advance * text.chars().count() as f64;
+        let usable_width = 595.0 - 144.0;
+        let x = match props.text_align.unwrap_or_default() {
+            TextAlign::Center => 72.0 + (usable_width - width).max(0.0) / 2.0,
+            TextAlign::Right => 72.0 + (usable_width - width).max(0.0),
+            _ => 72.0,
+        };
+        let bbox = Rect::new(x, *cursor_y, width, font_size);
+        let glyphs = text
+            .chars()
+            .enumerate()
+            .map(|(index, character)| Glyph {
+                bbox: Rect::new(x + index as f64 * advance, *cursor_y, advance, font_size),
+                origin: Point {
+                    x: x + index as f64 * advance,
+                    y: *cursor_y + font_size * 0.8,
+                },
+                character,
+                advance,
+                resource: None,
+            })
+            .collect();
+        blocks.push(Block {
+            bbox,
+            kind: BlockKind::Text(text.clone()),
+            lines: vec![Line {
+                bbox,
+                baseline: *cursor_y + font_size * 0.8,
+                glyphs,
+                text,
+                style: Style {
+                    font_size,
+                    color,
+                    ..Style::default()
+                },
+            }],
+            reading_order: blocks.len() as u32,
+        });
+        *cursor_y += font_size * 1.2;
+    }
+    *cursor_y += 6.0;
+    let mut seen: Vec<roxmltree::NodeId> = Vec::new();
+    for nested in nested_tables {
+        if !seen.contains(&nested.id()) {
+            seen.push(nested.id());
+            append_html_table(nested, rules, blocks, cursor_y);
+        }
+    }
+}
+
 /// Converts EPUB bytes into the document IR.
 ///
 /// Each spine XHTML document becomes one A4 IR page. Direct child paragraphs
 /// and headings of `<body>` become text blocks with a simple vertical cursor.
-/// CSS, TOC, tables, and images are not yet converted.
+/// CSS, TOC, tables, and images are converted where supported.
 pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
     let package = EpubPackage::parse(bytes)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
@@ -418,6 +562,15 @@ pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
         let xhtml = read_part(&mut archive, spine_item)?;
         let document = roxmltree::Document::parse(&xhtml)
             .map_err(|error| EpubError::Xml(error.to_string()))?;
+        let mut doc_rules = rules.clone();
+        for style in document
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "style")
+        {
+            if let Some(css) = style.text() {
+                doc_rules.extend(parse_css(css));
+            }
+        }
         let Some(body) = document
             .descendants()
             .find(|node| node.is_element() && node.tag_name().name() == "body")
@@ -489,99 +642,16 @@ pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
                 continue;
             }
             if name == "table" {
-                let mut rows = 0usize;
-                let mut columns = 0usize;
-                let mut cell_texts = Vec::new();
-                let mut cell_row_spans = Vec::new();
-                for row in node
-                    .descendants()
-                    .filter(|row| row.is_element() && row.tag_name().name() == "tr")
+                // Nested tables are emitted by their enclosing table; only
+                // dispatch top-level tables here.
+                if node
+                    .ancestors()
+                    .skip(1)
+                    .any(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "table")
                 {
-                    rows += 1;
-                    let mut row_columns = 0usize;
-                    for cell in row.children().filter(|cell| {
-                        cell.is_element() && matches!(cell.tag_name().name(), "td" | "th")
-                    }) {
-                        let span = attr_local(cell, "colspan")
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .filter(|value| *value > 0)
-                            .unwrap_or(1);
-                        row_columns += span;
-                        let row_span = attr_local(cell, "rowspan")
-                            .and_then(|value| value.parse::<usize>().ok())
-                            .filter(|value| *value > 0)
-                            .unwrap_or(1);
-                        cell_row_spans.push(row_span);
-                        let text = cell
-                            .descendants()
-                            .filter(|descendant| descendant.is_text())
-                            .filter_map(|descendant| descendant.text())
-                            .collect::<String>();
-                        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                        if !text.is_empty() {
-                            cell_texts.push(text);
-                        }
-                    }
-                    columns = columns.max(row_columns);
-                }
-                if rows == 0 {
                     continue;
                 }
-                let table_height = rows as f64 * 24.0;
-                blocks.push(Block {
-                    bbox: Rect::new(72.0, cursor_y, 451.0, table_height),
-                    kind: BlockKind::Table {
-                        rows,
-                        columns,
-                        row_spans: cell_row_spans,
-                        column_widths: Vec::new(),
-                    },
-                    lines: Vec::new(),
-                    reading_order: blocks.len() as u32,
-                });
-                cursor_y += table_height + 6.0;
-                for text in cell_texts {
-                    let font_size = 12.0;
-                    let advance = font_size * 0.5;
-                    let width = advance * text.chars().count() as f64;
-                    let bbox = Rect::new(72.0, cursor_y, width, font_size);
-                    let glyphs = text
-                        .chars()
-                        .enumerate()
-                        .map(|(index, character)| Glyph {
-                            bbox: Rect::new(
-                                72.0 + index as f64 * advance,
-                                cursor_y,
-                                advance,
-                                font_size,
-                            ),
-                            origin: Point {
-                                x: 72.0 + index as f64 * advance,
-                                y: cursor_y + font_size * 0.8,
-                            },
-                            character,
-                            advance,
-                            resource: None,
-                        })
-                        .collect();
-                    blocks.push(Block {
-                        bbox,
-                        kind: BlockKind::Text(text.clone()),
-                        lines: vec![Line {
-                            bbox,
-                            baseline: cursor_y + font_size * 0.8,
-                            glyphs,
-                            text,
-                            style: Style {
-                                font_size,
-                                ..Style::default()
-                            },
-                        }],
-                        reading_order: blocks.len() as u32,
-                    });
-                    cursor_y += font_size * 1.2;
-                }
-                cursor_y += 6.0;
+                append_html_table(node, &doc_rules, &mut blocks, &mut cursor_y);
                 continue;
             }
             let text = node
@@ -605,7 +675,7 @@ pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
             let id_attr = attr_local(node, "id");
             let inline = attr_local(node, "style");
             let props = apply_rules(
-                &rules,
+                &doc_rules,
                 name,
                 id_attr.as_deref(),
                 &classes,
@@ -972,6 +1042,97 @@ mod tests {
             writer.finish().expect("finish zip");
         }
         cursor.into_inner()
+    }
+
+    #[test]
+    fn applies_cell_css_to_table_text_blocks() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("META-INF/container.xml", options)
+                .expect("container");
+            writer.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#).expect("write container");
+            writer
+                .start_file("OEBPS/content.opf", options)
+                .expect("opf");
+            writer.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata><title>Cell CSS</title></metadata><manifest><item id="c1" href="chapters/ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#).expect("write opf");
+            writer
+                .start_file("OEBPS/chapters/ch1.xhtml", options)
+                .expect("ch1");
+            writer.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><style>td.big { font-size: 18pt; color: #FF0000; text-align: right; }</style></head><body><table><tr><td class="big">Big</td><td>Norm</td></tr></table></body></html>"#).expect("write ch1");
+            writer.finish().expect("finish zip");
+        }
+        let ir = epub_to_ir(&cursor.into_inner()).expect("convert cell css");
+        let big = ir.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(&block.kind, BlockKind::Text(t) if t == "Big"))
+            .expect("big cell text");
+        assert_eq!(big.lines[0].style.font_size, 18.0);
+        assert!(big.lines[0].style.color.red > 0.9);
+        assert!(big.lines[0].style.color.green < 0.1);
+        assert!(big.bbox.x > 400.0, "right aligned x: {}", big.bbox.x);
+        let norm = ir.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(&block.kind, BlockKind::Text(t) if t == "Norm"))
+            .expect("normal cell text");
+        assert_eq!(norm.lines[0].style.font_size, 12.0);
+        assert_eq!(norm.bbox.x, 72.0);
+    }
+
+    #[test]
+    fn converts_nested_html_tables_without_duplicate_text() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("META-INF/container.xml", options)
+                .expect("start container");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0" encoding="UTF-8"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#,
+                )
+                .expect("write container");
+            writer
+                .start_file("OEBPS/content.opf", options)
+                .expect("start opf");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata><title>Nested</title></metadata><manifest><item id="c1" href="chapters/ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#,
+                )
+                .expect("write opf");
+            writer
+                .start_file("OEBPS/chapters/ch1.xhtml", options)
+                .expect("start ch1");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><table><tr><td>Outer<table><tr><td>Inner</td></tr></table></td><td>Right</td></tr></table></body></html>"#,
+                )
+                .expect("write ch1");
+            writer.finish().expect("finish zip");
+        }
+        let ir = epub_to_ir(&cursor.into_inner()).expect("convert nested epub table");
+        let table_count = ir.pages[0]
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::Table { .. }))
+            .count();
+        assert_eq!(table_count, 2, "outer and nested table emitted");
+        let texts: Vec<&str> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["Outer", "Right", "Inner"], "{texts:?}");
     }
 
     #[test]

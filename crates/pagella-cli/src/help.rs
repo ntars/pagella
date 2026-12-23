@@ -37,6 +37,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "info",
+        usage: "pagella info <in.pdf> [--json] [--password <pw>]",
+        summary: "Print PDF version, page geometry, encryption and info metadata.",
+        milestone: "M1",
+        options: &[
+            ("--json", "Emit a pagella.info/v1 JSON report."),
+            ("--password <pw>", "Password for encrypted PDFs."),
+        ],
+    },
+    CommandSpec {
         name: "text",
         usage: "pagella text <in.pdf> [--page <n>] [--json] [--password <pw>]",
         summary: "Extract text runs with page-space coordinates.",
@@ -52,7 +62,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "diff",
-        usage: "pagella diff <reference.png> <actual.png> [--threshold <n>] [--min-ssim <x>] [--regions] [--heatmap]",
+        usage: "pagella diff <reference.png> <actual.png> [--threshold <n>] [--min-ssim <x>] [--regions] [--region-gap <n>] [--heatmap] [--mask <out.png>] [--json]",
         summary: "Compare two rendered PNG images (SSIM and pixel difference).",
         milestone: "M1",
         options: &[
@@ -62,11 +72,23 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             (
                 "--regions",
-                "Print changed-pixel bounding-box regions (merge gap 4).",
+                "Print changed-pixel bounding-box regions (merge gap 4 by default).",
+            ),
+            (
+                "--region-gap <n>",
+                "Merge gap in pixels for --regions (default 4).",
             ),
             (
                 "--heatmap",
                 "Print an 8x8-cell ASCII heatmap of changed pixels.",
+            ),
+            (
+                "--mask <out.png>",
+                "Write a difference mask PNG (changed pixels in red).",
+            ),
+            (
+                "--json",
+                "Emit a pagella.diff/v1 JSON report including regions and heatmap.",
             ),
             (
                 "--min-ssim <x>",
@@ -76,8 +98,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "convert",
-        usage: "pagella convert <in> -o <out.pdf>",
-        summary: "Convert DOCX / EPUB / OFD / scanned input to PDF.",
+        usage: "pagella convert <in> -o <out.pdf|out.docx|out.pptx>",
+        summary: "Convert DOCX / EPUB / OFD / scanned input to PDF, DOCX or PPTX.",
         milestone: "M3",
         options: &[
             ("-o, --output <file>", "Output file."),
@@ -99,24 +121,29 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ocr",
-        usage: "pagella ocr <scan.pdf|ocr.json> -o <out.md> [--lang <tag>] [--coordinates]",
+        usage: "pagella ocr <scan.pdf|ocr.json> -o <out.md> [--lang <tag>] [--coordinates] [--json]",
         summary: "Run layout analysis and OCR on scanned documents.",
         milestone: "M5",
         options: &[
-            ("-o, --output <file>", "Markdown output file."),
+            ("-o, --output <file>", "Markdown or JSON output file."),
             ("--lang <tag>", "Language hint, e.g. zh or en."),
             (
                 "--coordinates",
                 "Include HTML bbox comments in Markdown output.",
             ),
+            (
+                "--json",
+                "Write a pagella.ocr/v1 JSON document instead of Markdown.",
+            ),
         ],
     },
     CommandSpec {
         name: "edit",
-        usage: "pagella edit <in.pdf> --ops <edit.json> -o <out.pdf>",
+        usage: "pagella edit <in.pdf> --ops <edit.json> -o <out.pdf> [--password <pw>]",
         summary: "Apply structured edits to a PDF and save the result.",
         milestone: "M2",
         options: &[
+            ("--password <pw>", "Password for encrypted PDFs."),
             (
                 "--ops <file>",
                 "Edit operations as JSON (info, remove_info, xmp, remove_xmp, rotate, pages, form, insert, annotations, text_block, replace_text, remove_text, image, attach, detach).",
@@ -130,10 +157,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "sign",
-        usage: "pagella sign <in.pdf> --cert <cert.pem> --key <key.pem> [--digest sha256|sha512] [--pss] -o <out.pdf>",
+        usage: "pagella sign <in.pdf> --cert <cert.pem> --key <key.pem> [--digest sha256|sha512] [--pss] [--password <pw>] -o <out.pdf>",
         summary: "Apply a PAdES digital signature.",
         milestone: "M2",
         options: &[
+            ("--password <pw>", "Password for encrypted PDFs."),
             ("--cert <file>", "PEM/DER certificate."),
             ("--key <file>", "PEM/DER RSA private key."),
             ("-o, --output <file>", "Output file."),
@@ -146,7 +174,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "tag",
-        usage: "pagella tag <in.pdf> -o <out.pdf> [--lang <tag>] [--line-tolerance <pt>]",
+        usage: "pagella tag <in.pdf> -o <out.pdf> [--lang <tag>] [--line-tolerance <pt>] [--password <pw>]",
         summary: "Add a PDF/UA structure tree and accessibility entries.",
         milestone: "M6+",
         options: &[
@@ -160,26 +188,34 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "validate",
-        usage: "pagella validate <in.pdf> --profile <pdfa|pdfua|signature>",
+        usage: "pagella validate <in.pdf> --profile <pdfa|pdfua|signature> [--json] [--password <pw>]",
         summary: "Validate a document against a conformance profile.",
         milestone: "M2",
-        options: &[("--profile <name>", "Conformance profile to check.")],
+        options: &[
+            ("--profile <name>", "Conformance profile to check."),
+            ("--json", "Emit a pagella.validate/v1 JSON report."),
+            ("--password <pw>", "Password for encrypted PDFs."),
+        ],
     },
     CommandSpec {
         name: "merge",
-        usage: "pagella merge <a.pdf> <b.pdf> ... -o <out.pdf>",
+        usage: "pagella merge <a.pdf> <b.pdf> ... -o <out.pdf> [--password <pw>]",
         summary: "Merge several PDFs into one.",
         milestone: "M2",
-        options: &[("-o, --output <file>", "Output file.")],
+        options: &[
+            ("-o, --output <file>", "Output file."),
+            ("--password <pw>", "Password for encrypted inputs."),
+        ],
     },
     CommandSpec {
         name: "split",
-        usage: "pagella split <in.pdf> --pages <range> -o <out-dir>",
+        usage: "pagella split <in.pdf> --pages <range> -o <out-dir> [--password <pw>]",
         summary: "Split a PDF into page ranges.",
         milestone: "M2",
         options: &[
             ("--pages <range>", "Page range, e.g. 1-3,5."),
             ("-o, --output <dir>", "Output directory."),
+            ("--password <pw>", "Password for encrypted PDFs."),
         ],
     },
     CommandSpec {
@@ -253,7 +289,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "pagella serve [--port <port>]",
         summary: "Start the optional local HTTP/JSON service.",
         milestone: "M6+",
-        options: &[("--port <port>", "Local port (default 8710).")],
+        options: &[
+            ("--port <port>", "Local port (default 8710)."),
+            (
+                "--token <token>",
+                "Require Authorization: Bearer <token> on requests.",
+            ),
+        ],
     },
 ];
 

@@ -29,6 +29,8 @@ pub enum DocxError {
     MissingBody,
     /// A package part could not be written.
     Write(String),
+    /// An invalid value was encountered.
+    Invalid(String),
 }
 
 impl core::fmt::Display for DocxError {
@@ -40,6 +42,7 @@ impl core::fmt::Display for DocxError {
             Self::Xml(error) => write!(f, "DOCX XML error: {error}"),
             Self::MissingBody => f.write_str("DOCX document.xml has no w:body element"),
             Self::Write(error) => write!(f, "DOCX write error: {error}"),
+            Self::Invalid(error) => write!(f, "DOCX invalid value: {error}"),
         }
     }
 }
@@ -731,6 +734,63 @@ fn parse_document_rels(xml: &str) -> Result<HashMap<String, String>, DocxError> 
     Ok(relationships)
 }
 
+fn parse_style_length(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let (number, unit) = value.split_at(value.find(|ch: char| !ch.is_ascii_digit() && ch != '.')?);
+    let number = number.parse::<f64>().ok()?;
+    if !number.is_finite() || number <= 0.0 {
+        return None;
+    }
+    match unit.trim() {
+        "pt" => Some(number),
+        "in" => Some(number * 72.0),
+        "px" => Some(number * 0.75),
+        "cm" => Some(number * 72.0 / 2.54),
+        "mm" => Some(number * 72.0 / 25.4),
+        _ => None,
+    }
+}
+
+fn vml_shape_extent(drawing: roxmltree::Node<'_, '_>) -> Option<(f64, f64)> {
+    let shape = drawing
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "shape")?;
+    let style = attr_value(shape, "style")?;
+    let mut width = None;
+    let mut height = None;
+    for declaration in style.split(';') {
+        let Some((name, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        match name.trim() {
+            "width" => width = parse_style_length(value),
+            "height" => height = parse_style_length(value),
+            _ => {}
+        }
+    }
+    width.zip(height)
+}
+
+fn drawing_extent(drawing: roxmltree::Node<'_, '_>) -> Option<(f64, f64)> {
+    if let Some(extent) = drawing
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "extent")
+    {
+        let cx = attr_value(extent, "cx").and_then(|value| value.parse::<f64>().ok());
+        let cy = attr_value(extent, "cy").and_then(|value| value.parse::<f64>().ok());
+        if let (Some(cx), Some(cy)) = (cx, cy)
+            && cx.is_finite()
+            && cy.is_finite()
+            && cx > 0.0
+            && cy > 0.0
+        {
+            // DrawingML extent is in English Metric Units (914400 per inch).
+            return Some((cx / 12700.0, cy / 12700.0));
+        }
+    }
+    vml_shape_extent(drawing)
+}
+
 fn collect_drawing_resource(
     drawing: roxmltree::Node<'_, '_>,
     relationships: &HashMap<String, String>,
@@ -1353,7 +1413,8 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         else {
             continue;
         };
-        let bbox = Rect::new(72.0, cursor_y, 120.0, 80.0);
+        let (width, height) = drawing_extent(drawing).unwrap_or((120.0, 80.0));
+        let bbox = Rect::new(72.0, cursor_y, width, height);
         blocks.push(Block {
             bbox,
             kind: BlockKind::Image {
@@ -1363,7 +1424,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             lines: Vec::new(),
             reading_order: blocks.len() as u32,
         });
-        cursor_y += 90.0;
+        cursor_y += height + 10.0;
     }
     let reading_order = (0..blocks.len() as u32).collect();
     Ok((
@@ -1668,10 +1729,56 @@ mod tests {
                 );
                 assert_eq!(alt.as_deref(), Some("Alt text"));
             }
-            other => panic!("expected image block, got {other:?}"),
+            other => Err(DocxError::Invalid(format!(
+                "expected image block, got {other:?}"
+            ))),
         }
         assert_eq!(ir.resources.len(), 1);
         assert_eq!(ir.resources[0].kind, ResourceKind::Image);
+    }
+
+    #[test]
+    fn converts_vml_shape_style_to_image_bbox() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:pict><v:shape style="width:144pt;height:72pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive_full(
+            Some(document),
+            None,
+            None,
+            None,
+            Some(
+                r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#,
+            ),
+        );
+        let ir = docx_to_ir(&bytes).expect("convert vml shape");
+        let image = ir.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Image { .. }))
+            .expect("image block");
+        assert_eq!(image.bbox.width, 144.0);
+        assert_eq!(image.bbox.height, 72.0);
+    }
+
+    #[test]
+    fn converts_drawing_extent_to_ir_image_bbox() {
+        let document = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="1270000" cy="635000"/><wp:docPr id="1" name="Pic" descr="Alt text"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive_full(
+            Some(document),
+            None,
+            None,
+            None,
+            Some(
+                r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#,
+            ),
+        );
+        let ir = docx_to_ir(&bytes).expect("convert drawing extent");
+        let image = ir.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Image { .. }))
+            .expect("image block");
+        assert_eq!(image.bbox.width, 100.0);
+        assert_eq!(image.bbox.height, 50.0);
     }
 
     #[test]
@@ -1809,7 +1916,9 @@ mod tests {
                 assert_eq!(formula.source, FormulaSource::Omml);
                 assert!(formula.raw.as_deref().unwrap_or("").contains("m:oMath"));
             }
-            other => panic!("expected inline formula, got {other:?}"),
+            other => Err(DocxError::Invalid(format!(
+                "expected inline formula, got {other:?}"
+            ))),
         }
         match &blocks[2].kind {
             BlockKind::Formula(formula) => {
@@ -1818,7 +1927,9 @@ mod tests {
                 assert_eq!(formula.source, FormulaSource::Omml);
                 assert!(formula.raw.as_deref().unwrap_or("").contains("oMathPara"));
             }
-            other => panic!("expected display formula, got {other:?}"),
+            other => Err(DocxError::Invalid(format!(
+                "expected display formula, got {other:?}"
+            ))),
         }
     }
 

@@ -136,12 +136,20 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     let is_palette = palette_channel(&palette);
-    if is_palette && bit_depth != 8 {
-        // Sub-byte palette depths need bit unpacking; unsupported for now.
+    let packed = is_palette && bit_depth < 8;
+    if packed && !matches!(bit_depth, 1 | 2 | 4) {
+        return None;
+    }
+    if !packed && bit_depth != 8 {
         return None;
     }
     let inflated = miniz_oxide::inflate::decompress_to_vec_zlib(&compressed).ok()?;
-    let stride = width.checked_mul(channels)?;
+    let stride = if packed {
+        width.div_ceil(8 / usize::from(bit_depth))
+    } else {
+        width.checked_mul(channels)?
+    };
+    let filter_bpp = if packed { 1 } else { channels };
     if inflated.len() < height.checked_mul(stride + 1)? {
         return None;
     }
@@ -158,14 +166,14 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
             None
         };
         for x in 0..stride {
-            let left = if x >= channels {
-                current[x - channels]
+            let left = if x >= filter_bpp {
+                current[x - filter_bpp]
             } else {
                 0
             };
             let up = previous.map_or(0, |prev| prev[x]);
-            let upper_left = if x >= channels {
-                previous.map_or(0, |prev| prev[x - channels])
+            let upper_left = if x >= filter_bpp {
+                previous.map_or(0, |prev| prev[x - filter_bpp])
             } else {
                 0
             };
@@ -181,15 +189,27 @@ pub fn decode_rgb(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         }
     }
     let mut rgb_out = Vec::with_capacity(width * height * 3);
+    let samples_per_byte = if packed {
+        8 / usize::from(bit_depth)
+    } else {
+        1
+    };
+    let index_mask = if packed { (1u16 << bit_depth) - 1 } else { 255 };
     for row in 0..height {
         for column in 0..width {
-            let index = (row * width + column) * channels;
+            let index = if packed {
+                let byte = raw[row * stride + column / samples_per_byte];
+                let shift = 8 - usize::from(bit_depth) * (column % samples_per_byte + 1);
+                usize::from((u16::from(byte) >> shift) & index_mask)
+            } else {
+                raw[(row * width + column) * channels] as usize
+            };
             if is_palette {
-                let index = raw[index] as usize;
                 let rgb = palette.get(index)?;
                 rgb_out.extend_from_slice(rgb);
                 continue;
             }
+            let index = (row * width + column) * channels;
             match channels {
                 1 => {
                     let value = raw[index];
@@ -319,6 +339,33 @@ mod tests {
         assert_eq!(&rgb[..3], &[255, 0, 0]);
         assert_eq!(&rgb[3..6], &[0, 255, 0]);
         assert_eq!(&rgb[6..9], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn decodes_sub_byte_palette_png() {
+        let width = 4usize;
+        let height = 1usize;
+        let palette = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+        let mut plte = Vec::new();
+        for rgb in palette {
+            plte.extend_from_slice(&rgb);
+        }
+        // 4-bit indices: 0,1,2,3 -> bytes 0x01, 0x23 (MSB first).
+        let raw = [0u8, 0x01, 0x23];
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+        let mut out = Vec::new();
+        out.extend_from_slice(&SIGNATURE);
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&u32::try_from(width).expect("width").to_be_bytes());
+        ihdr.extend_from_slice(&u32::try_from(height).expect("height").to_be_bytes());
+        ihdr.extend_from_slice(&[4, 3, 0, 0, 0]);
+        write_chunk(&mut out, b"IHDR", &ihdr);
+        write_chunk(&mut out, b"PLTE", &plte);
+        write_chunk(&mut out, b"IDAT", &compressed);
+        write_chunk(&mut out, b"IEND", &[]);
+        let (w, h, rgb) = decode_rgb(&out).expect("decode 4-bit palette png");
+        assert_eq!((w, h), (width, height));
+        assert_eq!(rgb, [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 0].to_vec());
     }
 
     #[test]

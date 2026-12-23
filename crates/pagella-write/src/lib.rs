@@ -29,12 +29,13 @@ pub use forms::{
     FormField, RichTextRun, fill_form, fill_form_multi, parse_rich_text_runs, read_form_fields,
 };
 pub use from_ir::{
-    ir_to_pdf, ir_to_pdf_with_cff_font, ir_to_pdf_with_font_and_images, ir_to_pdf_with_images,
+    ir_to_pdf, ir_to_pdf_with_cff_font, ir_to_pdf_with_font, ir_to_pdf_with_font_and_images,
+    ir_to_pdf_with_images,
 };
 pub use sign::{sign_pdf, sign_pdf_pss_with_digest, sign_pdf_with_digest};
 pub use tagging::{TagOptions, tag_document_pdfua};
 pub use validate::{Severity, ValidationIssue, ValidationReport, validate_document};
-pub use xmp::{read_xmp, remove_xmp, update_xmp};
+pub use xmp::{XmpSummary, read_xmp, remove_xmp, summarize_xmp, update_xmp};
 
 use std::collections::HashMap;
 use std::fmt;

@@ -1700,6 +1700,25 @@ fn document_resolve_integer(value: &Object, context: &Context<'_>) -> Option<i64
     resolved.as_int()
 }
 
+fn marked_content_tag_and_mcid(
+    operands: &[Object],
+    context: &Context<'_>,
+) -> (String, Option<i64>) {
+    let tag = operands
+        .first()
+        .and_then(Object::as_name)
+        .unwrap_or_default()
+        .to_owned();
+    let mut mcid = None;
+    for operand in operands.iter().skip(1) {
+        if let Some(value) = document_resolve_integer(operand, context) {
+            mcid = Some(value);
+            break;
+        }
+    }
+    (tag, mcid)
+}
+
 fn handle_operator(
     operator: &str,
     operands: &mut Vec<Object>,
@@ -1707,30 +1726,41 @@ fn handle_operator(
 ) -> Result<(), PdfError> {
     match operator {
         "BDC" => {
-            let tag = operands
-                .first()
-                .and_then(Object::as_name)
-                .unwrap_or_default()
-                .to_owned();
-            let mut mcid = None;
-            for operand in operands.iter().skip(1) {
-                if let Some(value) = document_resolve_integer(operand, context) {
-                    mcid = Some(value);
-                    break;
-                }
-            }
+            let (tag, mcid) = marked_content_tag_and_mcid(operands, context);
             context.device.begin_marked_content(&tag, mcid);
         }
         "BMC" => {
-            let tag = operands
-                .first()
-                .and_then(Object::as_name)
-                .unwrap_or_default()
-                .to_owned();
+            let (tag, _) = marked_content_tag_and_mcid(operands, context);
             context.device.begin_marked_content(&tag, None);
+        }
+        "MP" | "DP" => {
+            // Point-marked content: a single tagged point with no /EMC.
+            let (tag, mcid) = marked_content_tag_and_mcid(operands, context);
+            context.device.begin_marked_content(&tag, mcid);
+            context.device.end_marked_content();
         }
         "EMC" => {
             context.device.end_marked_content();
+        }
+        // Compatibility section delimiters (PDF 1.1): operators inside are
+        // interpreted normally; no graphics-state or content change.
+        "BX" | "EX" => {}
+        "d0" => {
+            // `wx wy d0`: glyph displacement vector, empty bounding box.
+            if let Some(values) = take_numbers(operands, 2) {
+                context.device.set_type3_metrics(values[0], [0.0; 4]);
+            }
+        }
+        "d1" => {
+            // `wx wy llx lly urx ury d1`: displacement and tight glyph bbox.
+            if let Some(values) = take_numbers(operands, 6) {
+                context
+                    .device
+                    .set_type3_metrics(values[0], [values[2], values[3], values[4], values[5]]);
+            }
+        }
+        "i" | "ri" => {
+            // Flatness tolerance and rendering intent do not affect raster output.
         }
         "q" => {
             if context.stack.len() < 256 {
@@ -2937,7 +2967,10 @@ mod marked_content_tests {
     }
 
     fn marked_content_pdf() -> Vec<u8> {
-        let content = b"BT /P /MCID 0 BDC (Hello) Tj EMC BT /Span BMC (World) Tj EMC ET";
+        marked_content_pdf_with(b"BT /P /MCID 0 BDC (Hello) Tj EMC BT /Span BMC (World) Tj EMC ET")
+    }
+
+    fn marked_content_pdf_with(content: &[u8]) -> Vec<u8> {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -2979,5 +3012,85 @@ mod marked_content_tests {
         assert_eq!(device.begins[0], ("P".to_owned(), Some(0)));
         assert_eq!(device.begins[1], ("Span".to_owned(), None));
         assert_eq!(device.ends, 2);
+    }
+
+    #[test]
+    fn interprets_point_marks_and_compatibility_sections() {
+        let content = b"BX /Artifact MP BT /Span /MCID 7 DP (Hi) Tj ET /End DP EX";
+        let document = Document::open(marked_content_pdf_with(content)).expect("open pdf");
+        let pages: Vec<Page> = document.pages().expect("pages");
+        let mut device = MarkCollector::default();
+        crate::content::interpret_page(&document, &pages[0], &mut device).expect("interpret");
+        assert_eq!(device.begins.len(), 3);
+        assert_eq!(device.begins[0], ("Artifact".to_owned(), None));
+        assert_eq!(device.begins[1], ("Span".to_owned(), Some(7)));
+        assert_eq!(device.begins[2], ("End".to_owned(), None));
+        assert_eq!(device.ends, 3, "each point mark closes immediately");
+    }
+}
+
+#[cfg(test)]
+mod metrics_operator_tests {
+    use crate::document::{Document, Page};
+    use crate::geom::{Color, Device, FillRule, Image, Matrix, Path, StrokeStyle, TextRun};
+
+    #[derive(Default)]
+    struct Type3MetricsCollector {
+        metrics: Vec<(f64, [f64; 4])>,
+    }
+
+    impl Device for Type3MetricsCollector {
+        fn fill_path(&mut self, _p: &Path, _r: FillRule, _c: Color, _t: &Matrix) {}
+        fn stroke_path(&mut self, _p: &Path, _s: &StrokeStyle, _c: Color, _t: &Matrix) {}
+        fn clip_path(&mut self, _p: &Path, _r: FillRule, _t: &Matrix) {}
+        fn draw_text(&mut self, _run: &TextRun) {}
+        fn draw_image(&mut self, _i: &Image, _t: &Matrix, _c: Color) {}
+        fn set_type3_metrics(&mut self, width: f64, bbox: [f64; 4]) {
+            self.metrics.push((width, bbox));
+        }
+    }
+
+    fn metrics_pdf() -> Vec<u8> {
+        let content = b"250 0 d0 500 0 10 0 490 700 d1 0 i /RelativeColorimetric ri";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                content.len(),
+                String::from_utf8_lossy(content)
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn interprets_d0_d1_and_state_noops() {
+        let document = Document::open(metrics_pdf()).expect("open pdf");
+        let pages: Vec<Page> = document.pages().expect("pages");
+        let mut device = Type3MetricsCollector::default();
+        crate::content::interpret_page(&document, &pages[0], &mut device).expect("interpret");
+        assert_eq!(device.metrics.len(), 2);
+        assert_eq!(device.metrics[0], (250.0, [0.0; 4]));
+        assert_eq!(device.metrics[1], (500.0, [10.0, 0.0, 490.0, 700.0]));
     }
 }

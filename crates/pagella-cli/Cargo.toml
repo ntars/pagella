@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 pagella-bench.workspace = true
 pagella-docx.workspace = true
+pagella-pptx.workspace = true
 pagella-epub.workspace = true
 pagella-ir.workspace = true
 pagella-ofd.workspace = true

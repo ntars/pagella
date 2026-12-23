@@ -358,6 +358,11 @@ pub trait Device {
     fn begin_marked_content(&mut self, _tag: &str, _mcid: Option<i64>) {}
     /// Records the end of a marked-content sequence (`EMC`).
     fn end_marked_content(&mut self) {}
+    /// Records Type 3 glyph metrics from a `d0` or `d1` CharProcs operator.
+    ///
+    /// `width` is the horizontal displacement in glyph space and `bbox` is
+    /// `[llx, lly, urx, ury]` (`[0.0; 4]` for `d0`).
+    fn set_type3_metrics(&mut self, _width: f64, _bbox: [f64; 4]) {}
     /// Records a text run whose glyphs are painted separately (Type 3).
     ///
     /// Rendering devices may ignore this hook; text extractors use it to

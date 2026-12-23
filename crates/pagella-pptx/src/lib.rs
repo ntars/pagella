@@ -1,0 +1,410 @@
+//! Minimal PresentationML (PPTX) writer for Pagella document IR.
+//!
+//! One slide is emitted per IR page. Text blocks become text boxes, formula
+//! blocks become text boxes with their linear text, and table blocks become an
+//! empty table grid sized from `BlockKind::Table`. Images and advanced
+//! presentation features are not emitted yet.
+
+#![forbid(unsafe_code)]
+
+use std::io::{Cursor, Write};
+
+use pagella_ir::{BlockKind, Document as IrDocument, Line, Page, Style, TextAlign};
+
+/// Errors returned while writing a PPTX package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PptxError {
+    /// ZIP packaging failed.
+    Zip(String),
+    /// A package part could not be written or serialized.
+    Write(String),
+}
+
+impl core::fmt::Display for PptxError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Zip(error) => write!(f, "PPTX zip error: {error}"),
+            Self::Write(error) => write!(f, "PPTX write error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PptxError {}
+
+const EMU_PER_POINT: f64 = 12_700.0;
+
+fn emu(value: f64) -> i64 {
+    if value.is_finite() {
+        (value * EMU_PER_POINT).round() as i64
+    } else {
+        0
+    }
+}
+
+fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn rgb_hex(style: &Style) -> String {
+    let channel = |value: f64| -> u8 {
+        if value.is_finite() {
+            (value.clamp(0.0, 1.0) * 255.0).round() as u8
+        } else {
+            0
+        }
+    };
+    format!(
+        "{:02X}{:02X}{:02X}",
+        channel(style.color.red),
+        channel(style.color.green),
+        channel(style.color.blue)
+    )
+}
+
+fn text_shape(
+    id: usize,
+    text: &str,
+    bbox: (f64, f64, f64, f64),
+    style: &Style,
+    align: TextAlign,
+) -> String {
+    let (x, y, width, height) = bbox;
+    let size = if style.font_size.is_finite() && style.font_size > 0.0 {
+        style.font_size
+    } else {
+        12.0
+    };
+    let alignment = match align {
+        TextAlign::Center => "ctr",
+        TextAlign::Right => "r",
+        _ => "l",
+    };
+    let mut paragraphs = String::new();
+    for line in text.split('\n') {
+        paragraphs.push_str(&format!(
+            "<a:p><a:pPr algn=\"{alignment}\"/><a:r><a:rPr lang=\"zh-CN\" sz=\"{}\" dirty=\"0\"><a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill></a:rPr><a:t>{}</a:t></a:r></a:p>",
+            (size * 100.0).round() as i64,
+            rgb_hex(style),
+            escape_xml(line)
+        ));
+    }
+    format!(
+        "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"TextBox {id}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap=\"square\"/><a:lstStyle/>{paragraphs}</p:txBody></p:sp>",
+        emu(x),
+        emu(y),
+        emu(width.max(1.0)),
+        emu(height.max(size * 1.2)),
+    )
+}
+
+fn table_frame(id: usize, rows: usize, columns: usize, bbox: (f64, f64, f64, f64)) -> String {
+    let (x, y, width, height) = bbox;
+    if rows == 0 || columns == 0 {
+        return String::new();
+    }
+    let cell_width = emu(width / columns as f64);
+    let cell_height = emu(height / rows as f64);
+    let mut grid = String::new();
+    for _ in 0..rows {
+        grid.push_str("<a:tr h=\"");
+        grid.push_str(&cell_height.to_string());
+        grid.push_str("\">");
+        for _ in 0..columns {
+            grid.push_str(&format!(
+                "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr w=\"{cell_width}\"/></a:tc>"
+            ));
+        }
+        grid.push_str("</a:tr>");
+    }
+    format!(
+        "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"{id}\" name=\"Table {id}\"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl><a:tblPr firstRow=\"1\" bandRow=\"1\"/><a:tblGrid>{}</a:tblGrid>{grid}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>",
+        emu(x),
+        emu(y),
+        emu(width.max(1.0)),
+        emu(height.max(1.0)),
+        (0..columns)
+            .map(|_| format!("<a:gridCol w=\"{cell_width}\"/>"))
+            .collect::<String>()
+    )
+}
+
+fn line_style(lines: &[Line], fallback: &Style) -> Style {
+    lines
+        .first()
+        .map_or_else(|| fallback.clone(), |line| line.style.clone())
+}
+
+fn slide_xml(page: &Page) -> String {
+    let mut shapes = String::new();
+    let mut next_id = 2usize;
+    for block in &page.blocks {
+        let bbox = (
+            block.bbox.x,
+            block.bbox.y,
+            block.bbox.width,
+            block.bbox.height,
+        );
+        match &block.kind {
+            BlockKind::Text(text) => {
+                let style = line_style(&block.lines, &Style::default());
+                let align = style.text_align;
+                let content = if block.lines.is_empty() {
+                    text.clone()
+                } else {
+                    block
+                        .lines
+                        .iter()
+                        .map(|line| line.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
+                next_id += 1;
+            }
+            BlockKind::Formula(node) => {
+                let style = line_style(&block.lines, &Style::default());
+                shapes.push_str(&text_shape(
+                    next_id,
+                    &node.text,
+                    bbox,
+                    &style,
+                    style.text_align,
+                ));
+                next_id += 1;
+            }
+            BlockKind::Table { rows, columns, .. } => {
+                let frame = table_frame(next_id, *rows, *columns, bbox);
+                if !frame.is_empty() {
+                    shapes.push_str(&frame);
+                    next_id += 1;
+                }
+            }
+            BlockKind::Image { .. } | BlockKind::Unknown => {}
+        }
+    }
+    let width = emu(page.width.max(1.0));
+    let height = emu(page.height.max(1.0));
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{width}\" cy=\"{height}\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{width}\" cy=\"{height}\"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"
+    )
+}
+
+const CONTENT_TYPES_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/><Override PartName=\"/ppt/slideMasters/slideMaster1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml\"/><Override PartName=\"/ppt/slideLayouts/slideLayout1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml\"/><Override PartName=\"/ppt/theme/theme1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.theme+xml\"/>";
+const ROOT_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"/></Relationships>";
+const SLIDE_MASTER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/><p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>";
+const SLIDE_MASTER_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"../theme/theme1.xml\"/></Relationships>";
+const SLIDE_LAYOUT: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:sldLayout xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" type=\"blank\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>";
+const SLIDE_LAYOUT_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"../slideMasters/slideMaster1.xml\"/></Relationships>";
+const THEME: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Pagella\"><a:themeElements><a:clrScheme name=\"Pagella\"><a:dk1><a:srgbClr val=\"000000\"/></a:dk1><a:lt1><a:srgbClr val=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"1F497D\"/></a:dk2><a:lt2><a:srgbClr val=\"EEECE1\"/></a:lt2><a:accent1><a:srgbClr val=\"4F81BD\"/></a:accent1><a:accent2><a:srgbClr val=\"C0504D\"/></a:accent2><a:accent3><a:srgbClr val=\"9BBB59\"/></a:accent3><a:accent4><a:srgbClr val=\"8064A2\"/></a:accent4><a:accent5><a:srgbClr val=\"4BACC6\"/></a:accent5><a:accent6><a:srgbClr val=\"F79646\"/></a:accent6><a:hlink><a:srgbClr val=\"0000FF\"/></a:hlink><a:folHlink><a:srgbClr val=\"800080\"/></a:folHlink></a:clrScheme><a:fontScheme name=\"Pagella\"><a:majorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:majorFont><a:minorFont><a:latin typeface=\"Arial\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme><a:fmtScheme name=\"Pagella\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"9525\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>";
+
+/// Writes an IR document as a minimal PPTX presentation.
+pub fn ir_to_pptx(document: &IrDocument) -> Result<Vec<u8>, PptxError> {
+    let pages: Vec<&Page> = document.pages.iter().collect();
+    let slides = pages.len().max(1);
+    let mut content_types = String::from(CONTENT_TYPES_HEADER);
+    for index in 1..=slides {
+        content_types.push_str(&format!(
+            "<Override PartName=\"/ppt/slides/slide{index}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>"
+        ));
+    }
+    content_types.push_str("</Types>");
+
+    let (width, height) = pages
+        .first()
+        .map_or((595.0, 842.0), |page| (page.width, page.height));
+    let mut presentation = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:presentation xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:sldMasterIdLst><p:sldMasterId id=\"2147483648\" r:id=\"rId1\"/></p:sldMasterIdLst><p:sldIdLst>",
+    );
+    for index in 1..=slides {
+        presentation.push_str(&format!(
+            "<p:sldId id=\"{}\" r:id=\"rId{}\"/>",
+            255 + index,
+            index + 1
+        ));
+    }
+    presentation.push_str(&format!(
+        "</p:sldIdLst><p:sldSz cx=\"{}\" cy=\"{}\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>",
+        emu(width),
+        emu(height)
+    ));
+
+    let mut presentation_rels = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster\" Target=\"slideMasters/slideMaster1.xml\"/>",
+    );
+    for index in 1..=slides {
+        presentation_rels.push_str(&format!(
+            "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide\" Target=\"slides/slide{index}.xml\"/>",
+            index + 1
+        ));
+    }
+    presentation_rels.push_str("</Relationships>");
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let mut write_part = |name: &str, data: &str| -> Result<(), PptxError> {
+            zip.start_file(name, options)
+                .map_err(|error| PptxError::Zip(error.to_string()))?;
+            zip.write_all(data.as_bytes())
+                .map_err(|error| PptxError::Write(error.to_string()))
+        };
+        write_part("[Content_Types].xml", &content_types)?;
+        write_part("_rels/.rels", ROOT_RELS)?;
+        write_part("ppt/presentation.xml", &presentation)?;
+        write_part("ppt/_rels/presentation.xml.rels", &presentation_rels)?;
+        write_part("ppt/slideMasters/slideMaster1.xml", SLIDE_MASTER)?;
+        write_part(
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            SLIDE_MASTER_RELS,
+        )?;
+        write_part("ppt/slideLayouts/slideLayout1.xml", SLIDE_LAYOUT)?;
+        write_part(
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+            SLIDE_LAYOUT_RELS,
+        )?;
+        write_part("ppt/theme/theme1.xml", THEME)?;
+        for (index, page) in pages.iter().enumerate() {
+            let number = index + 1;
+            write_part(&format!("ppt/slides/slide{number}.xml"), &slide_xml(page))?;
+            write_part(
+                &format!("ppt/slides/_rels/slide{number}.xml.rels"),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>",
+            )?;
+        }
+        if pages.is_empty() {
+            write_part(
+                "ppt/slides/slide1.xml",
+                &slide_xml(&Page {
+                    width,
+                    height,
+                    blocks: Vec::new(),
+                    reading_order: Vec::new(),
+                }),
+            )?;
+            write_part(
+                "ppt/slides/_rels/slide1.xml.rels",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>",
+            )?;
+        }
+        zip.finish()
+            .map_err(|error| PptxError::Zip(error.to_string()))?;
+    }
+    Ok(cursor.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pagella_ir::{Block, Color, Document as IrDocument, Page, Rect, Style};
+
+    fn document() -> IrDocument {
+        IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 24.0),
+                        kind: BlockKind::Text("你好 PPTX <x>".to_owned()),
+                        lines: Vec::new(),
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 120.0, 300.0, 60.0),
+                        kind: BlockKind::Table {
+                            rows: 2,
+                            columns: 2,
+                            row_spans: Vec::new(),
+                            column_widths: Vec::new(),
+                        },
+                        lines: Vec::new(),
+                        reading_order: 1,
+                    },
+                ],
+                reading_order: vec![0, 1],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn writes_minimal_pptx_package() {
+        let bytes = ir_to_pptx(&document()).expect("write pptx");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open zip");
+        for name in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "ppt/presentation.xml",
+            "ppt/_rels/presentation.xml.rels",
+            "ppt/slides/slide1.xml",
+            "ppt/slides/_rels/slide1.xml.rels",
+            "ppt/slideMasters/slideMaster1.xml",
+            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/theme/theme1.xml",
+        ] {
+            assert!(archive.by_name(name).is_ok(), "missing {name}");
+        }
+        let mut slide = String::new();
+        {
+            use std::io::Read;
+            archive
+                .by_name("ppt/slides/slide1.xml")
+                .expect("slide")
+                .read_to_string(&mut slide)
+                .expect("read slide");
+        }
+        assert!(slide.contains("你好 PPTX &lt;x&gt;"));
+        assert!(slide.contains("<a:tbl>"));
+    }
+
+    #[test]
+    fn styles_and_alignment_reach_runs() {
+        let style = Style {
+            font_size: 20.0,
+            color: Color {
+                red: 1.0,
+                green: 0.0,
+                blue: 0.0,
+            },
+            text_align: TextAlign::Center,
+            ..Style::default()
+        };
+        let mut doc = document();
+        doc.pages[0].blocks[0].kind = BlockKind::Text("Styled".to_owned());
+        doc.pages[0].blocks[0].lines = vec![pagella_ir::Line {
+            bbox: Rect::new(72.0, 72.0, 200.0, 24.0),
+            baseline: 90.0,
+            glyphs: Vec::new(),
+            text: "Styled".to_owned(),
+            style,
+        }];
+        let bytes = ir_to_pptx(&doc).expect("pptx");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+        let mut slide = String::new();
+        {
+            use std::io::Read;
+            archive
+                .by_name("ppt/slides/slide1.xml")
+                .expect("slide")
+                .read_to_string(&mut slide)
+                .expect("read");
+        }
+        assert!(slide.contains("algn=\"ctr\""));
+        assert!(slide.contains("sz=\"2000\""));
+        assert!(slide.contains("val=\"FF0000\""));
+    }
+}

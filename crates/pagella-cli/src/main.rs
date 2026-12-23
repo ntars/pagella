@@ -425,16 +425,173 @@ fn run_text(args: &[String]) -> Result<u8, CliError> {
     Ok(EXIT_SUCCESS)
 }
 
+fn run_info(args: &[String]) -> Result<u8, CliError> {
+    let mut input: Option<String> = None;
+    let mut password: Option<String> = None;
+    let mut json_output = false;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = &args[index];
+        match arg.as_str() {
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `info`"
+                )));
+            }
+            positional => {
+                if input.is_some() {
+                    return Err(CliError::Usage("`info` accepts one input file".to_owned()));
+                }
+                input = Some(positional.to_owned());
+                index += 1;
+            }
+        }
+    }
+    let input = input.ok_or_else(|| CliError::Usage("`info` requires an input PDF".to_owned()))?;
+    let bytes = fs::read(&input)
+        .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
+    let size = bytes.len();
+    let document = pagella_pdf::Document::open_with_password(bytes, password.as_deref())
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let pages = document
+        .pages()
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let mut info = std::collections::BTreeMap::new();
+    if let Some(value) = document.trailer.get("Info") {
+        if let Some(dict) = document.resolve(value).as_dict_like() {
+            for (key, entry) in dict.entries() {
+                let resolved = document.resolve(entry);
+                let text = resolved
+                    .as_bytes()
+                    .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                    .unwrap_or_else(|| format!("{resolved:?}"));
+                info.insert(key.clone(), text);
+            }
+        }
+    }
+    let annotation_count: usize = pages
+        .iter()
+        .filter_map(|page| {
+            page.dict
+                .get("Annots")
+                .map(|value| document.resolve(value))
+                .and_then(|value| value.as_array().map(<[pagella_pdf::Object]>::to_vec))
+                .map(|items| items.len())
+        })
+        .sum();
+    let has_outlines = document
+        .catalog()
+        .is_ok_and(|catalog| catalog.get("Outlines").is_some());
+    let xmp = pagella_write::read_xmp(&document)
+        .ok()
+        .flatten()
+        .map(|packet| pagella_write::summarize_xmp(&packet))
+        .unwrap_or_default();
+    if json_output {
+        let payload = serde_json::json!({
+            "schema": "pagella.info/v1",
+            "path": input,
+            "version": document.version,
+            "bytes": size,
+            "pages": pages.len(),
+            "encrypted": document.is_encrypted(),
+            "annotations": annotation_count,
+            "has_outlines": has_outlines,
+            "xmp": {
+                "title": xmp.title,
+                "creator": xmp.creator,
+                "language": xmp.language,
+                "pdfa_part": xmp.pdfa_part,
+                "pdfa_conformance": xmp.pdfa_conformance,
+                "creator_tool": xmp.creator_tool,
+                "producer": xmp.producer,
+            },
+            "page_sizes": pages.iter().map(|p| serde_json::json!({
+                "page": p.index + 1,
+                "width": p.width(),
+                "height": p.height(),
+                "rotate": p.rotate,
+            })).collect::<Vec<_>>(),
+            "info": info,
+        });
+        println!("{payload}");
+    } else {
+        println!(
+            "version={} pages={} encrypted={} bytes={size} annotations={annotation_count} outlines={has_outlines}",
+            document.version,
+            pages.len(),
+            document.is_encrypted()
+        );
+        for page in &pages {
+            println!(
+                "page {} size={:.3}x{:.3} rotate={}",
+                page.index + 1,
+                page.width(),
+                page.height(),
+                page.rotate
+            );
+        }
+        for (key, value) in info {
+            println!("info {key}={value}");
+        }
+        if let Some(title) = xmp.title {
+            println!("xmp title={title}");
+        }
+        if let Some(part) = xmp.pdfa_part {
+            println!(
+                "xmp pdfa part={part} conformance={}",
+                xmp.pdfa_conformance.unwrap_or_default()
+            );
+        }
+        if let Some(tool) = xmp.creator_tool {
+            println!("xmp creator_tool={tool}");
+        }
+        if let Some(producer) = xmp.producer {
+            println!("xmp producer={producer}");
+        }
+    }
+    Ok(EXIT_SUCCESS)
+}
+
 fn run_diff(args: &[String]) -> Result<u8, CliError> {
     let mut paths: Vec<String> = Vec::new();
     let mut threshold: u8 = 16;
     let mut min_ssim: Option<f64> = None;
     let mut show_regions = false;
     let mut show_heatmap = false;
+    let mut json_output = false;
+    let mut mask_path: Option<String> = None;
+    let mut region_gap: usize = 4;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--region-gap" => {
+                let value = option_value(args, index, arg)?;
+                region_gap = value.parse::<usize>().map_err(|_| {
+                    CliError::Usage(format!("invalid `--region-gap` value `{value}`"))
+                })?;
+                index += 2;
+            }
+            other if other.starts_with("--region-gap=") => {
+                let value = &other["--region-gap=".len()..];
+                region_gap = value.parse::<usize>().map_err(|_| {
+                    CliError::Usage(format!("invalid `--region-gap` value `{value}`"))
+                })?;
+                index += 1;
+            }
             "--threshold" => {
                 let value = option_value(args, index, arg)?;
                 threshold = value.parse().map_err(|_| {
@@ -444,9 +601,15 @@ fn run_diff(args: &[String]) -> Result<u8, CliError> {
             }
             "--min-ssim" => {
                 let value = option_value(args, index, arg)?;
-                min_ssim = Some(value.parse().map_err(|_| {
+                let parsed: f64 = value.parse().map_err(|_| {
                     CliError::Usage(format!("invalid `--min-ssim` value `{value}`"))
-                })?);
+                })?;
+                if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+                    return Err(CliError::Usage(format!(
+                        "`--min-ssim` must be a finite value in 0..=1 (got `{value}`)"
+                    )));
+                }
+                min_ssim = Some(parsed);
                 index += 2;
             }
             "--regions" => {
@@ -455,6 +618,18 @@ fn run_diff(args: &[String]) -> Result<u8, CliError> {
             }
             "--heatmap" => {
                 show_heatmap = true;
+                index += 1;
+            }
+            "--mask" => {
+                mask_path = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--mask=") => {
+                mask_path = Some(other["--mask=".len()..].to_owned());
+                index += 1;
+            }
+            "--json" => {
+                json_output = true;
                 index += 1;
             }
             other if other.starts_with('-') && other != "-" => {
@@ -494,21 +669,68 @@ fn run_diff(args: &[String]) -> Result<u8, CliError> {
         threshold,
     )
     .ok_or_else(|| CliError::Runtime("cannot compare images".to_owned()))?;
-    println!(
-        "size={}x{} ssim={:.6} mean_abs_diff={:.3} changed_pixels={:.6} threshold={threshold}",
-        stats.width, stats.height, stats.ssim, stats.mean_abs_diff, stats.changed_ratio
-    );
-    if show_regions {
-        for region in pagella_render::diff::diff_regions(
+    if let Some(path) = mask_path {
+        let mask = pagella_render::diff::diff_mask_rgb(
             reference_width,
             reference_height,
             &reference,
             &actual,
             threshold,
-            4,
+        )
+        .ok_or_else(|| CliError::Runtime("cannot build difference mask".to_owned()))?;
+        let png = pagella_render::png::encode_rgb(reference_width, reference_height, &mask);
+        fs::write(&path, png)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{path}`: {error}")))?;
+    }
+    let regions = if show_regions || json_output {
+        pagella_render::diff::diff_regions(
+            reference_width,
+            reference_height,
+            &reference,
+            &actual,
+            threshold,
+            region_gap,
         )
         .unwrap_or_default()
-        {
+    } else {
+        Vec::new()
+    };
+    let heatmap = if show_heatmap || json_output {
+        pagella_render::diff::diff_heatmap(
+            reference_width,
+            reference_height,
+            &reference,
+            &actual,
+            threshold,
+        )
+    } else {
+        None
+    };
+    if json_output {
+        let payload = serde_json::json!({
+            "schema": "pagella.diff/v1",
+            "width": stats.width,
+            "height": stats.height,
+            "ssim": stats.ssim,
+            "mean_abs_diff": stats.mean_abs_diff,
+            "changed_pixels": stats.changed_ratio,
+            "threshold": threshold,
+            "regions": regions.iter().map(|region| serde_json::json!({
+                "x0": region.bounds[0],
+                "y0": region.bounds[1],
+                "x1": region.bounds[2],
+                "y1": region.bounds[3],
+                "pixels": region.pixels,
+            })).collect::<Vec<_>>(),
+            "heatmap": heatmap,
+        });
+        println!("{payload}");
+    } else {
+        println!(
+            "size={}x{} ssim={:.6} mean_abs_diff={:.3} changed_pixels={:.6} threshold={threshold}",
+            stats.width, stats.height, stats.ssim, stats.mean_abs_diff, stats.changed_ratio
+        );
+        for region in &regions {
             println!(
                 "region x0={} y0={} x1={} y1={} pixels={}",
                 region.bounds[0],
@@ -518,15 +740,7 @@ fn run_diff(args: &[String]) -> Result<u8, CliError> {
                 region.pixels
             );
         }
-    }
-    if show_heatmap {
-        if let Some(heatmap) = pagella_render::diff::diff_heatmap(
-            reference_width,
-            reference_height,
-            &reference,
-            &actual,
-            threshold,
-        ) {
+        if let Some(heatmap) = heatmap {
             print!("{heatmap}");
         }
     }
@@ -545,10 +759,19 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
     let mut rebuild = false;
     let mut objstm = false;
     let mut reflow = "off".to_owned();
+    let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
             "-o" | "--output" => {
                 output = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -604,7 +827,7 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
         .ok_or_else(|| CliError::Usage("`edit` requires `--ops <edit.json>`".to_owned()))?;
     let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
     let original_bytes = data.clone();
-    let document = pagella_pdf::Document::open(data)
+    let document = pagella_pdf::Document::open_with_password(data, password.as_deref())
         .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
     let ops_text = fs::read_to_string(&ops_path)
         .map_err(|error| CliError::Runtime(format!("{ops_path}: {error}")))?;
@@ -1403,10 +1626,19 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
 fn run_merge(args: &[String]) -> Result<u8, CliError> {
     let mut output: Option<String> = None;
     let mut inputs: Vec<String> = Vec::new();
+    let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
             "-o" | "--output" => {
                 output = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -1437,7 +1669,7 @@ fn run_merge(args: &[String]) -> Result<u8, CliError> {
     for input in &inputs {
         let data =
             fs::read(input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
-        let document = pagella_pdf::Document::open(data)
+        let document = pagella_pdf::Document::open_with_password(data, password.as_deref())
             .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
         documents.push(document);
     }
@@ -1492,10 +1724,19 @@ fn run_split(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut ranges_spec: Option<String> = None;
+    let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
             "-o" | "--output" => {
                 output = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -1535,7 +1776,7 @@ fn run_split(args: &[String]) -> Result<u8, CliError> {
         .ok_or_else(|| CliError::Usage("`split` requires `--pages <range>`".to_owned()))?;
     let ranges = parse_page_ranges(&ranges_spec)?;
     let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
-    let document = pagella_pdf::Document::open(data)
+    let document = pagella_pdf::Document::open_with_password(data, password.as_deref())
         .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
     fs::create_dir_all(&output).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
     for (start, end) in ranges {
@@ -1565,10 +1806,19 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
     let mut visible = false;
     let mut digest = "sha256".to_owned();
     let mut pss = false;
+    let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
             "--digest" => {
                 digest = option_value(args, index, arg)?;
                 index += 2;
@@ -1633,7 +1883,7 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
     let output =
         output.ok_or_else(|| CliError::Usage("`sign` requires `-o <out.pdf>`".to_owned()))?;
     let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
-    let document = pagella_pdf::Document::open(data)
+    let document = pagella_pdf::Document::open_with_password(data, password.as_deref())
         .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
     let certificate_data = fs::read(&certificate)
         .map_err(|error| CliError::Runtime(format!("{certificate}: {error}")))?;
@@ -1809,6 +2059,90 @@ fn parse_ocr_pages(
     Ok(output)
 }
 
+fn ocr_pages_json(pages: &[pagella_understand::OcrPage]) -> serde_json::Value {
+    use pagella_understand::OcrBlockKind;
+    let pages_json: Vec<serde_json::Value> = pages
+        .iter()
+        .map(|page| {
+            let blocks: Vec<serde_json::Value> = page
+                .blocks
+                .iter()
+                .map(|block| {
+                    let mut object = serde_json::Map::new();
+                    object.insert(
+                        "bbox".to_owned(),
+                        serde_json::json!([
+                            block.bbox.x,
+                            block.bbox.y,
+                            block.bbox.width,
+                            block.bbox.height
+                        ]),
+                    );
+                    match &block.kind {
+                        OcrBlockKind::Text => {
+                            object.insert("kind".to_owned(), serde_json::json!("text"));
+                        }
+                        OcrBlockKind::Image { resource, alt } => {
+                            object.insert("kind".to_owned(), serde_json::json!("image"));
+                            object
+                                .insert("resource".to_owned(), serde_json::json!(resource.clone()));
+                            object.insert("alt".to_owned(), serde_json::json!(alt.clone()));
+                        }
+                        OcrBlockKind::Formula {
+                            text,
+                            display,
+                            source,
+                            raw,
+                        } => {
+                            object.insert("kind".to_owned(), serde_json::json!("formula"));
+                            object.insert("text".to_owned(), serde_json::json!(text.clone()));
+                            object.insert("display".to_owned(), serde_json::json!(display));
+                            object.insert(
+                                "source".to_owned(),
+                                serde_json::json!(format!("{source:?}").to_lowercase()),
+                            );
+                            object.insert("raw".to_owned(), serde_json::json!(raw.clone()));
+                        }
+                        OcrBlockKind::Table { rows, columns } => {
+                            object.insert("kind".to_owned(), serde_json::json!("table"));
+                            object.insert("rows".to_owned(), serde_json::json!(rows));
+                            object.insert("columns".to_owned(), serde_json::json!(columns));
+                        }
+                    }
+                    let lines: Vec<serde_json::Value> = block
+                        .lines
+                        .iter()
+                        .map(|line| {
+                            let (red, green, blue) =
+                                (line.color.red, line.color.green, line.color.blue);
+                            serde_json::json!({
+                                "text": line.text,
+                                "bbox": [
+                                    line.bbox.x,
+                                    line.bbox.y,
+                                    line.bbox.width,
+                                    line.bbox.height
+                                ],
+                                "font_size": line.font_size,
+                                "font_name": line.font_name,
+                                "color": [red, green, blue],
+                            })
+                        })
+                        .collect();
+                    object.insert("lines".to_owned(), serde_json::json!(lines));
+                    serde_json::Value::Object(object)
+                })
+                .collect();
+            serde_json::json!({
+                "width": page.width,
+                "height": page.height,
+                "blocks": blocks,
+            })
+        })
+        .collect();
+    serde_json::json!({"pages": pages_json})
+}
+
 fn ocr_pages_from_pdf_bytes(bytes: &[u8]) -> Result<Vec<pagella_understand::OcrPage>, CliError> {
     use pagella_understand::{OcrBlock, OcrBlockKind, OcrLine, OcrPage};
 
@@ -1886,10 +2220,15 @@ fn run_ocr(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut coordinates = false;
+    let mut json_output = false;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
             "-o" | "--output" => {
                 output = Some(PathBuf::from(option_value(args, index, arg)?));
                 index += 2;
@@ -1924,17 +2263,25 @@ fn run_ocr(args: &[String]) -> Result<u8, CliError> {
     let bytes = fs::read(&input).map_err(|error| {
         CliError::Runtime(format!("failed to read `{}`: {error}", input.display()))
     })?;
-    let markdown = if bytes.starts_with(b"%PDF-") {
-        let pages = ocr_pages_from_pdf_bytes(&bytes)?;
-        pagella_understand::markdown::ocr_to_markdown(&pages, coordinates)
+    let pages = if bytes.starts_with(b"%PDF-") {
+        ocr_pages_from_pdf_bytes(&bytes)?
     } else {
         let text = String::from_utf8_lossy(&bytes);
         let value: serde_json::Value = serde_json::from_str(&text)
             .map_err(|error| CliError::Usage(format!("invalid OCR JSON: {error}")))?;
-        let pages = parse_ocr_pages(&value)?;
-        pagella_understand::markdown::ocr_to_markdown(&pages, coordinates)
+        parse_ocr_pages(&value)?
     };
-    fs::write(&output, format!("{markdown}\n")).map_err(|error| {
+    let content = if json_output {
+        let mut payload = ocr_pages_json(&pages);
+        payload["schema"] = serde_json::json!("pagella.ocr/v1");
+        format!("{payload}\n")
+    } else {
+        format!(
+            "{}\n",
+            pagella_understand::markdown::ocr_to_markdown(&pages, coordinates)
+        )
+    };
+    fs::write(&output, content).map_err(|error| {
         CliError::Runtime(format!("failed to write `{}`: {error}", output.display()))
     })?;
     Ok(EXIT_SUCCESS)
@@ -2240,7 +2587,34 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
         return Ok(EXIT_SUCCESS);
     }
-    let pdf = if images.is_empty() {
+    if Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"))
+    {
+        let pptx = pagella_pptx::ir_to_pptx(&ir)
+            .map_err(|error| CliError::Runtime(format!("PPTX writing failed: {error}")))?;
+        fs::write(&output, pptx)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
+    const SELFHOSTED_FONT: &[u8] = include_bytes!("../../../assets/fonts/PagellaSelfhosted.ttf");
+    let has_non_ascii = ir.pages.iter().any(|page| {
+        page.blocks.iter().any(|block| {
+            let text = match &block.kind {
+                pagella_ir::BlockKind::Text(text) => text.as_str(),
+                _ => "",
+            };
+            !text.is_ascii() || block.lines.iter().any(|line| !line.text.is_ascii())
+        })
+    });
+    let pdf = if has_non_ascii {
+        if images.is_empty() {
+            pagella_write::ir_to_pdf_with_font(&ir, SELFHOSTED_FONT)
+        } else {
+            pagella_write::ir_to_pdf_with_font_and_images(&ir, SELFHOSTED_FONT, &images)
+        }
+    } else if images.is_empty() {
         pagella_write::ir_to_pdf(&ir)
     } else {
         pagella_write::ir_to_pdf_with_images(&ir, &images)
@@ -2256,10 +2630,19 @@ fn run_tag(args: &[String]) -> Result<u8, CliError> {
     let mut output: Option<String> = None;
     let mut lang = "zh-CN".to_owned();
     let mut tolerance = 4.0f64;
+    let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
+            }
             "-o" | "--output" => {
                 output = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -2315,7 +2698,7 @@ fn run_tag(args: &[String]) -> Result<u8, CliError> {
         ));
     }
     let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
-    let document = pagella_pdf::Document::open(data)
+    let document = pagella_pdf::Document::open_with_password(data, password.as_deref())
         .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
     let options = pagella_write::TagOptions {
         lang,
@@ -2390,10 +2773,19 @@ fn run_sbom(args: &[String]) -> Result<u8, CliError> {
 
 fn run_serve(args: &[String]) -> Result<u8, CliError> {
     let mut port = 8710u16;
+    let mut token: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--token" => {
+                token = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--token=") => {
+                token = Some(other["--token=".len()..].to_owned());
+                index += 1;
+            }
             "--port" => {
                 let value = option_value(args, index, arg)?;
                 port = value
@@ -2421,20 +2813,34 @@ fn run_serve(args: &[String]) -> Result<u8, CliError> {
         }
     }
     println!("pagella serve listening on http://127.0.0.1:{port}");
-    serve::serve(port).map_err(|error| CliError::Runtime(error.to_string()))?;
+    serve::serve_with_token(port, token).map_err(|error| CliError::Runtime(error.to_string()))?;
     Ok(EXIT_SUCCESS)
 }
 
 fn run_validate(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<String> = None;
     let mut profile = "pdfa".to_owned();
+    let mut password: Option<String> = None;
+    let mut json_output = false;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
             "--profile" => {
                 profile = option_value(args, index, arg)?;
                 index += 2;
+            }
+            "--password" => {
+                password = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--password=") => {
+                password = Some(other["--password=".len()..].to_owned());
+                index += 1;
             }
             other if other.starts_with("--profile=") => {
                 profile = other["--profile=".len()..].to_owned();
@@ -2459,11 +2865,37 @@ fn run_validate(args: &[String]) -> Result<u8, CliError> {
     let input =
         input.ok_or_else(|| CliError::Usage("`validate` requires an input PDF".to_owned()))?;
     let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
-    let document = pagella_pdf::Document::open(data)
-        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let document = match pagella_pdf::Document::open_with_password(data, password.as_deref()) {
+        Ok(document) => document,
+        Err(pagella_pdf::PdfError::InvalidPassword) => {
+            return Err(CliError::Runtime(
+                "incorrect PDF password (or unsupported encryption)".to_owned(),
+            ));
+        }
+        Err(pagella_pdf::PdfError::Encrypted) => {
+            return Err(CliError::Runtime(
+                "PDF is encrypted: pass `--password <password>`".to_owned(),
+            ));
+        }
+        Err(error) => return Err(CliError::Runtime(format!("{input}: {error}"))),
+    };
     let report = pagella_write::validate_document(&document, &profile)
         .map_err(|error| CliError::Usage(error.to_string()))?;
-    print!("{}", report.to_human());
+    if json_output {
+        let payload = serde_json::json!({
+            "schema": "pagella.validate/v1",
+            "profile": report.profile,
+            "valid": report.is_valid(),
+            "issues": report.issues.iter().map(|issue| serde_json::json!({
+                "code": issue.code,
+                "message": issue.message,
+                "severity": format!("{:?}", issue.severity).to_lowercase(),
+            })).collect::<Vec<_>>(),
+        });
+        println!("{payload}");
+    } else {
+        print!("{}", report.to_human());
+    }
     if report.is_valid() {
         Ok(EXIT_SUCCESS)
     } else {
@@ -2754,6 +3186,9 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             }
             if name == "diff" {
                 return run_diff(rest);
+            }
+            if name == "info" {
+                return run_info(rest);
             }
             if name == "edit" {
                 return run_edit(rest);

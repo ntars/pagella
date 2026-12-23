@@ -248,6 +248,40 @@ Version rules for this repository:
 - Typeset: open-font substitution mapping and line-break compatibility check.
 - Write: MCID marked-content references and ParentTree entries in PDF/UA tagging.
 - PDF: BDC/BMC/EMC content-operator handling with MCID callbacks.
+- PDF: MP/DP point-marked content and BX/EX compatibility section operators.
+- PDF: Type3 metrics (d0/d1) and flatness/rendering-intent (i/ri) operators.
+- Serve: add pdf_text MCP tool returning pagella.text/v1 spans.
+- CLI: pagella diff --json emits pagella.diff/v1 report.
+- CLI: add pagella info with pagella.info/v1 JSON output.
+- Write: set /Tabs /S on annotated pages during PDF/UA tagging.
+- Validate: check PDF/UA ParentTree /Nums shape and ParentTreeNextKey.
+- Validate: check PAdES DSS certificate streams and /VRI coverage.
+- EPUB: nested table reading with per-cell text deduplication.
+- EPUB: per-cell CSS styling and inline XHTML <style> rules.
+- Render: sub-byte (1/2/4-bit) palette PNG decoding.
+- Write: XMP summary helper and pagella info XMP fields.
+- Scripts: corpus anonymize script stripping PDF metadata and XMP.
+- CLI: pagella validate accepts --password for encrypted PDFs.
+- CLI: pagella tag and edit accept --password.
+- CLI: pagella merge, split and sign accept --password.
+- CLI: pagella validate --json emits pagella.validate/v1.
+- CLI: pagella serve --token enforces Bearer authentication.
+- Typeset: LaTeX \left...\right delimiters and \text groups.
+- Validate: PDF/A XMP part/conformance value checks.
+- CLI: pagella ocr --json emits pagella.ocr/v1.
+- DOCX: use wp:extent to size image blocks.
+- DOCX: parse VML shape style lengths for picture dimensions.
+- CLI: pagella info reports annotation count and outline presence.
+- Render/CLI: diff difference-mask PNG output via --mask.
+- Render: SSIM fallback for images smaller than one 8x8 window.
+- CLI: configurable diff --region-gap for region merging.
+- Typeset: named LaTeX delimiters in \left...\right.
+- CLI: validate diff --min-ssim is finite and within 0..=1.
+- Write: extract xmp:CreatorTool and pdf:Producer in XMP summaries.
+- Docs: quickstart covers validate/ocr JSON and serve token options.
+- PPTX: new pagella-pptx crate writes minimal PresentationML slides; convert emits .pptx.
+- Scripts: curl|sh installer for release binaries.
+- Assets: self-developed 6660-document Chinese corpus, stroke-based TrueType font, and self-authored truth harness.
 - CLI: add `pagella ocr <ocr.json> -o out.md` JSON fixture to Markdown path.
 - CLI: add `pagella convert <ocr.json> -o out.pdf` OCR fixture to IR to PDF path.
 - CLI: wire `pagella models pull <name>` with manifest source, SHA-256 verification, and cache installation.

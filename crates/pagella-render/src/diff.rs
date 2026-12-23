@@ -15,6 +15,42 @@ pub struct DiffStats {
     pub changed_ratio: f64,
 }
 
+/// Builds an RGB difference mask: changed pixels are pure red, unchanged
+/// pixels are a dimmed grayscale copy of `reference`.
+#[must_use]
+pub fn diff_mask_rgb(
+    width: usize,
+    height: usize,
+    reference: &[u8],
+    actual: &[u8],
+    threshold: u8,
+) -> Option<Vec<u8>> {
+    let pixels = width.checked_mul(height)?;
+    if pixels == 0 || reference.len() != pixels * 3 || actual.len() != pixels * 3 {
+        return None;
+    }
+    let mut mask = Vec::with_capacity(pixels * 3);
+    for index in 0..pixels {
+        let base = index * 3;
+        let changed = (0..3).any(|channel| {
+            u32::from(reference[base + channel]).abs_diff(u32::from(actual[base + channel]))
+                > u32::from(threshold)
+        });
+        if changed {
+            mask.extend_from_slice(&[255, 0, 0]);
+        } else {
+            let (r, g, b) = (
+                u32::from(reference[base]),
+                u32::from(reference[base + 1]),
+                u32::from(reference[base + 2]),
+            );
+            let gray = u8::try_from((r * 30 + g * 59 + b * 11) / 100 / 2).unwrap_or(0);
+            mask.extend_from_slice(&[gray, gray, gray]);
+        }
+    }
+    Some(mask)
+}
+
 /// One rectangular cluster of changed pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DiffRegion {
@@ -222,7 +258,14 @@ pub fn compare_rgb(
         y += window;
     }
     let ssim = if ssim_count == 0 {
-        0.0
+        // Images smaller than one 8x8 window have no structural blocks;
+        // fall back to a normalized mean-difference score so identical tiny
+        // images still report full similarity.
+        if mean_abs_diff == 0.0 {
+            1.0
+        } else {
+            (1.0 - mean_abs_diff / 255.0).max(0.0)
+        }
     } else {
         ssim_sum / ssim_count as f64
     };
@@ -284,5 +327,39 @@ mod tests {
         assert!(regions.is_empty());
         let heatmap = diff_heatmap(width, height, &reference, &actual, 0).expect("heatmap");
         assert!(heatmap.chars().all(|ch| ch == '·' || ch == '\n'));
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn difference_mask_marks_changed_red_and_dims_reference() {
+        let width = 2usize;
+        let height = 1usize;
+        let reference = vec![200u8; width * height * 3];
+        let mut actual = reference.clone();
+        actual[0] = 0;
+        let mask = diff_mask_rgb(width, height, &reference, &actual, 16).expect("mask");
+        assert_eq!(&mask[..3], &[255, 0, 0]);
+        let dimmed = u8::try_from((200 * 30 + 200 * 59 + 200 * 11) / 100 / 2).unwrap_or(0);
+        assert_eq!(&mask[3..], &[dimmed, dimmed, dimmed]);
+    }
+}
+
+#[cfg(test)]
+mod small_image_tests {
+    use super::*;
+
+    #[test]
+    fn tiny_images_use_mean_diff_fallback_for_ssim() {
+        let reference = vec![100u8; 4 * 4 * 3];
+        let same = compare_rgb(4, 4, &reference, &reference, 0).expect("same");
+        assert_eq!(same.ssim, 1.0);
+        let mut changed = reference.clone();
+        changed[0] = 0;
+        let diff = compare_rgb(4, 4, &reference, &changed, 0).expect("diff");
+        assert!(diff.ssim < 1.0 && diff.ssim > 0.9, "ssim {}", diff.ssim);
     }
 }

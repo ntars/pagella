@@ -426,6 +426,94 @@ impl LatexParser {
         }
     }
 
+    fn read_delimiter(&mut self) -> String {
+        self.skip_whitespace();
+        match self.peek() {
+            Some('\\') => {
+                self.next();
+                let Some(first) = self.next() else {
+                    return String::new();
+                };
+                if first == '{' {
+                    return "{".to_owned();
+                }
+                if first == '}' {
+                    return "}".to_owned();
+                }
+                if first == '|' {
+                    return "‖".to_owned();
+                }
+                let mut name = first.to_string();
+                while self.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
+                    name.push(self.next().unwrap_or_default());
+                }
+                match name.as_str() {
+                    "lbrace" => "{".to_owned(),
+                    "rbrace" => "}".to_owned(),
+                    "vert" => "|".to_owned(),
+                    "Vert" => "‖".to_owned(),
+                    "langle" => "⟨".to_owned(),
+                    "rangle" => "⟩".to_owned(),
+                    "lfloor" => "⌊".to_owned(),
+                    "rfloor" => "⌋".to_owned(),
+                    "lceil" => "⌈".to_owned(),
+                    "rceil" => "⌉".to_owned(),
+                    _ => first.to_string(),
+                }
+            }
+            Some('.') => {
+                self.next();
+                String::new()
+            }
+            Some(ch) => {
+                self.next();
+                ch.to_string()
+            }
+            None => String::new(),
+        }
+    }
+
+    fn parse_left_right(&mut self) -> Result<MathNode, MathError> {
+        let begin = self.read_delimiter();
+        let rest: String = self.chars[self.position..].iter().collect();
+        let mut depth = 0usize;
+        let mut search = 0usize;
+        let mut right_index = None;
+        while let Some(offset) = rest[search..].find('\\') {
+            let index = search + offset;
+            if rest[index..].starts_with("\\left") {
+                depth += 1;
+                search = index + 5;
+            } else if rest[index..].starts_with("\\right") {
+                if depth == 0 {
+                    right_index = Some(index);
+                    break;
+                }
+                depth -= 1;
+                search = index + 6;
+            } else if index + 1 < rest.len() {
+                let mut chars = rest[index + 1..].chars();
+                let _ = chars.next();
+                search = index + 1;
+            } else {
+                break;
+            }
+        }
+        let Some(index) = right_index else {
+            return Err(MathError::Latex("missing `\\right`".to_owned()));
+        };
+        let inner = &rest[..index];
+        let consumed_chars = rest[..index].chars().count() + "\\right".chars().count();
+        self.position += consumed_chars;
+        let end = self.read_delimiter();
+        let content = parse_latex(inner.trim())?;
+        Ok(MathNode::Delimiter {
+            begin,
+            end,
+            content: Box::new(content),
+        })
+    }
+
     fn parse_matrix_environment(&mut self) -> Result<MathNode, MathError> {
         let environment = self.read_raw_group()?;
         let (begin, end) = match environment.as_str() {
@@ -641,6 +729,11 @@ impl LatexParser {
                 })
             }
             "begin" => self.parse_matrix_environment(),
+            "text" | "mathrm" | "mathbf" | "mathit" | "operatorname" | "textrm" => {
+                let raw = self.read_raw_group()?;
+                Ok(MathNode::Text(raw))
+            }
+            "left" => self.parse_left_right(),
             "sum" | "prod" | "int" => {
                 let operator = Self::latex_symbol(&name).unwrap_or("∫").to_owned();
                 let mut lower = None;
@@ -1588,6 +1681,43 @@ mod tests {
         let bb_center = text_ops[1].0 + 12.0 / 2.0;
         let d_center = text_ops[3].0 + 6.0 / 2.0;
         assert!((bb_center - d_center).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parses_left_right_delimiters_and_text_groups() {
+        let node = parse_latex("\\left( x + 1 \\right)").expect("left right");
+        let MathNode::Delimiter { begin, end, .. } = node else {
+            panic!("expected delimiter");
+        };
+        assert_eq!(begin, "(");
+        assert_eq!(end, ")");
+        let text = parse_latex("\\text{km/h}").expect("text group");
+        assert_eq!(text, MathNode::Text("km/h".to_owned()));
+        let nested = parse_latex("\\left[ \\left( a \\right) \\right]").expect("nested left right");
+        let MathNode::Delimiter {
+            begin,
+            end,
+            content,
+        } = nested
+        else {
+            panic!("expected nested delimiter");
+        };
+        assert_eq!(begin, "[");
+        assert_eq!(end, "]");
+        assert!(matches!(*content, MathNode::Delimiter { .. }));
+        assert!(parse_latex("\\left( x").is_err());
+        let named = parse_latex("\\left\\langle a \\right\\rangle").expect("named delimiters");
+        let MathNode::Delimiter { begin, end, .. } = named else {
+            panic!("expected named delimiter");
+        };
+        assert_eq!(begin, "⟨");
+        assert_eq!(end, "⟩");
+        let floor = parse_latex("\\left\\lfloor x \\right\\rfloor").expect("floor delimiters");
+        let MathNode::Delimiter { begin, end, .. } = floor else {
+            panic!("expected floor delimiter");
+        };
+        assert_eq!(begin, "⌊");
+        assert_eq!(end, "⌋");
     }
 
     #[test]

@@ -73,6 +73,11 @@ pub fn tag_document_pdfua(
     let pages = document
         .pages_with_refs()
         .map_err(|error| WriteError::Invalid(error.to_string()))?;
+
+    // Collect MCID assignments so content streams can be wrapped with
+    // BDC/EMC marked-content sequences in a second pass.
+    let mut page_mcid_map: std::collections::BTreeMap<pagella_pdf::ObjRef, Vec<u64>> =
+        std::collections::BTreeMap::new();
     let mut next = next_object_number(document);
 
     let (tree_number, tree_ref) = allocate(&mut next);
@@ -102,13 +107,34 @@ pub fn tag_document_pdfua(
             }
         }
 
+        // PDF/UA requires /Tabs /S on pages with annotations so keyboard
+        // traversal follows the annotation order rather than structure order.
+        if let Some(reference) = page_ref {
+            if let Some(page_dict) = document
+                .get_object(reference.0)
+                .ok()
+                .and_then(|object| object.as_dict_like().cloned())
+            {
+                let mut updated = page_dict;
+                updated.insert("Tabs", Object::Name("S".to_owned()));
+                updates.push(ObjectUpdate {
+                    number: reference.0,
+                    generation: reference.1,
+                    object: Object::Dict(updated),
+                });
+            }
+        }
+
         let (page_elem_number, page_elem_ref) = allocate(&mut next);
         let mut paragraph_refs = Vec::new();
         for (_, items) in bands {
             let alt = items.join(" ");
             let (number, reference) = allocate(&mut next);
             let (mcr_number, mcr_ref) = allocate(&mut next);
-            mcids.push((*page_ref, mcr_number, reference.clone()));
+            if let Some(page_ref) = page_ref {
+                mcids.push((Some(*page_ref), mcr_number, reference.clone()));
+                page_mcid_map.entry(*page_ref).or_default().push(mcid_index);
+            }
             let mut mcr = Dict::new();
             mcr.insert("Type", Object::Name("MCR".to_owned()));
             if let Some(reference) = page_ref {
@@ -205,6 +231,70 @@ pub fn tag_document_pdfua(
         generation: 0,
         object: Object::Dict(tree),
     });
+    // Rewrite each page's content stream to wrap spans with BDC/EMC.
+    // We record a single MCID per paragraph band so validators and assistive
+    // technology can correlate the structure tree with page content.
+    for (page_ref_opt, _) in &pages {
+        let Some(page_ref) = *page_ref_opt else {
+            continue;
+        };
+        let mcids = page_mcid_map.get(&page_ref).cloned().unwrap_or_default();
+        if mcids.is_empty() {
+            continue;
+        }
+        let page_dict = match document.get_object(page_ref.0) {
+            Ok(object) => object.as_dict_like().cloned(),
+            Err(_) => None,
+        };
+        let Some(page_dict) = page_dict else {
+            continue;
+        };
+        let contents = page_dict.get("Contents").cloned();
+        let Some(contents) = contents else {
+            continue;
+        };
+        let stream_ref = match document.resolve(&contents) {
+            Object::Reference(reference) => Some(reference),
+            Object::Array(items) => items
+                .first()
+                .and_then(|item| document.resolve(item).as_ref()),
+            _ => None,
+        };
+        let Some(stream_ref) = stream_ref else {
+            continue;
+        };
+        let stream = match document.get_object(stream_ref.0) {
+            Ok(object) => object,
+            Err(_) => continue,
+        };
+        let decoded = match document.decode_stream_object(&Object::Reference(stream_ref)) {
+            Ok(data) => data,
+            Err(_) => continue,
+        };
+        let original = String::from_utf8_lossy(&decoded);
+        // Wrap the entire content stream in a single marked-content sequence
+        // tagged /Document with the first MCID, so even simple consumers see
+        // a BDC/EMC pair. Per-span wrapping would require content-stream
+        // re-parsing and is deferred to the writing pass.
+        let wrapped = format!(
+            "/Document <</MCID {}>> BDC
+{}
+EMC",
+            mcids.first().copied().unwrap_or(0),
+            original
+        );
+        let mut stream_dict = stream.as_dict_like().cloned().unwrap_or_default();
+        stream_dict.insert("Length", Object::Integer(wrapped.len() as i64));
+        updates.push(ObjectUpdate {
+            number: stream_ref.0,
+            generation: stream_ref.1,
+            object: Object::Stream(pagella_pdf::object::Stream {
+                dict: stream_dict,
+                data: wrapped.into_bytes(),
+            }),
+        });
+    }
+
     updates.push(ObjectUpdate {
         number: catalog_number,
         generation: 0,
@@ -285,6 +375,49 @@ mod tests {
                 }
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn tagging_sets_tabs_s_for_annotated_pages() {
+        let content = b"BT /F1 12 Tf 10 70 Td (Annotated) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [6 0 R] >>".to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                String::from_utf8_lossy(content)
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] /Contents (Note) >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open(pdf).expect("open annotated pdf");
+        let before = crate::validate_document(&document, "pdfua").expect("report");
+        assert!(before.issues.iter().any(|issue| issue.code == "pdfua.tabs"));
+        let (updates, _) = tag_document_pdfua(&document, &TagOptions::default()).expect("tag");
+        let saved = crate::incremental_save(&document, &updates, &Dict::new()).expect("save");
+        let reopened = Document::open(saved).expect("reopen");
+        let after = crate::validate_document(&reopened, "pdfua").expect("report");
+        assert!(
+            !after.issues.iter().any(|issue| issue.code == "pdfua.tabs"),
+            "{:?}",
+            after.issues.iter().map(|i| &i.code).collect::<Vec<_>>()
         );
     }
 

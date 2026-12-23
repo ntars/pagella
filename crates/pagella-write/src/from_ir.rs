@@ -563,10 +563,19 @@ fn wrap_text(text: &str, style: &Style, max_width: f64) -> Vec<String> {
             }
             let mut chunk = String::new();
             let mut chunk_width = 0.0;
+            // CJK text is broken between characters without a hyphen; only
+            // ASCII runs use hyphenation.
+            let hyphen = if segment.is_ascii() {
+                hyphen_width
+            } else {
+                0.0
+            };
             for character in segment.chars() {
                 let width = char_width(character, font_size);
-                if chunk_width + width + hyphen_width > max_width && !chunk.is_empty() {
-                    chunk.push('-');
+                if chunk_width + width + hyphen > max_width && !chunk.is_empty() {
+                    if hyphen > 0.0 {
+                        chunk.push('-');
+                    }
                     lines.push(std::mem::take(&mut chunk));
                     chunk_width = 0.0;
                 }

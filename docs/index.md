@@ -11,6 +11,7 @@
 - [基准分数表](../bench/README.md)：各 suite 的 suite / 指标 / 分数 / 机器 / 日期。
 - [竞品与基准复盘](./competitive.md)：每 4 周刷新一次的外部状态与触发条件。
 - [语料治理](./corpus-governance.md)：来源、许可、哈希、脱敏与审计命令。
+- [自研语料与真值体系](./corpus-selfhosted.md)：自研中文语料生成器、自研字体与真值机。
 - [CJK 字体度量验证](./typeset-metrics.md)：真实 OFL 字体夹具、推进断言与可复现子集化命令。
 - [Oracle 真值机](./oracle.md)：Windows COM 真值流程与许可边界。
 - [Oracle 报告 schema](./oracle-report.md)：`pagella-oracle/report@1` 字段。

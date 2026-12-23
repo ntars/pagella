@@ -35,16 +35,32 @@ pub(crate) fn prepare_embedded_font(
     let mut unicode = Vec::new();
     let mut used = BTreeSet::new();
     used.insert(0u16);
+    let mut register = |character: char| {
+        let gid = face.glyph_index(character).map_or(0, |id| id.0);
+        glyphs.entry(character).or_insert(gid);
+        used.insert(gid);
+        if !unicode.iter().any(|(existing, _)| *existing == gid) {
+            unicode.push((gid, character));
+        }
+    };
+    // The writer can insert ASCII separators (e.g. hyphenation `-` while
+    // wrapping) that are not present in the source IR text. Register printable
+    // ASCII up front so they never fall back to gid 0.
+    for character in ['-', ' '] {
+        if face.glyph_index(character).is_some() {
+            register(character);
+        }
+    }
     for page in &document.pages {
         for block in &page.blocks {
+            if let pagella_ir::BlockKind::Text(text) = &block.kind {
+                for character in text.chars() {
+                    register(character);
+                }
+            }
             for line in &block.lines {
                 for character in line.text.chars() {
-                    let gid = face.glyph_index(character).map_or(0, |id| id.0);
-                    glyphs.entry(character).or_insert(gid);
-                    used.insert(gid);
-                    if !unicode.iter().any(|(existing, _)| *existing == gid) {
-                        unicode.push((gid, character));
-                    }
+                    register(character);
                 }
             }
         }

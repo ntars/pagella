@@ -20,6 +20,8 @@ pub struct HttpRequest {
     pub path: String,
     /// Decoded request body.
     pub body: Vec<u8>,
+    /// Raw `Authorization` header value, when present.
+    pub authorization: Option<String>,
 }
 
 /// HTTP response returned by the pure handler.
@@ -65,6 +67,18 @@ fn tool_descriptors() -> Vec<Value> {
                 "type": "object",
                 "properties": {"latex": {"type": "string"}},
                 "required": ["latex"]
+            }
+        }),
+        json!({
+            "name": "pdf_text",
+            "description": "Extract positioned text spans from a local PDF.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "page": {"type": "integer", "minimum": 1}
+                },
+                "required": ["path"]
             }
         }),
     ]
@@ -132,6 +146,64 @@ fn tool_call(name: &str, arguments: &Value) -> HttpResponse {
                 Err(e) => error(400, e.to_string()),
             }
         }
+        "pdf_text" => {
+            let path = arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error(400, "`path` is required"))
+                .and_then(|path| {
+                    std::fs::read(path)
+                        .map(|bytes| (path.to_owned(), bytes))
+                        .map_err(|e| error(400, format!("{path}: {e}")))
+                });
+            let path = match path {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
+            let page_filter = match arguments.get("page") {
+                None => None,
+                Some(value) => match value.as_u64() {
+                    Some(page) if page > 0 => Some(page as usize),
+                    _ => return error(400, "`page` must be a positive integer"),
+                },
+            };
+            let document = match pagella_pdf::Document::open(path.1) {
+                Ok(document) => document,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            let pages = match pagella_pdf::text_extract::extract_text(&document) {
+                Ok(pages) => pages,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            if let Some(page) = page_filter
+                && page > pages.len()
+            {
+                return error(
+                    400,
+                    format!("page {page} is out of range (1..={})", pages.len()),
+                );
+            }
+            let selected: Vec<_> = pages
+                .iter()
+                .filter(|p| page_filter.is_none_or(|page| p.page_index + 1 == page))
+                .map(|page| {
+                    json!({
+                        "page": page.page_index + 1,
+                        "width": page.width,
+                        "height": page.height,
+                        "spans": page.spans.iter().map(|span| json!({
+                            "text": span.text,
+                            "font_name": span.font_name,
+                            "font_size": span.font_size,
+                            "baseline": span.baseline,
+                            "bbox": span.bbox,
+                            "render_mode": span.render_mode,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            ok(json!({"schema": "pagella.text/v1", "pages": selected}))
+        }
         other => error(404, format!("unknown tool `{other}`")),
     }
 }
@@ -170,8 +242,37 @@ fn mcp_request(value: &Value) -> HttpResponse {
 }
 
 /// Handles one HTTP request without performing any I/O.
+///
+/// Kept as the public unauthenticated entry point; tests and embedders use
+/// it directly, while the socket loop calls [`handle_request_with_token`].
+#[allow(dead_code)]
 #[must_use]
 pub fn handle_request(request: &HttpRequest) -> HttpResponse {
+    handle_request_with_token(request, None)
+}
+
+/// Handles one HTTP request, optionally requiring a bearer token.
+///
+/// When `token` is `Some`, every endpoint except `GET /health` requires an
+/// `Authorization: Bearer <token>` header; missing or incorrect tokens get a
+/// 401 response.
+#[must_use]
+pub fn handle_request_with_token(request: &HttpRequest, token: Option<&str>) -> HttpResponse {
+    if let Some(token) = token
+        && !(request.method == "GET" && request.path == "/health")
+    {
+        let supplied = request.authorization.as_deref().and_then(|value| {
+            value
+                .strip_prefix("Bearer ")
+                .or_else(|| value.strip_prefix("bearer "))
+        });
+        if supplied != Some(token) {
+            return HttpResponse {
+                status: 401,
+                body: json!({"error": "unauthorized"}),
+            };
+        }
+    }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/health") => ok(json!({"status": "ok", "version": crate::VERSION})),
         ("GET", "/commands") => {
@@ -206,24 +307,38 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<HttpRequest> {
     let method = parts.next().unwrap_or("").to_owned();
     let path = parts.next().unwrap_or("").to_owned();
     let mut content_length = 0usize;
+    let mut authorization = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            content_length = value.trim().parse().unwrap_or(0);
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            } else if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
+            }
         }
     }
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body)?;
-    Ok(HttpRequest { method, path, body })
+    Ok(HttpRequest {
+        method,
+        path,
+        body,
+        authorization,
+    })
 }
 
 /// Runs the loopback HTTP server until interrupted.
+#[allow(dead_code)]
 pub fn serve(port: u16) -> std::io::Result<()> {
+    serve_with_token(port, None)
+}
+
+/// Runs the loopback HTTP server with an optional bearer-token check.
+pub fn serve_with_token(port: u16, token: Option<String>) -> std::io::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     for stream in listener.incoming() {
         let mut stream = match stream {
@@ -234,14 +349,13 @@ pub fn serve(port: u16) -> std::io::Result<()> {
             Ok(request) => request,
             Err(_) => continue,
         };
-        let response = handle_request(&request);
+        let response = handle_request_with_token(&request, token.as_deref());
         let body = serde_json::to_vec(&response.body).unwrap_or_default();
-        let reason = if response.status == 200 {
-            "OK"
-        } else if response.status == 400 {
-            "Bad Request"
-        } else {
-            "Not Found"
+        let reason = match response.status {
+            200 => "OK",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            _ => "Not Found",
         };
         let header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -264,6 +378,7 @@ mod tests {
             method: method.to_owned(),
             path: path.to_owned(),
             body: body.as_bytes().to_vec(),
+            authorization: None,
         }
     }
 
@@ -283,6 +398,60 @@ mod tests {
     }
 
     #[test]
+    fn pdf_text_tool_extracts_spans_and_validates_page() {
+        let dir = std::env::temp_dir().join(format!("pagella-serve-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("in.pdf");
+        let content = b"BT /F1 12 Tf 10 20 Td (Hello) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "5 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                content.len(),
+                String::from_utf8_lossy(content)
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        std::fs::write(&path, pdf).expect("write pdf");
+        let path_str = path.to_str().expect("path");
+        let response = handle_request(&request(
+            "POST",
+            "/tool",
+            &format!(r#"{{"name":"pdf_text","arguments":{{"path":"{path_str}","page":1}}}}"#),
+        ));
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body["schema"], "pagella.text/v1");
+        assert_eq!(response.body["pages"][0]["spans"][0]["text"], "Hello");
+        let bad = handle_request(&request(
+            "POST",
+            "/tool",
+            &format!(r#"{{"name":"pdf_text","arguments":{{"path":"{path_str}","page":0}}}}"#),
+        ));
+        assert_eq!(bad.status, 400);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn mcp_initialize_list_and_call_version() {
         let init = handle_request(&request(
             "POST",
@@ -299,7 +468,7 @@ mod tests {
         assert!(
             list.body["result"]["tools"]
                 .as_array()
-                .is_some_and(|a| a.len() == 4)
+                .is_some_and(|a| a.len() == 5)
         );
         let call = handle_request(&request(
             "POST",
@@ -318,5 +487,44 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope"}}"#,
         ));
         assert_eq!(bad.status, 404);
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+
+    fn request_with_auth(method: &str, path: &str, body: &str, auth: Option<&str>) -> HttpRequest {
+        HttpRequest {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            body: body.as_bytes().to_vec(),
+            authorization: auth.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn bearer_token_gates_non_health_endpoints() {
+        let health =
+            handle_request_with_token(&request_with_auth("GET", "/health", "", None), Some("tok"));
+        assert_eq!(health.status, 200);
+        let denied = handle_request_with_token(
+            &request_with_auth("GET", "/commands", "", None),
+            Some("tok"),
+        );
+        assert_eq!(denied.status, 401);
+        let wrong = handle_request_with_token(
+            &request_with_auth("GET", "/commands", "", Some("Bearer nope")),
+            Some("tok"),
+        );
+        assert_eq!(wrong.status, 401);
+        let allowed = handle_request_with_token(
+            &request_with_auth("GET", "/commands", "", Some("Bearer tok")),
+            Some("tok"),
+        );
+        assert_eq!(allowed.status, 200);
+        let no_token_required =
+            handle_request_with_token(&request_with_auth("GET", "/commands", "", None), None);
+        assert_eq!(no_token_required.status, 200);
     }
 }

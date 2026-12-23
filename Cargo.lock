@@ -423,6 +423,7 @@ dependencies = [
  "pagella-ofd",
  "pagella-oracle",
  "pagella-pdf",
+ "pagella-pptx",
  "pagella-render",
  "pagella-typeset",
  "pagella-understand",
@@ -486,6 +487,14 @@ dependencies = [
  "pagella-ir",
  "pure_jpeg2k",
  "sha2",
+]
+
+[[package]]
+name = "pagella-pptx"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-ir",
+ "zip",
 ]
 
 [[package]]

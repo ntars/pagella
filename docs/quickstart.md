@@ -11,6 +11,12 @@ cargo build --release -p pagella-cli
 ./target/release/pagella --version
 ```
 
+## 安装预编译二进制
+
+```sh
+curl -fsSL "https://github.com/ntars/pagella/blob/main/scripts/install.sh?raw=1" | sh
+```
+
 ## 渲染 PDF
 
 ```sh
@@ -21,6 +27,17 @@ pagella render encrypted.pdf -o pages/ --password 'secret'
 
 输出为 `page-NNNN.png`；可用 `--format raw` / `--format jpeg` 输出原始 RGB 或 JPEG。
 
+## 检视与对比
+
+```sh
+pagella info input.pdf --json
+pagella text input.pdf --json
+pagella diff reference.png actual.png --regions --heatmap --mask diff.png --json
+```
+
+`info` 输出 `pagella.info/v1`（版本、页数、页面尺寸、加密状态、Info 元数据）；
+`text` 输出 `pagella.text/v1`；`diff` 输出 `pagella.diff/v1`（SSIM、像素差、区域与热力图）。
+
 ## 编辑与验证
 
 ```sh
@@ -30,13 +47,15 @@ pagella tag input.pdf -o tagged.pdf --lang zh-CN
 pagella sign input.pdf --cert cert.pem --key key.pem -o signed.pdf
 ```
 
-`validate` 的 profile 为 `basic` / `pdfa` / `pdfua` / `signature`。退出码见 [CLI 参考](./api.md)。
+`validate` 的 profile 为 `basic` / `pdfa` / `pdfua` / `signature`；加 `--json` 输出 `pagella.validate/v1`，加密 PDF 可加 `--password <pw>`。退出码见 [CLI 参考](./api.md)。
 
 ## 转换与理解
 
 ```sh
 pagella convert input.docx -o output.pdf
+pagella convert input.docx -o output.pptx
 pagella ocr scan.pdf -o notes.md --lang zh-CN
+pagella ocr scan.pdf -o ocr.json --json
 pagella models verify --name <model>
 ```
 
@@ -50,6 +69,7 @@ pagella bench --suite typeset --json
 pagella oracle run --suite smoke --json
 pagella oracle diff --kind docx --golden golden.json --actual actual.json --json
 pagella sbom --lock Cargo.lock -o bom.json
+pagella serve --port 8710 --token <token>
 ```
 
 基准分数与机器信息记录在[分数表](../bench/README.md)；Oracle schema 见 [oracle-report.md](./oracle-report.md)。
