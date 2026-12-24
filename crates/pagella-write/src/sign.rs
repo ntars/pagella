@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256, Sha512};
 
 use crate::{ObjectUpdate, WriteError, incremental_save, next_object_number};
 
-const CONTENTS_PLACEHOLDER_LEN: usize = 16_384;
-const CONTENTS_MARKER: &[u8] = b"PAGELLA-SIG-PLACEHOLDER";
-const BYTERANGE_MARKER: &[u8] = b"PAGELLA-BYTERANGE-PLACEHOLDER";
+pub(crate) const CONTENTS_PLACEHOLDER_LEN: usize = 16_384;
+pub(crate) const CONTENTS_MARKER: &[u8] = b"PAGELLA-SIG-PLACEHOLDER";
+pub(crate) const BYTERANGE_MARKER: &[u8] = b"PAGELLA-BYTERANGE-PLACEHOLDER";
 
 /// Signs a PDF with a detached CMS signature (`ETSI.CAdES.detached`).
 ///
@@ -588,7 +588,7 @@ fn certificate_issuer_and_serial(cert_der: &[u8]) -> Result<(Vec<u8>, Vec<u8>), 
     Ok((issuer_raw.to_vec(), serial_raw.to_vec()))
 }
 
-fn decode_pem_or_der(input: &[u8]) -> Result<Vec<u8>, WriteError> {
+pub(crate) fn decode_pem_or_der(input: &[u8]) -> Result<Vec<u8>, WriteError> {
     let text = std::str::from_utf8(input).ok();
     if let Some(text) = text {
         if text.contains("-----BEGIN") {
@@ -637,7 +637,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, WriteError> {
     Ok(out)
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
@@ -646,13 +646,13 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
-fn allocate(next_number: &mut u32) -> u32 {
+pub(crate) fn allocate(next_number: &mut u32) -> u32 {
     let number = *next_number;
     *next_number = next_number.saturating_add(1);
     number
 }
 
-fn unique_signature_name(document: &Document, fields: &[Object]) -> String {
+pub(crate) fn unique_signature_name(document: &Document, fields: &[Object]) -> String {
     let mut existing = Vec::new();
     for field in fields {
         let resolved = document.resolve(field);
@@ -671,7 +671,7 @@ fn unique_signature_name(document: &Document, fields: &[Object]) -> String {
     "Signature1".to_owned()
 }
 
-fn pdf_text_bytes(value: &str) -> Vec<u8> {
+pub(crate) fn pdf_text_bytes(value: &str) -> Vec<u8> {
     if value.bytes().all(|byte| (32..=126).contains(&byte)) {
         value.as_bytes().to_vec()
     } else {

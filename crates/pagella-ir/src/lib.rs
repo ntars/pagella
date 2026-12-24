@@ -1,19 +1,25 @@
-//! Pagella document IR — **pre-freeze skeleton**.
+//! Pagella document IR — `doc-ir` v1 (frozen).
 //!
-//! The IR is intentionally thin in M0. Its shape is frozen only at M3
-//! (see `docs/ir.md` once it exists). Until then this crate exposes the
-//! minimal geometry and document types that downstream crates compile
-//! against, plus a bounded, panic-free binary decoder used by the fuzz
-//! harness.
+//! The unified document model that all Pagella readers and writers compile
+//! against. `Document` carries pages, blocks, lines, glyphs, styles,
+//! formulas, tables, annotations, resources, plus a `SourceFormat` and a
+//! `ConversionLoss` list so round-trip fidelity is auditable.
+//!
+//! The reader/writer contract (`DocReader`/`DocWriter` in [`crate::spec`])
+//! makes every supported format a first-class citizen of `pagella convert`
+//! and the `pagella interop --matrix` exchange matrix.
 
 #![forbid(unsafe_code)]
 
-/// Schema version of the IR wire skeleton. Bumped only by an explicit ADR
-/// until the M3 freeze.
-pub const IR_SCHEMA_VERSION: u32 = 0;
+pub mod source;
+pub mod spec;
+
+/// Schema version of the IR wire schema. Bumped only by an explicit ADR
+/// once `doc-ir` v1 is frozen.
+pub const IR_SCHEMA_VERSION: u32 = 1;
 
 /// Human-readable status of the IR crate.
-pub const IR_STATUS: &str = "pre-freeze (frozen at M3)";
+pub const IR_STATUS: &str = "v1 frozen (2026-12-24)";
 
 /// Magic prefix for the M0 binary skeleton decoder.
 pub const SKELETON_MAGIC: &[u8; 4] = b"PGIR";
@@ -72,6 +78,10 @@ pub struct Document {
     pub resources: Vec<ResourceRef>,
     /// Annotations anchored to pages.
     pub annotations: Vec<Annotation>,
+    /// Origin format of the content (used for routing and metrics).
+    pub source_format: source::SourceFormat,
+    /// Conversion losses incurred when mapping into the IR.
+    pub losses: source::ConversionLoss,
 }
 
 /// A single page.
@@ -362,6 +372,8 @@ pub enum IrError {
     TooManyPages,
     /// A coordinate was not finite.
     NonFinite,
+    /// Any other decoder or conversion error.
+    Other(String),
 }
 
 impl core::fmt::Display for IrError {
@@ -371,6 +383,7 @@ impl core::fmt::Display for IrError {
             Self::BadMagic => f.write_str("bad IR skeleton magic"),
             Self::TooManyPages => f.write_str("too many pages in IR skeleton"),
             Self::NonFinite => f.write_str("non-finite coordinate in IR skeleton"),
+            Self::Other(message) => write!(f, "{message}"),
         }
     }
 }
@@ -432,6 +445,8 @@ pub fn decode_skeleton(input: &[u8]) -> Result<Document, IrError> {
         pages,
         resources: Vec::new(),
         annotations: Vec::new(),
+        source_format: source::SourceFormat::Unknown,
+        losses: source::ConversionLoss::default(),
     })
 }
 
@@ -472,6 +487,8 @@ mod tests {
             ],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: source::SourceFormat::Unknown,
+            losses: source::ConversionLoss::default(),
         };
         let bytes = encode_skeleton(&doc);
         let decoded = decode_skeleton(&bytes).expect("valid skeleton");
@@ -544,6 +561,8 @@ mod tests {
             pages: vec![page],
             resources: vec![font],
             annotations: vec![annotation],
+            source_format: source::SourceFormat::Unknown,
+            losses: source::ConversionLoss::default(),
         };
         assert_eq!(document.pages[0].blocks[0].lines[0].text, "P");
         assert_eq!(document.pages[0].blocks[0].lines[0].style.font_size, 12.0);

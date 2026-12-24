@@ -338,6 +338,8 @@ mod tests {
             }],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         }
     }
 
@@ -406,5 +408,21 @@ mod tests {
         assert!(slide.contains("algn=\"ctr\""));
         assert!(slide.contains("sz=\"2000\""));
         assert!(slide.contains("val=\"FF0000\""));
+    }
+}
+
+/// PPTX writer module.
+pub mod doc_writer {
+    use pagella_ir::{Document as IrDocument, source::SourceFormat, spec::DocWriter};
+    /// PPTX writer.
+    pub struct PptxWriter;
+    impl DocWriter for PptxWriter {
+        fn format() -> SourceFormat {
+            SourceFormat::Pptx
+        }
+        fn write(document: &IrDocument) -> Result<Vec<u8>, pagella_ir::IrError> {
+            crate::ir_to_pptx(document)
+                .map_err(|error| pagella_ir::IrError::Other(error.to_string()))
+        }
     }
 }

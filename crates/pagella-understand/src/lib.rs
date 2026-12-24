@@ -216,6 +216,8 @@ pub fn ocr_to_ir(pages: &[OcrPage]) -> IrDocument {
         pages: ir_pages,
         resources,
         annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Unknown,
+        losses: pagella_ir::source::ConversionLoss::default(),
     }
 }
 

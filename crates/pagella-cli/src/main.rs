@@ -1806,11 +1806,16 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
     let mut visible = false;
     let mut digest = "sha256".to_owned();
     let mut pss = false;
+    let mut gm = false;
     let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--gm" => {
+                gm = true;
+                index += 1;
+            }
             "--password" => {
                 password = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -1889,7 +1894,14 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
         .map_err(|error| CliError::Runtime(format!("{certificate}: {error}")))?;
     let key_data = fs::read(&private_key)
         .map_err(|error| CliError::Runtime(format!("{private_key}: {error}")))?;
-    let signed = if pss {
+    let signed = if gm {
+        if pss {
+            return Err(CliError::Usage(
+                "`--gm` cannot be combined with `--pss`".to_owned(),
+            ));
+        }
+        pagella_write::sign_pdf_gm(&document, &certificate_data, &key_data, visible)
+    } else if pss {
         pagella_write::sign_pdf_pss_with_digest(
             &document,
             &certificate_data,
@@ -2470,6 +2482,8 @@ fn run_math(args: &[String]) -> Result<u8, CliError> {
         }],
         resources: Vec::new(),
         annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Unknown,
+        losses: pagella_ir::source::ConversionLoss::default(),
     };
     let pdf = pagella_write::ir_to_pdf(&document)
         .map_err(|error| CliError::Runtime(error.to_string()))?;
@@ -2554,6 +2568,11 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("OFD conversion failed: {error}")))?;
             (ir, package.images)
         }
+        "xlsx" => {
+            let ir = pagella_xlsx::xlsx_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("XLSX conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
         "json" => {
             let value: serde_json::Value = serde_json::from_slice(&bytes)
                 .map_err(|error| CliError::Usage(format!("invalid OCR JSON: {error}")))?;
@@ -2572,7 +2591,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         }
         other => {
             return Err(CliError::Usage(format!(
-                "unsupported convert input extension `{other}` (expected docx, epub, ofd, json, or pdf)"
+                "unsupported convert input extension `{other}` (expected docx, epub, ofd, xlsx, json, or pdf)"
             )));
         }
     };
@@ -2769,6 +2788,227 @@ fn run_sbom(args: &[String]) -> Result<u8, CliError> {
         None => println!("{rendered}"),
     }
     Ok(EXIT_SUCCESS)
+}
+
+fn gm_hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn gm_hex_decode(text: &str) -> Result<Vec<u8>, CliError> {
+    let text = text.trim();
+    if text.len() % 2 != 0 {
+        return Err(CliError::Usage(
+            "hex string must have even length".to_owned(),
+        ));
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&text[index..index + 2], 16).map_err(|_| {
+                CliError::Usage(format!("invalid hex near `{}`", &text[index..index + 2]))
+            })
+        })
+        .collect()
+}
+
+fn run_gm(args: &[String]) -> Result<u8, CliError> {
+    let Some(sub) = args.first() else {
+        return Err(CliError::Usage(
+            "`gm` requires a subcommand: sm3 | sm2-keygen | sm2-sign | sm2-verify | tsa-parse"
+                .to_owned(),
+        ));
+    };
+    match sub.as_str() {
+        "sm3" => {
+            let Some(path) = args.get(1) else {
+                return Err(CliError::Usage("`gm sm3` requires <file>".to_owned()));
+            };
+            let data =
+                fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            println!("{}", gm_hex_encode(&pagella_gm::sm3(&data)));
+            Ok(EXIT_SUCCESS)
+        }
+        "sm2-keygen" => {
+            let pair = pagella_gm::KeyPair::generate()
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let value = serde_json::json!({
+                "secret": gm_hex_encode(&pair.secret),
+                "public": gm_hex_encode(&pair.public.to_bytes()),
+            });
+            println!(
+                "{}",
+                serde_json::to_string(&value)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?
+            );
+            Ok(EXIT_SUCCESS)
+        }
+        "sm2-sign" => {
+            let (Some(secret_hex), Some(path)) = (args.get(1), args.get(2)) else {
+                return Err(CliError::Usage(
+                    "`gm sm2-sign` requires <secret-hex> <file>".to_owned(),
+                ));
+            };
+            let secret: [u8; 32] = gm_hex_decode(secret_hex)?
+                .try_into()
+                .map_err(|_| CliError::Usage("secret must be 32 bytes hex".to_owned()))?;
+            let pair = pagella_gm::KeyPair::from_secret(&secret)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let data =
+                fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            let signature = pagella_gm::sign(&pair, &data, pagella_gm::DEFAULT_ID)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            println!("{}", gm_hex_encode(&signature));
+            Ok(EXIT_SUCCESS)
+        }
+        "sm2-verify" => {
+            let (Some(public_hex), Some(path), Some(sig_hex)) =
+                (args.get(1), args.get(2), args.get(3))
+            else {
+                return Err(CliError::Usage(
+                    "`gm sm2-verify` requires <public-hex> <file> <signature-hex>".to_owned(),
+                ));
+            };
+            let public_bytes = gm_hex_decode(public_hex)?;
+            let public = pagella_gm::Point::from_bytes(&public_bytes)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let data =
+                fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            let signature = gm_hex_decode(sig_hex)?;
+            match pagella_gm::verify(public, &data, pagella_gm::DEFAULT_ID, &signature) {
+                Ok(()) => {
+                    println!("valid");
+                    Ok(EXIT_SUCCESS)
+                }
+                Err(_) => Err(CliError::Validation(
+                    "SM2 signature is not valid".to_owned(),
+                )),
+            }
+        }
+        "sm2-cert" => {
+            let (Some(secret_hex), Some(path)) = (args.get(1), args.get(2)) else {
+                return Err(CliError::Usage(
+                    "`gm sm2-cert` requires <secret-hex> <cert.der>".to_owned(),
+                ));
+            };
+            let secret: [u8; 32] = gm_hex_decode(secret_hex)?
+                .try_into()
+                .map_err(|_| CliError::Usage("secret must be 32 bytes hex".to_owned()))?;
+            let pair = pagella_gm::KeyPair::from_secret(&secret)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let cert = pagella_gm::self_signed_certificate(&pair, 1, "Pagella SM2")
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            fs::write(path, &cert)
+                .map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            println!("wrote {path} ({} bytes)", cert.len());
+            Ok(EXIT_SUCCESS)
+        }
+        "tsa-parse" => {
+            let Some(path) = args.get(1) else {
+                return Err(CliError::Usage("`gm tsa-parse` requires <file>".to_owned()));
+            };
+            let data =
+                fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            if let Ok(response) = pagella_tsa::TimeStampResp::from_der(&data) {
+                let token = response.token.as_ref().map(|token| {
+                    serde_json::json!({
+                        "version": token.tst_info.version,
+                        "gen_time": token.tst_info.gen_time,
+                        "policy": gm_hex_encode(&token.tst_info.policy_oid),
+                        "hash_algorithm": gm_hex_encode(&token.tst_info.message_imprint.hash_algorithm_oid),
+                        "hashed_message": gm_hex_encode(&token.tst_info.message_imprint.hashed_message),
+                        "nonce": token.tst_info.nonce.as_ref().map(|value| gm_hex_encode(value)),
+                    })
+                });
+                let value = serde_json::json!({
+                    "schema": "pagella.tsa/v1",
+                    "kind": "response",
+                    "status": response.status,
+                    "token": token,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string(&value)
+                        .map_err(|error| CliError::Runtime(error.to_string()))?
+                );
+                return Ok(EXIT_SUCCESS);
+            }
+            if let Ok(request) = pagella_tsa::TimeStampReq::from_der(&data) {
+                let value = serde_json::json!({
+                    "schema": "pagella.tsa/v1",
+                    "kind": "request",
+                    "version": request.version,
+                    "hash_algorithm": gm_hex_encode(&request.message_imprint.hash_algorithm_oid),
+                    "hashed_message": gm_hex_encode(&request.message_imprint.hashed_message),
+                    "nonce": request.nonce.as_ref().map(|value| gm_hex_encode(value)),
+                    "cert_req": request.cert_req,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string(&value)
+                        .map_err(|error| CliError::Runtime(error.to_string()))?
+                );
+                return Ok(EXIT_SUCCESS);
+            }
+            Err(CliError::Runtime(
+                "unrecognized RFC 3161 time-stamp structure".to_owned(),
+            ))
+        }
+        other => Err(CliError::Usage(format!(
+            "unknown `gm` subcommand `{other}` (expected sm3 | sm2-keygen | sm2-sign | sm2-verify | tsa-parse)"
+        ))),
+    }
+}
+
+fn run_ofd(args: &[String]) -> Result<u8, CliError> {
+    match args.first().map(String::as_str) {
+        Some("verify-sign") => {
+            let Some(path) = args.get(1) else {
+                return Err(CliError::Usage(
+                    "`ofd verify-sign` requires <file.ofd>".to_owned(),
+                ));
+            };
+            let data =
+                fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            let package = pagella_ofd::OfdPackage::parse(&data)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let statuses: Vec<serde_json::Value> = package
+                .verify_signatures()
+                .into_iter()
+                .map(|(id, status)| {
+                    let sig = package
+                        .signatures
+                        .iter()
+                        .find(|entry| entry.id == id);
+                    serde_json::json!({
+                        "id": id,
+                        "status": format!("{status:?}"),
+                        "digest_method": sig.and_then(|e| e.signed_info.as_ref()).map(|i| i.digest_method.as_str()),
+                        "digest_value": sig.and_then(|e| e.signed_info.as_ref()).map(|i| i.digest_value.as_str()),
+                        "sign_time": sig.and_then(|e| e.signed_info.as_ref()).and_then(|i| i.sign_time.as_deref()),
+                    })
+                })
+                .collect();
+            let valid = statuses.iter().all(|entry| entry["status"] == "Valid");
+            let report = serde_json::json!({
+                "schema": "pagella.ofd-sign/v1",
+                "valid": valid && !statuses.is_empty(),
+                "signatures": statuses,
+            });
+            println!(
+                "{}",
+                serde_json::to_string(&report)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?
+            );
+            Ok(EXIT_SUCCESS)
+        }
+        _ => Err(CliError::Usage(
+            "usage: pagella ofd verify-sign <file.ofd>".to_owned(),
+        )),
+    }
 }
 
 fn run_serve(args: &[String]) -> Result<u8, CliError> {
@@ -3201,6 +3441,12 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             }
             if name == "sbom" {
                 return run_sbom(rest);
+            }
+            if name == "gm" {
+                return run_gm(rest);
+            }
+            if name == "ofd" {
+                return run_ofd(rest);
             }
             if name == "serve" {
                 return run_serve(rest);

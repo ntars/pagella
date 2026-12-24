@@ -351,6 +351,8 @@ fn smoke() -> Vec<CaseResult> {
                 }],
                 resources: Vec::new(),
                 annotations: Vec::new(),
+                source_format: pagella_ir::source::SourceFormat::Unknown,
+                losses: pagella_ir::source::ConversionLoss::default(),
             };
             let bytes = encode_skeleton(&doc);
             let decoded = decode_skeleton(&bytes).map_err(|error| error.to_string())?;

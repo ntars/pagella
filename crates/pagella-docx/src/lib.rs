@@ -1437,6 +1437,8 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             }],
             resources,
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
         },
         warnings,
     ))
@@ -1729,9 +1731,7 @@ mod tests {
                 );
                 assert_eq!(alt.as_deref(), Some("Alt text"));
             }
-            other => Err(DocxError::Invalid(format!(
-                "expected image block, got {other:?}"
-            ))),
+            other => panic!("expected image block, got {other:?}"),
         }
         assert_eq!(ir.resources.len(), 1);
         assert_eq!(ir.resources[0].kind, ResourceKind::Image);
@@ -1916,9 +1916,7 @@ mod tests {
                 assert_eq!(formula.source, FormulaSource::Omml);
                 assert!(formula.raw.as_deref().unwrap_or("").contains("m:oMath"));
             }
-            other => Err(DocxError::Invalid(format!(
-                "expected inline formula, got {other:?}"
-            ))),
+            other => panic!("expected inline formula, got {other:?}"),
         }
         match &blocks[2].kind {
             BlockKind::Formula(formula) => {
@@ -1927,9 +1925,7 @@ mod tests {
                 assert_eq!(formula.source, FormulaSource::Omml);
                 assert!(formula.raw.as_deref().unwrap_or("").contains("oMathPara"));
             }
-            other => Err(DocxError::Invalid(format!(
-                "expected display formula, got {other:?}"
-            ))),
+            other => panic!("expected display formula, got {other:?}"),
         }
     }
 

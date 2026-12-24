@@ -1,0 +1,46 @@
+# `doc-ir` v1 统一文档内核规范
+
+`doc-ir` 是 Pagella 所有读入器/写出器共用的统一语义与几何模型，目标是统一市面 Office 几件套各自错乱的核心：无论输入是 DOCX / XLSX / PPTX / PDF / OFD / EPUB / CAJ / WPS，都映射到同一 IR，再由统一写出器产出任何支持的目标格式。
+
+## 版本与结构
+
+- `IR_SCHEMA_VERSION = 1`（`crates/pagella-ir/src/lib.rs`）。
+- `Document`：`pages`、`resources`、`annotations`、`source_format`、`losses`。
+- `Page`：`width`/`height`（pt，左上原点）、`blocks`、`reading_order`。
+- `Block`：`bbox`、`kind`（`Unknown` / `Text(String)` / `Image{resource,alt}` / `Formula(FormulaNode)` / `Table{rows,columns,row_spans,column_widths}`）、`lines`、`reading_order`。
+- `Line`：`bbox`、`baseline`、`glyphs`、`text`、`style`。
+- `Glyph`：`bbox`、`origin`、`character`、`advance`、`resource`。
+- `Style`：`font`、`font_size`、`color`、`tracking`、`horizontal_scale`、`line_height`、`text_align`、`text_indent`。
+- `Annotation`：`page`、`kind`、`rect`、`contents`、`alt`、`block`、`resource`。
+
+## 来源与损失审计
+
+- `SourceFormat`（`crates/pagella-ir/src/source.rs`）：`Unknown|Docx|Xlsx|Pptx|Pdf|Ofd|Epub|Caj|Kdh|Wps|Et|Dps|Uof|Md|Html|Txt|Json`，提供 `label()` 与 `from_extension()`。
+- `LossRecord` / `ConversionLoss`：每次转换中丢失或近似的语义（如 `images_omitted`、`font_subset`）按 `kind`/`path`/`message` 记录，使 `pagella interop --matrix` 的语义等价判定可审计。
+
+## 读写合同
+
+`crates/pagella-ir/src/spec.rs` 定义：
+
+```rust
+pub trait DocReader {
+    fn format() -> SourceFormat;
+    fn read(bytes: &[u8]) -> Result<Document, IrError>;
+}
+pub trait DocWriter {
+    fn format() -> SourceFormat;
+    fn write(document: &Document) -> Result<Vec<u8>, IrError>;
+}
+```
+
+已接入：
+- `pagella-pdf::Document` 实现 `DocReader`（`SourceFormat::Pdf`，`pdf_to_ir`，记录 `images_omitted` 损失）；
+- `pagella-write::doc_writer::PdfWriter` 实现 `DocWriter`（`SourceFormat::Pdf`，`ir_to_pdf`）。
+
+单测 `doc_writer::tests::pdf_round_trip_through_doc_reader_and_writer` 验证 PDF → IR → PDF 往返。
+
+## 自研来源与边界
+
+- 模型与合同全部自研，无第三方 IR schema 拷贝；坐标系（pt、左上原点、y 向下）与单位（twip/pt/mm）在 `docs/spec/units.md` 统一。
+- `pgir` 二进制骨架解码器与 `doc-ir` v1 文档模型并存；骨架解码器仅用于 fuzz 与老测试，不代表完整 v1 序列化。
+- 尚未完成：docx/epub/ofd reader 实现 `DocReader`、`corpus/ir-interop/` 交换矩阵 10 组 × 4 格式、v1 JSON golden 5 份。

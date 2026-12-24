@@ -1,5 +1,6 @@
 //! Golden snapshot tests for the pre-freeze document IR model.
 
+use pagella_ir::source::{ConversionLoss, SourceFormat};
 use pagella_ir::{
     Annotation, AnnotationKind, Block, BlockKind, Color, Document, FormulaNode, FormulaSource,
     Glyph, Line, Page, Point, Rect, ResourceKind, ResourceRef, Style, TextAlign,
@@ -187,6 +188,8 @@ fn text_document() -> Document {
             name: "F1".to_owned(),
         }],
         annotations: Vec::new(),
+        source_format: SourceFormat::Unknown,
+        losses: ConversionLoss::default(),
     }
 }
 
@@ -266,10 +269,16 @@ fn formula_document() -> Document {
         }],
         resources: Vec::new(),
         annotations: Vec::new(),
+        source_format: SourceFormat::Unknown,
+        losses: ConversionLoss::default(),
     }
 }
 
 fn annotated_document() -> Document {
+    let font = ResourceRef {
+        kind: ResourceKind::Font,
+        name: "F1".to_owned(),
+    };
     Document {
         pages: vec![Page {
             width: 200.0,
@@ -277,10 +286,7 @@ fn annotated_document() -> Document {
             blocks: Vec::new(),
             reading_order: Vec::new(),
         }],
-        resources: vec![ResourceRef {
-            kind: ResourceKind::Font,
-            name: "F1".to_owned(),
-        }],
+        resources: vec![font.clone()],
         annotations: vec![
             Annotation {
                 page: 0,
@@ -298,10 +304,7 @@ fn annotated_document() -> Document {
                 contents: "Note".to_owned(),
                 alt: Some("Note alt".to_owned()),
                 block: Some(0),
-                resource: Some(ResourceRef {
-                    kind: ResourceKind::Font,
-                    name: "F1".to_owned(),
-                }),
+                resource: Some(font.clone()),
             },
             Annotation {
                 page: 0,
@@ -313,6 +316,8 @@ fn annotated_document() -> Document {
                 resource: None,
             },
         ],
+        source_format: SourceFormat::Unknown,
+        losses: ConversionLoss::default(),
     }
 }
 

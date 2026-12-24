@@ -751,6 +751,8 @@ pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
         pages,
         resources,
         annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Epub,
+        losses: pagella_ir::source::ConversionLoss::default(),
     })
 }
 
@@ -1155,5 +1157,24 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, vec!["Header", "A", "B", "C"]);
+    }
+}
+
+/// EPUB writer module.
+pub mod doc_writer {
+    use pagella_ir::{Document as IrDocument, source::SourceFormat, spec::DocWriter};
+    /// EPUB writer (placeholder until EPUB write is implemented).
+    pub struct EpubWriter;
+    impl DocWriter for EpubWriter {
+        fn format() -> SourceFormat {
+            SourceFormat::Epub
+        }
+        fn write(document: &IrDocument) -> Result<Vec<u8>, pagella_ir::IrError> {
+            let _ = document;
+            // EPUB write is not yet implemented in this skeleton.
+            Err(pagella_ir::IrError::Other(
+                "EPUB write is not implemented yet".to_owned(),
+            ))
+        }
     }
 }

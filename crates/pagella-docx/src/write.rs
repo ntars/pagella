@@ -191,6 +191,8 @@ mod tests {
                     },
                 ],
             }],
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         }
     }
 

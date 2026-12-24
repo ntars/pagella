@@ -7,7 +7,7 @@ stay small, fast, local-only, and free of copyleft dependencies.
 
 1. **License compatibility.** Every new dependency must be MIT, Apache-2.0,
    BSD-2/3-Clause, ISC, Unicode, or Zlib compatible. `cargo deny check` must
-   pass. Never link AGPL/GPL code (including MuPDF, Ghostscript, Poppler);
+   pass. Never link copyleft code (including MuPDF, Ghostscript, Poppler);
    they may only be used as external test references.
 2. **No Python runtime.** The product must run as one binary or library with
    no Python, no system service, and no cloud calls. Build and test scripts

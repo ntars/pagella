@@ -43,7 +43,7 @@ exactly the registered corpus.
 - Test fixtures from mixed-provenance suites (pdf.js, POI, OFDRW) are
   registered as local-only (`redistributable: false`) until per-file
   provenance is cleared.
-- AGPL/GPL-only corpora are never linked or bundled; they may only be used as
+- Third-party corpora are never linked or bundled; they may only be used as
   external test references.
 
 ## Tooling

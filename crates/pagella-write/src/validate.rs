@@ -102,9 +102,12 @@ pub fn validate_document(
     profile: &str,
 ) -> Result<ValidationReport, WriteError> {
     let profile = profile.to_ascii_lowercase();
-    if !matches!(profile.as_str(), "pdfa" | "pdfua" | "signature" | "basic") {
+    if !matches!(
+        profile.as_str(),
+        "pdfa" | "pdfua" | "signature" | "gm" | "basic"
+    ) {
         return Err(WriteError::Invalid(format!(
-            "unknown validation profile `{profile}` (expected pdfa, pdfua, signature, or basic)"
+            "unknown validation profile `{profile}` (expected pdfa, pdfua, signature, gm, or basic)"
         )));
     }
     let mut report = ValidationReport {
@@ -116,6 +119,7 @@ pub fn validate_document(
         "pdfa" => validate_pdfa(document, &mut report),
         "pdfua" => validate_pdfua(document, &mut report),
         "signature" => validate_signature(document, &mut report),
+        "gm" => validate_gm(document, &mut report),
         _ => {}
     }
     Ok(report)
@@ -2157,6 +2161,124 @@ fn check_dss(
             );
         }
     }
+}
+
+fn validate_gm(document: &Document, report: &mut ValidationReport) {
+    let Ok(catalog) = document.catalog() else {
+        return;
+    };
+    let Some(acroform) = catalog
+        .get("AcroForm")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_dict_like().cloned())
+    else {
+        error(report, "signature.acroform", "document has no /AcroForm");
+        return;
+    };
+    let fields = acroform
+        .get("Fields")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_array().map(<[Object]>::to_vec))
+        .unwrap_or_default();
+    let mut has_signature = false;
+    let mut verified = 0usize;
+    for field in &fields {
+        let field = document.resolve(field);
+        let Some(dict) = field.as_dict_like() else {
+            continue;
+        };
+        if dict.get_name("FT") != Some("Sig") && dict.get("V").is_none() {
+            continue;
+        }
+        has_signature = true;
+        let Some(value) = dict.get("V") else {
+            error(
+                report,
+                "signature.value",
+                "signature field has no /V signature dictionary",
+            );
+            continue;
+        };
+        let signature = document.resolve(value);
+        let Some(signature_dict) = signature.as_dict_like() else {
+            error(
+                report,
+                "signature.value",
+                "signature field /V is not a dictionary",
+            );
+            continue;
+        };
+        match verify_gm_signature_dictionary(document, signature_dict) {
+            Ok(()) => verified += 1,
+            Err(message) => error(
+                report,
+                "signature.gm",
+                format!("GM signature verification failed: {message}"),
+            ),
+        }
+    }
+    if !has_signature {
+        error(
+            report,
+            "signature.missing",
+            "no signature field found in /AcroForm /Fields",
+        );
+    } else if verified == 0 {
+        report.warning(
+            "signature.none_verified",
+            "no signature field passed GM CMS verification",
+        );
+    }
+}
+
+fn verify_gm_signature_dictionary(document: &Document, signature: &Dict) -> Result<(), String> {
+    let byte_range = signature
+        .get("ByteRange")
+        .map(|value| document.resolve(value))
+        .ok_or_else(|| "signature dictionary has no /ByteRange".to_owned())?;
+    let items = byte_range
+        .as_array()
+        .ok_or_else(|| "/ByteRange is not an array".to_owned())?;
+    if items.len() != 4 {
+        return Err(format!(
+            "/ByteRange has {} entries, expected 4",
+            items.len()
+        ));
+    }
+    let mut numbers = [0usize; 4];
+    for (index, item) in items.iter().enumerate() {
+        let value = match document.resolve(item) {
+            Object::Integer(value) if value >= 0 => value as usize,
+            _ => return Err("/ByteRange entries must be non-negative integers".to_owned()),
+        };
+        numbers[index] = value;
+    }
+    let end1 = numbers[0]
+        .checked_add(numbers[1])
+        .ok_or_else(|| "/ByteRange first range overflows".to_owned())?;
+    let end2 = numbers[2]
+        .checked_add(numbers[3])
+        .ok_or_else(|| "/ByteRange second range overflows".to_owned())?;
+    let data = document.data();
+    if numbers[1] == 0 || numbers[3] == 0 {
+        return Err("/ByteRange ranges must be non-empty".to_owned());
+    }
+    if end1 > numbers[2] || end2 > data.len() {
+        return Err("/ByteRange exceeds file bounds or overlaps".to_owned());
+    }
+    let contents = signature
+        .get("Contents")
+        .map(|value| document.resolve(value))
+        .ok_or_else(|| "signature dictionary has no /Contents".to_owned())?;
+    let contents = match contents {
+        Object::String(bytes) | Object::HexString(bytes) => bytes,
+        _ => return Err("/Contents is not a string".to_owned()),
+    };
+    let mut signed_data = Vec::with_capacity(numbers[1] + numbers[3]);
+    signed_data.extend_from_slice(&data[numbers[0]..end1]);
+    signed_data.extend_from_slice(&data[numbers[2]..end2]);
+    pagella_gm::verify_detached_cms(&contents, &signed_data, None, pagella_gm::DEFAULT_ID)
+        .map_err(|error| error.to_string())
 }
 
 fn verify_signature_dictionary(document: &Document, signature: &Dict) -> Result<(), String> {

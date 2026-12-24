@@ -290,6 +290,10 @@ Version changes follow Semantic Versioning and the Keep a Changelog structure; f
 - Code of conduct: see [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
 - Issue templates: see [.github/ISSUE_TEMPLATE/](./.github/ISSUE_TEMPLATE/); contribution details in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
+## 独立自研声明
+
+Pagella 是独立自研项目，与任何厂商无关联。WPS、知网、方正等名称仅作格式兼容描述（描述性使用），不构成商标使用或关联声明。
+
 ## License
 
 Copyright © 2026 Pagella contributors. Licensed under MIT.

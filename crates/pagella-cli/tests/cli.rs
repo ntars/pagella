@@ -2641,3 +2641,138 @@ fn diff_rejects_non_finite_min_ssim() {
     assert_eq!(result.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn gm_cli_hashes_signs_and_parses_tsa() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-gm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("data.txt");
+    std::fs::write(&input, b"abc").expect("write input");
+
+    let sm3 = pagella(&["gm", "sm3", input.to_str().expect("input")]);
+    assert_eq!(sm3.status.code(), Some(0));
+    assert_eq!(
+        stdout(&sm3).trim(),
+        "66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"
+    );
+
+    let keygen = pagella(&["gm", "sm2-keygen"]);
+    assert_eq!(keygen.status.code(), Some(0));
+    let keys: serde_json::Value = serde_json::from_str(stdout(&keygen).trim()).expect("keys");
+    let secret = keys["secret"].as_str().expect("secret");
+    let public = keys["public"].as_str().expect("public");
+
+    let sign = pagella(&["gm", "sm2-sign", secret, input.to_str().expect("input")]);
+    assert_eq!(sign.status.code(), Some(0));
+    let signature = stdout(&sign).trim().to_owned();
+    assert_eq!(signature.len(), 128);
+
+    let verify = pagella(&[
+        "gm",
+        "sm2-verify",
+        public,
+        input.to_str().expect("input"),
+        &signature,
+    ]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    let mut tampered = signature.clone();
+    tampered.replace_range(
+        0..2,
+        if tampered.starts_with("00") {
+            "01"
+        } else {
+            "00"
+        },
+    );
+    let bad = pagella(&[
+        "gm",
+        "sm2-verify",
+        public,
+        input.to_str().expect("input"),
+        &tampered,
+    ]);
+    assert_eq!(bad.status.code(), Some(3));
+
+    let tsq = dir.join("tsq.der");
+    let tsq_hex = "30430201013031300d0609608648016503040201050004202cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824020829f98411b8e6c9140101ff";
+    let tsq_bytes: Vec<u8> = (0..tsq_hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&tsq_hex[index..index + 2], 16).expect("hex"))
+        .collect();
+    std::fs::write(&tsq, tsq_bytes).expect("write tsq");
+    let parsed = pagella(&["gm", "tsa-parse", tsq.to_str().expect("tsq")]);
+    assert_eq!(parsed.status.code(), Some(0));
+    let value: serde_json::Value = serde_json::from_str(stdout(&parsed).trim()).expect("tsa");
+    assert_eq!(value["kind"], "request");
+    assert_eq!(value["cert_req"], true);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sign_gm_and_validate_gm_profile() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-gm-sign-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("pdf");
+
+    let keygen = pagella(&["gm", "sm2-keygen"]);
+    assert_eq!(keygen.status.code(), Some(0));
+    let keys: serde_json::Value = serde_json::from_str(stdout(&keygen).trim()).expect("keys");
+    let secret = keys["secret"].as_str().expect("secret").to_owned();
+    let key_file = dir.join("key.txt");
+    std::fs::write(&key_file, &secret).expect("key");
+
+    let cert_file = dir.join("cert.der");
+    let cert = pagella(&["gm", "sm2-cert", &secret, cert_file.to_str().expect("cert")]);
+    assert_eq!(
+        cert.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&cert.stderr)
+    );
+
+    let signed_file = dir.join("signed.pdf");
+    let sign = pagella(&[
+        "sign",
+        input.to_str().expect("input"),
+        "--cert",
+        cert_file.to_str().expect("cert"),
+        "--key",
+        key_file.to_str().expect("key"),
+        "--gm",
+        "-o",
+        signed_file.to_str().expect("signed"),
+    ]);
+    assert_eq!(
+        sign.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+
+    let validate = pagella(&[
+        "validate",
+        signed_file.to_str().expect("signed"),
+        "--profile",
+        "gm",
+        "--json",
+    ]);
+    assert_eq!(
+        validate.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&validate.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&validate).trim()).expect("report");
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["profile"], "gm");
+    let _ = std::fs::remove_dir_all(dir);
+}

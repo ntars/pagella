@@ -419,15 +419,18 @@ dependencies = [
  "pagella-bench",
  "pagella-docx",
  "pagella-epub",
+ "pagella-gm",
  "pagella-ir",
  "pagella-ofd",
  "pagella-oracle",
  "pagella-pdf",
  "pagella-pptx",
  "pagella-render",
+ "pagella-tsa",
  "pagella-typeset",
  "pagella-understand",
  "pagella-write",
+ "pagella-xlsx",
  "serde_json",
  "zip",
 ]
@@ -442,6 +445,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-encoding"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "pagella-epub"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -451,13 +458,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-gm"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "getrandom",
+]
+
+[[package]]
 name = "pagella-ir"
 version = "1.0.0-alpha.2"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "pagella-ofd"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "pagella-gm",
  "pagella-ir",
  "roxmltree",
  "zip",
@@ -508,6 +526,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-tsa"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "pagella-typeset"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -526,6 +548,7 @@ dependencies = [
 name = "pagella-write"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "pagella-gm",
  "pagella-ir",
  "pagella-pdf",
  "pagella-typeset",
@@ -533,6 +556,15 @@ dependencies = [
  "rsa",
  "sha2",
  "ttf-parser",
+]
+
+[[package]]
+name = "pagella-xlsx"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-ir",
+ "roxmltree",
+ "zip",
 ]
 
 [[package]]
@@ -686,6 +718,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]

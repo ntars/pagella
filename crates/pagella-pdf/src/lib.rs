@@ -9,6 +9,7 @@
 
 pub mod content;
 mod crypto;
+pub mod doc_reader;
 pub mod document;
 pub mod error;
 pub mod filters;

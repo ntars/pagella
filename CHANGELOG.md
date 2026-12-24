@@ -282,6 +282,12 @@ Version rules for this repository:
 - PPTX: new pagella-pptx crate writes minimal PresentationML slides; convert emits .pptx.
 - Scripts: curl|sh installer for release binaries.
 - Assets: self-developed 6660-document Chinese corpus, stroke-based TrueType font, and self-authored truth harness.
+- GM: new pagella-gm crate with self-developed SM3 hash and SM4 (ECB/CBC/CTR) standard vectors.
+- GM: self-developed SM2 curve, keygen, SM3-ZA sign/verify, KDF and C1C3C2 encryption with standard vector tests.
+- TSA: new pagella-tsa crate parsing/encoding RFC 3161 TimeStampReq/Resp/Token/TSTInfo DER.
+- CLI: `pagella gm sm3|sm2-keygen|sm2-sign|sm2-verify|tsa-parse` subcommands.
+- GM: detached CMS build/verify, self-signed SM2 X.509, PDF `sign --gm`, and `validate --profile gm`.
+- IR: `doc-ir` v1 schema version, SourceFormat/LossRecord, DocReader/DocWriter contracts and PDF round-trip.
 - CLI: add `pagella ocr <ocr.json> -o out.md` JSON fixture to Markdown path.
 - CLI: add `pagella convert <ocr.json> -o out.pdf` OCR fixture to IR to PDF path.
 - CLI: wire `pagella models pull <name>` with manifest source, SHA-256 verification, and cache installation.

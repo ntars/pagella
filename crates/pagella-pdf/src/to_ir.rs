@@ -158,6 +158,8 @@ pub fn pdf_to_ir(document: &Document) -> Result<IrDocument, PdfError> {
         pages: ir_pages,
         resources,
         annotations,
+        source_format: pagella_ir::source::SourceFormat::Pdf,
+        losses: pagella_ir::source::ConversionLoss::default(),
     })
 }
 

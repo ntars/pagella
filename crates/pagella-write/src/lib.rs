@@ -8,11 +8,13 @@
 pub mod annotations;
 pub mod attachments;
 pub mod content_edit;
+pub mod doc_writer;
 pub mod dss;
 mod embed_font;
 pub mod forms;
 pub mod from_ir;
 pub mod sign;
+pub mod sign_gm;
 pub mod tagging;
 pub mod validate;
 pub mod xmp;
@@ -33,6 +35,7 @@ pub use from_ir::{
     ir_to_pdf_with_images,
 };
 pub use sign::{sign_pdf, sign_pdf_pss_with_digest, sign_pdf_with_digest};
+pub use sign_gm::sign_pdf_gm;
 pub use tagging::{TagOptions, tag_document_pdfua};
 pub use validate::{Severity, ValidationIssue, ValidationReport, validate_document};
 pub use xmp::{XmpSummary, read_xmp, remove_xmp, summarize_xmp, update_xmp};

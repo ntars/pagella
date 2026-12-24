@@ -99,7 +99,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "convert",
         usage: "pagella convert <in> -o <out.pdf|out.docx|out.pptx>",
-        summary: "Convert DOCX / EPUB / OFD / scanned input to PDF, DOCX or PPTX.",
+        summary: "Convert DOCX / XLSX / PPTX / EPUB / OFD / scanned input to PDF, DOCX or PPTX.",
         milestone: "M3",
         options: &[
             ("-o, --output <file>", "Output file."),
@@ -157,13 +157,20 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "sign",
-        usage: "pagella sign <in.pdf> --cert <cert.pem> --key <key.pem> [--digest sha256|sha512] [--pss] [--password <pw>] -o <out.pdf>",
+        usage: "pagella sign <in.pdf> --cert <cert> --key <key> [--digest sha256|sha512] [--pss] [--gm] [--password <pw>] -o <out.pdf>",
         summary: "Apply a PAdES digital signature.",
         milestone: "M2",
         options: &[
             ("--password <pw>", "Password for encrypted PDFs."),
             ("--cert <file>", "PEM/DER certificate."),
-            ("--key <file>", "PEM/DER RSA private key."),
+            (
+                "--key <file>",
+                "PEM/DER RSA private key, or SM2 secret (32 bytes or hex) with --gm.",
+            ),
+            (
+                "--gm",
+                "Use SM2/SM3 GM CMS signing (key is 32-byte or 64-hex SM2 secret).",
+            ),
             ("-o, --output <file>", "Output file."),
             ("--visible", "Add a visible signature widget."),
             (
@@ -188,7 +195,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "validate",
-        usage: "pagella validate <in.pdf> --profile <pdfa|pdfua|signature> [--json] [--password <pw>]",
+        usage: "pagella validate <in.pdf> --profile <pdfa|pdfua|signature|gm> [--json] [--password <pw>]",
         summary: "Validate a document against a conformance profile.",
         milestone: "M2",
         options: &[
@@ -283,6 +290,42 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Write JSON to file instead of stdout.",
             ),
         ],
+    },
+    CommandSpec {
+        name: "gm",
+        usage: "pagella gm <sm3|sm2-keygen|sm2-sign|sm2-verify|tsa-parse> ...",
+        summary: "Self-developed SM2/SM3 and RFC 3161 time-stamp utilities.",
+        milestone: "K-03",
+        options: &[
+            ("sm3 <file>", "Print the SM3 hash of a file."),
+            ("sm2-keygen", "Generate an SM2 key pair as JSON."),
+            (
+                "sm2-cert <secret-hex> <cert.der>",
+                "Write a self-signed SM2 certificate (DER).",
+            ),
+            (
+                "sm2-sign <secret-hex> <file>",
+                "Sign a file with SM2 (default ID).",
+            ),
+            (
+                "sm2-verify <public-hex> <file> <signature-hex>",
+                "Verify an SM2 signature.",
+            ),
+            (
+                "tsa-parse <file>",
+                "Parse an RFC 3161 request or response as JSON.",
+            ),
+        ],
+    },
+    CommandSpec {
+        name: "ofd",
+        usage: "pagella ofd verify-sign <file.ofd>",
+        summary: "Verify OFD signature structures with self-developed SM2/SM3.",
+        milestone: "K-03",
+        options: &[(
+            "verify-sign <file>",
+            "Emit pagella.ofd-sign/v1 JSON report.",
+        )],
     },
     CommandSpec {
         name: "serve",

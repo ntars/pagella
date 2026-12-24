@@ -1243,6 +1243,8 @@ mod tests {
             }],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         }
     }
 
@@ -1410,6 +1412,8 @@ mod tests {
             }],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         };
         let bytes = ir_to_pdf(&document).expect("write long pdf");
         let parsed = pagella_pdf::Document::open(bytes).expect("parse long pdf");
@@ -1482,6 +1486,8 @@ mod tests {
                 name: "word/media/pic.png".to_owned(),
             }],
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         };
         let mut images = HashMap::new();
         images.insert("word/media/pic.png".to_owned(), TINY_PNG.to_vec());
@@ -1556,6 +1562,8 @@ mod tests {
             }],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         };
         let pdf = ir_to_pdf(&document).expect("write formula pdf");
         let text = String::from_utf8_lossy(&pdf).into_owned();
@@ -1601,6 +1609,8 @@ mod tests {
             }],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         };
         let pages = layout_pages(&document, &HashMap::new());
         assert_eq!(pages.len(), 1);
@@ -1637,6 +1647,8 @@ mod tests {
             }],
             resources: Vec::new(),
             annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
         };
         let pdf = ir_to_pdf(&document).expect("write inline formula pdf");
         let content = String::from_utf8_lossy(&pdf);

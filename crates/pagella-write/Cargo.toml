@@ -18,6 +18,7 @@ pagella-pdf.workspace = true
 rsa.workspace = true
 ttf-parser.workspace = true
 sha2.workspace = true
+pagella-gm.workspace = true
 
 [dev-dependencies]
 rand.workspace = true

@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+pagella-gm.workspace = true
 pagella-ir.workspace = true
 roxmltree.workspace = true
 zip.workspace = true

@@ -6,6 +6,10 @@ members = [
     "crates/pagella-ofd",
     "crates/pagella-docx",
     "crates/pagella-pptx",
+    "crates/pagella-encoding",
+    "crates/pagella-xlsx",
+    "crates/pagella-gm",
+    "crates/pagella-tsa",
     "crates/pagella-epub",
     "crates/pagella-typeset",
     "crates/pagella-understand",
@@ -36,6 +40,10 @@ pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.2" }
 pagella-write = { path = "crates/pagella-write", version = "1.0.0-alpha.2" }
 pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.2" }
 pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-alpha.2" }
+pagella-encoding = { path = "crates/pagella-encoding", version = "1.0.0-alpha.2" }
+pagella-xlsx = { path = "crates/pagella-xlsx", version = "1.0.0-alpha.2" }
+pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-alpha.2" }
+pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-alpha.2" }
 pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.2" }
 pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-alpha.2" }
 pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-alpha.2" }
@@ -55,6 +63,7 @@ aes = "0.8.4"
 cbc = "0.1.2"
 cipher = "0.4.4"
 encoding_rs = "=0.8.35"
+getrandom = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
