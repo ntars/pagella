@@ -26,7 +26,7 @@ python3 scripts/gen_selfhosted_font.py -o assets/fonts/PagellaSelfhosted.ttf
 
 ## 自研真值机
 
-不再依赖 Windows / Word / Excel / PowerPoint COM、qpdf 或 veraPDF。每条自研文档生成同哈希绑定的 `corpus/oracle/<sha256>.json`，记录标题、段落、表格行或演示要点。
+不再依赖 Windows COM 或任何外部 PDF 工具。每条自研文档生成同哈希绑定的 `corpus/oracle/<sha256>.json`，记录标题、段落、表格行或演示要点。
 
 ```sh
 cargo run -p pagella-bench --bin pagella-corpus -- \

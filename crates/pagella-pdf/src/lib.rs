@@ -22,7 +22,7 @@ pub mod parser;
 pub mod text_extract;
 pub mod to_ir;
 
-pub use document::{Document, Page};
+pub use document::{Document, EncryptionInfo, Page};
 pub use error::PdfError;
 pub use fonts::Font;
 pub use geom::{

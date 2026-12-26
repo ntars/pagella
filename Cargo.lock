@@ -225,6 +225,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-core"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-task"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+
+[[package]]
+name = "futures-util"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
+dependencies = [
+ "futures-core",
+ "futures-task",
+ "pin-project-lite",
+ "slab",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -241,8 +265,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -298,10 +324,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "justbig2"
-version = "0.2.0"
+name = "js-sys"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df5c6c5e58c1f4865719a8f11143debe4f121a7c18f6a852ec532288b8f53657"
+checksum = "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849"
+dependencies = [
+ "cfg-if",
+ "futures-util",
+ "tokio",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "justbig2"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e14171bec7104b87f6fcc4c5a16b275cebe7f188d1f84d5996bd4a42467ac5ec"
 
 [[package]]
 name = "lazy_static"
@@ -412,27 +450,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-cfb"
+version = "1.0.0-alpha.2"
+
+[[package]]
 name = "pagella-cli"
 version = "1.0.0-alpha.2"
 dependencies = [
  "jpeg-decoder",
  "pagella-bench",
+ "pagella-cfb",
+ "pagella-doc",
  "pagella-docx",
  "pagella-epub",
  "pagella-gm",
+ "pagella-interop",
+ "pagella-invoice",
  "pagella-ir",
+ "pagella-license",
  "pagella-ofd",
  "pagella-oracle",
  "pagella-pdf",
+ "pagella-ppt",
  "pagella-pptx",
  "pagella-render",
  "pagella-tsa",
  "pagella-typeset",
  "pagella-understand",
+ "pagella-wps",
  "pagella-write",
+ "pagella-xls",
  "pagella-xlsx",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "pagella-doc"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-cfb",
+ "pagella-ir",
 ]
 
 [[package]]
@@ -465,10 +523,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-interop"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-docx",
+ "pagella-epub",
+ "pagella-ir",
+ "pagella-ofd",
+ "pagella-pdf",
+ "pagella-pptx",
+ "pagella-render",
+ "pagella-write",
+ "pagella-xlsx",
+ "serde_json",
+]
+
+[[package]]
+name = "pagella-invoice"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-ir",
+ "pagella-ofd",
+ "roxmltree",
+ "serde_json",
+]
+
+[[package]]
 name = "pagella-ir"
 version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "pagella-license"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-ir",
+ "pagella-ofd",
+ "roxmltree",
+ "serde_json",
 ]
 
 [[package]]
@@ -508,10 +602,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-ppt"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-cfb",
+ "pagella-ir",
+]
+
+[[package]]
 name = "pagella-pptx"
 version = "1.0.0-alpha.2"
 dependencies = [
  "pagella-ir",
+ "roxmltree",
  "zip",
 ]
 
@@ -533,6 +636,7 @@ version = "1.0.0-alpha.2"
 name = "pagella-typeset"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "pagella-ir",
  "roxmltree",
 ]
 
@@ -542,6 +646,15 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "pagella-ir",
  "sha2",
+]
+
+[[package]]
+name = "pagella-wps"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-ir",
+ "roxmltree",
+ "zip",
 ]
 
 [[package]]
@@ -556,6 +669,14 @@ dependencies = [
  "rsa",
  "sha2",
  "ttf-parser",
+]
+
+[[package]]
+name = "pagella-xls"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "pagella-cfb",
+ "pagella-ir",
 ]
 
 [[package]]
@@ -575,6 +696,12 @@ checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
 dependencies = [
  "base64ct",
 ]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"
@@ -712,6 +839,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -780,6 +913,12 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+
+[[package]]
+name = "slab"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
@@ -852,6 +991,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio"
+version = "1.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
+dependencies = [
+ "pin-project-lite",
+]
+
+[[package]]
 name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -880,6 +1028,50 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+
+[[package]]
+name = "wasm-bindgen"
+version = "0.2.131"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
+dependencies = [
+ "cfg-if",
+ "rustversion",
+ "wasm-bindgen-macro",
+ "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-macro"
+version = "0.2.131"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
+dependencies = [
+ "quote",
+ "wasm-bindgen-macro-support",
+]
+
+[[package]]
+name = "wasm-bindgen-macro-support"
+version = "0.2.131"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
+dependencies = [
+ "bumpalo",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-shared"
+version = "0.2.131"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
+dependencies = [
+ "unicode-ident",
+]
 
 [[package]]
 name = "zerocopy"

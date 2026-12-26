@@ -1,0 +1,39 @@
+{
+  "id": "gongwen-decision",
+  "label": "决定",
+  "schema": "pagella.gongwen-template/v1",
+  "standard": "GB/T 9704-2012",
+  "page": {
+    "width_mm": 210,
+    "height_mm": 297
+  },
+  "type_area": {
+    "x_mm": 28,
+    "y_mm": 37,
+    "width_mm": 156,
+    "height_mm": 225
+  },
+  "grid": {
+    "lines_per_page": 22,
+    "chars_per_line": 28
+  },
+  "fonts": {
+    "body": "仿宋",
+    "body_pt": 16,
+    "title": "小标宋",
+    "title_pt": 22,
+    "page_number": "宋体",
+    "page_number_pt": 14
+  },
+  "sections": [
+    "发文机关标志",
+    "发文字号",
+    "标题",
+    "主送机关",
+    "正文",
+    "署名",
+    "成文日期",
+    "版记",
+    "页码"
+  ]
+}

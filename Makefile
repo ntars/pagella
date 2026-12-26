@@ -1,4 +1,4 @@
-.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build ci
+.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims ci
 
 fmt:
 	cargo fmt --all -- --check
@@ -24,4 +24,13 @@ check-wasm:
 fuzz-build:
 	cargo +nightly fuzz build
 
-ci: fmt lint test bench deny
+cleanroom:
+	bash scripts/cleanroom_check.sh
+
+goal-gate:
+	bash scripts/pagella_goal_gate.sh
+
+verify-claims:
+	bash scripts/verify_claims.sh
+
+ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims

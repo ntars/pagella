@@ -25,6 +25,8 @@ pub enum OfdError {
     Xml(String),
     /// `OFD.xml` lacked a DocRoot.
     MissingDocRoot,
+    /// Signing failed (key/certificate).
+    Signing(String),
 }
 
 impl core::fmt::Display for OfdError {
@@ -35,6 +37,7 @@ impl core::fmt::Display for OfdError {
             Self::Encoding(error) => write!(f, "OFD text part is not UTF-8: {error}"),
             Self::Xml(error) => write!(f, "OFD XML error: {error}"),
             Self::MissingDocRoot => f.write_str("OFD.xml has no DocRoot"),
+            Self::Signing(message) => write!(f, "OFD signing error: {message}"),
         }
     }
 }
@@ -80,6 +83,9 @@ pub struct OfdSignature {
     pub signed_value: Option<Vec<u8>>,
     /// Parsed SignedInfo fields.
     pub signed_info: Option<OfdSignedInfo>,
+    /// Concatenated bytes of the signed scope (referenced files), or the
+    /// document XML when no references are declared.
+    pub signed_scope_data: Vec<u8>,
 }
 
 /// Parsed OFD SignedInfo fields (digest method, digest value, signer id, sign time).
@@ -202,7 +208,11 @@ impl OfdPackage {
             };
             let path = resolve_path(&doc_dir, &base_loc);
             let xml = read_part(&mut archive, &path)?;
-            let seal_path = signature
+            // SignedInfo / Seal / SignedValue live inside Signature.xml.
+            let sig_doc = roxmltree::Document::parse(&xml)
+                .map_err(|error| OfdError::Xml(error.to_string()))?;
+            let sig_root = sig_doc.root_element();
+            let seal_path = sig_root
                 .descendants()
                 .find(|node| node.is_element() && node.tag_name().name() == "Seal")
                 .and_then(|node| node.attribute("BaseLoc"))
@@ -210,7 +220,7 @@ impl OfdPackage {
             let seal_xml = seal_path
                 .as_ref()
                 .and_then(|p| read_part(&mut archive, p).ok());
-            let signed_value_path = signature
+            let signed_value_path = sig_root
                 .descendants()
                 .find(|node| node.is_element() && node.tag_name().name() == "SignedValue")
                 .and_then(|node| node.attribute("BaseLoc"))
@@ -218,7 +228,20 @@ impl OfdPackage {
             let signed_value = signed_value_path
                 .as_ref()
                 .and_then(|p| read_part_bytes(&mut archive, p).ok());
-            let signed_info = parse_signed_info(signature);
+            let signed_info = parse_signed_info(sig_root);
+            let mut signed_scope_data = Vec::new();
+            if let Some(info) = &signed_info {
+                if info.signed_scopes.is_empty() {
+                    signed_scope_data.extend_from_slice(document_xml.as_bytes());
+                } else {
+                    for scope in &info.signed_scopes {
+                        let scope_path = resolve_path(&doc_dir, scope);
+                        if let Ok(bytes) = read_part_bytes(&mut archive, &scope_path) {
+                            signed_scope_data.extend_from_slice(&bytes);
+                        }
+                    }
+                }
+            }
             signatures.push(OfdSignature {
                 id,
                 path,
@@ -228,6 +251,7 @@ impl OfdPackage {
                 signed_value_path,
                 signed_value,
                 signed_info,
+                signed_scope_data,
             });
         }
         let (page_width, page_height) = document
@@ -290,17 +314,7 @@ impl OfdPackage {
                 let Some(signed_value) = &signature.signed_value else {
                     return (id, OfdSignatureStatus::MissingSignature);
                 };
-                // Digest scope: if scopes list is empty, fall back to the whole
-                // document XML so the verifier still has something to hash.
-                let mut scope_data = Vec::new();
-                if signed_info.signed_scopes.is_empty() {
-                    scope_data.extend_from_slice(self.document_xml.as_bytes());
-                } else {
-                    for scope in &signed_info.signed_scopes {
-                        scope_data.extend_from_slice(scope.as_bytes());
-                    }
-                }
-                let computed = pagella_gm::sm3(&scope_data);
+                let computed = pagella_gm::sm3(&signature.signed_scope_data);
                 let expected = hex_decode(&signed_info.digest_value);
                 if !expected.is_empty() && expected != computed {
                     return (id, OfdSignatureStatus::DigestMismatch);
@@ -317,7 +331,7 @@ impl OfdPackage {
                     Ok(public) => {
                         if pagella_gm::verify(
                             public,
-                            signed_value,
+                            &computed,
                             pagella_gm::DEFAULT_ID,
                             signed_value,
                         )
@@ -803,21 +817,453 @@ mod tests {
     }
 }
 
+/// One OFD 1.1 compliance finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfdComplianceIssue {
+    /// Stable issue code.
+    pub code: String,
+    /// Human-readable description.
+    pub message: String,
+}
+
+/// Validates an OFD package against OFD 1.1 structural requirements.
+pub fn validate_ofd11(bytes: &[u8]) -> Vec<OfdComplianceIssue> {
+    let mut issues = Vec::new();
+    match OfdPackage::parse(bytes) {
+        Ok(package) => {
+            if package.pages.is_empty() {
+                issues.push(OfdComplianceIssue {
+                    code: "ofd11.pages".to_owned(),
+                    message: "document declares no pages".to_owned(),
+                });
+            }
+            if package.ofd_xml.trim().is_empty() {
+                issues.push(OfdComplianceIssue {
+                    code: "ofd11.ofd_xml".to_owned(),
+                    message: "OFD.xml is empty".to_owned(),
+                });
+            }
+            if package.document_xml.trim().is_empty() {
+                issues.push(OfdComplianceIssue {
+                    code: "ofd11.document_xml".to_owned(),
+                    message: "Document.xml is empty".to_owned(),
+                });
+            }
+        }
+        Err(error) => issues.push(OfdComplianceIssue {
+            code: "ofd11.package".to_owned(),
+            message: error.to_string(),
+        }),
+    }
+    issues
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b[1] & 0x0F) << 2) | (b[2] >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b[2] & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn hex_encode(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Adds an SM2 signature entry to an OFD package.
+///
+/// The digest is SM3 over the referenced `Document.xml` bytes and the
+/// signature (`SignedValue.dat`) is the SM2 signature of that digest.
+pub fn sign_ofd(
+    bytes: &[u8],
+    cert_der: &[u8],
+    secret: &[u8; 32],
+    sign_time: &str,
+) -> Result<Vec<u8>, OfdError> {
+    use std::io::Write as _;
+    let key = pagella_gm::KeyPair::from_secret(secret)
+        .map_err(|error| OfdError::Signing(error.to_string()))?;
+    let package = OfdPackage::parse(bytes)?;
+    let doc_root = package.doc_root.clone();
+
+    // Insert the Signature reference into Document.xml if it isn't there yet.
+    let mut document_xml = package.document_xml.clone();
+    if !document_xml.contains("Sign_0/Signature.xml") {
+        let signature_ref = r#"<ofd:Signature ID="100" BaseLoc="Signs/Sign_0/Signature.xml"/>"#;
+        if let Some(pos) = document_xml.rfind("</ofd:Document>") {
+            document_xml.insert_str(pos, signature_ref);
+        } else {
+            return Err(OfdError::Xml(
+                "Document.xml has no closing </ofd:Document>".to_owned(),
+            ));
+        }
+    }
+    let digest = pagella_gm::sm3(document_xml.as_bytes());
+    let signature = pagella_gm::sign(&key, &digest, pagella_gm::DEFAULT_ID)
+        .map_err(|error| OfdError::Signing(error.to_string()))?;
+
+    let digest_hex = hex_encode(&digest);
+    let signature_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Signature xmlns:ofd="http://www.ofdspec.org/2016">
+  <ofd:SignedInfo>
+    <ofd:DigestMethod Algorithm="SM3"/>
+    <ofd:DigestValue>{digest_hex}</ofd:DigestValue>
+    <ofd:SignerID>pagella</ofd:SignerID>
+    <ofd:SignTime>{sign_time}</ofd:SignTime>
+    <ofd:References><ofd:Reference FileRef="Document.xml"/></ofd:References>
+  </ofd:SignedInfo>
+  <ofd:Seal BaseLoc="Signs/Sign_0/Seal.esl"/>
+  <ofd:SignedValue BaseLoc="Signs/Sign_0/SignedValue.dat"/>
+</ofd:Signature>"#
+    );
+    let seal_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Seal xmlns:ofd="http://www.ofdspec.org/2016"><Cert>{}</Cert></ofd:Seal>"#,
+        base64_encode(cert_der)
+    );
+
+    let doc_dir = doc_root
+        .rsplit_once('/')
+        .map(|(directory, _)| directory.to_owned())
+        .unwrap_or_default();
+    let prefix = |name: &str| -> String {
+        if doc_dir.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{doc_dir}/{name}")
+        }
+    };
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| OfdError::Zip(error.to_string()))?;
+    let mut output = Vec::new();
+    {
+        let mut writer = zip::ZipWriter::new(Cursor::new(&mut output));
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for index in 0..archive.len() {
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            let name = entry.name().to_owned();
+            let mut data = Vec::new();
+            entry
+                .read_to_end(&mut data)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            let options = if name == "OFD.xml" || name.ends_with(".xml") {
+                deflated
+            } else {
+                stored
+            };
+            writer
+                .start_file(name.clone(), options)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            if name == doc_root {
+                writer
+                    .write_all(document_xml.as_bytes())
+                    .map_err(|error| OfdError::Zip(error.to_string()))?;
+            } else {
+                writer
+                    .write_all(&data)
+                    .map_err(|error| OfdError::Zip(error.to_string()))?;
+            }
+        }
+        for (name, data) in [
+            (
+                prefix("Signs/Sign_0/Signature.xml"),
+                signature_xml.into_bytes(),
+            ),
+            (prefix("Signs/Sign_0/Seal.esl"), seal_xml.into_bytes()),
+            (prefix("Signs/Sign_0/SignedValue.dat"), signature.to_vec()),
+        ] {
+            writer
+                .start_file(name, deflated)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            writer
+                .write_all(&data)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+        }
+        writer
+            .finish()
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+    }
+    Ok(output)
+}
+
+fn ofd_xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn pt_to_mm(value: f64) -> f64 {
+    value * 25.4 / 72.0
+}
+
+/// Writes an IR document to a minimal OFD package.
+///
+/// Produces `OFD.xml`, `Doc_0/Document.xml`, and one `Content.xml` per IR
+/// page. Text blocks become `TextObject`/`TextCode` entries.
+pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
+    use std::io::Write as _;
+
+    let mut page_parts: Vec<(String, String)> = Vec::new();
+    let mut page_entries = String::new();
+    for (index, page) in document.pages.iter().enumerate() {
+        let mut text_objects = String::new();
+        for (object_index, block) in page.blocks.iter().enumerate() {
+            let text = match &block.kind {
+                BlockKind::Text(text) => text.clone(),
+                _ => block
+                    .lines
+                    .iter()
+                    .map(|line| line.text.clone())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            let font_size = block
+                .lines
+                .first()
+                .map(|line| line.style.font_size)
+                .filter(|size| size.is_finite() && *size > 0.0)
+                .unwrap_or(12.0);
+            let boundary = format!(
+                "{:.2} {:.2} {:.2} {:.2}",
+                pt_to_mm(block.bbox.x),
+                pt_to_mm(block.bbox.y),
+                pt_to_mm(block.bbox.width),
+                pt_to_mm(block.bbox.height)
+            );
+            text_objects.push_str(&format!(
+                "    <ofd:TextObject ID=\"{id}\" Boundary=\"{boundary}\" Font=\"1\" Size=\"{size:.2}\"><ofd:TextCode X=\"{x:.2}\" Y=\"{y:.2}\">{escaped}</ofd:TextCode></ofd:TextObject>\n",
+                id = object_index + 1,
+                size = font_size,
+                x = pt_to_mm(block.bbox.x),
+                y = pt_to_mm(block.bbox.y),
+                escaped = ofd_xml_escape(&text),
+            ));
+        }
+        let content = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">\n{text_objects}</ofd:Page>"
+        );
+        page_parts.push((format!("Doc_0/Pages/Page_{index}/Content.xml"), content));
+        page_entries.push_str(&format!(
+            "      <ofd:Page ID=\"{id}\" BaseLoc=\"Pages/Page_{index}/Content.xml\"/>\n",
+            id = index + 1
+        ));
+    }
+    let first_page = document.pages.first();
+    let width_mm = first_page.map(|page| pt_to_mm(page.width)).unwrap_or(210.0);
+    let height_mm = first_page
+        .map(|page| pt_to_mm(page.height))
+        .unwrap_or(297.0);
+    let document_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:Document xmlns:ofd=\"http://www.ofdspec.org/2016\">\n  <ofd:CommonData>\n    <ofd:PageArea>\n      <ofd:PhysicalBox>0 0 {width_mm:.2} {height_mm:.2}</ofd:PhysicalBox>\n    </ofd:PageArea>\n    <ofd:Font ID=\"1\" FontName=\"SimSun\"/>\n  </ofd:CommonData>\n  <ofd:Pages>\n{page_entries}  </ofd:Pages>\n</ofd:Document>"
+    );
+    let ofd_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\" Version=\"1.1\">\n  <ofd:DocBody>\n    <ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>\n  </ofd:DocBody>\n</ofd:OFD>";
+
+    let mut buffer = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(Cursor::new(&mut buffer));
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("OFD.xml", stored)
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+        zip.write_all(ofd_xml.as_bytes())
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+        zip.start_file("Doc_0/Document.xml", deflated)
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+        zip.write_all(document_xml.as_bytes())
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+        for (name, content) in &page_parts {
+            zip.start_file(name.as_str(), deflated)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            zip.write_all(content.as_bytes())
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+        }
+        zip.finish()
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+    }
+    Ok(buffer)
+}
+
 /// OFD writer module.
 pub mod doc_writer {
     use pagella_ir::{Document as IrDocument, source::SourceFormat, spec::DocWriter};
-    /// OFD writer (placeholder until OFD write is implemented).
+    /// OFD writer (minimal OFD 1.1 package).
     pub struct OfdWriter;
     impl DocWriter for OfdWriter {
         fn format() -> SourceFormat {
             SourceFormat::Ofd
         }
         fn write(document: &IrDocument) -> Result<Vec<u8>, pagella_ir::IrError> {
-            let _ = document;
-            // OFD write is not yet implemented; surface a clear error.
-            Err(pagella_ir::IrError::Other(
-                "OFD write is not implemented yet".to_owned(),
-            ))
+            crate::ir_to_ofd(document)
+                .map_err(|error| pagella_ir::IrError::Other(error.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    fn sample_ir() -> pagella_ir::Document {
+        pagella_ir::Document {
+            pages: vec![pagella_ir::Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![pagella_ir::Block {
+                    bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 20.0),
+                    kind: pagella_ir::BlockKind::Text("OFD 写入测试".to_owned()),
+                    lines: vec![pagella_ir::Line {
+                        bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 20.0),
+                        baseline: 88.0,
+                        glyphs: Vec::new(),
+                        text: "OFD 写入测试".to_owned(),
+                        style: pagella_ir::Style::default(),
+                    }],
+                    reading_order: 0,
+                }],
+                reading_order: vec![0],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Ofd,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    #[test]
+    fn writes_ofd_and_reads_back() {
+        let document = sample_ir();
+        let bytes = ir_to_ofd(&document).expect("write ofd");
+        let package = OfdPackage::parse(&bytes).expect("parse ofd");
+        assert_eq!(package.pages.len(), 1);
+        assert!(!package.fonts.is_empty());
+        let back = ofd_to_ir(&bytes).expect("read ofd");
+        let texts: Vec<String> = back.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                pagella_ir::BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("OFD 写入测试")),
+            "{texts:?}"
+        );
+        assert!(validate_ofd11(&bytes).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod signing_tests {
+    use super::*;
+
+    fn sample_ir() -> pagella_ir::Document {
+        pagella_ir::Document {
+            pages: vec![pagella_ir::Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![pagella_ir::Block {
+                    bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 20.0),
+                    kind: pagella_ir::BlockKind::Text("OFD 签章测试".to_owned()),
+                    lines: vec![],
+                    reading_order: 0,
+                }],
+                reading_order: vec![0],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Ofd,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    fn rewrite_zip_entry(bytes: &[u8], name: &str, new_data: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+        let mut pkg = Vec::new();
+        {
+            let mut writer = zip::ZipWriter::new(Cursor::new(&mut pkg));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index).expect("entry");
+                let entry_name = entry.name().to_owned();
+                let mut data = Vec::new();
+                entry.read_to_end(&mut data).expect("read");
+                writer
+                    .start_file(entry_name.clone(), options)
+                    .expect("start");
+                if entry_name == name {
+                    writer.write_all(new_data).expect("write");
+                } else {
+                    writer.write_all(&data).expect("write");
+                }
+            }
+            writer.finish().expect("finish");
+        }
+        pkg
+    }
+
+    #[test]
+    fn signs_ofd_and_verifies() {
+        let bytes = ir_to_ofd(&sample_ir()).expect("ofd");
+        let secret = [7u8; 32];
+        let key = pagella_gm::KeyPair::from_secret(&secret).expect("key");
+        let cert = pagella_gm::self_signed_certificate(&key, 1, "pagella").expect("cert");
+        let signed = sign_ofd(&bytes, &cert, &secret, "2026-12-26T00:00:00Z").expect("sign");
+        let package = OfdPackage::parse(&signed).expect("parse signed");
+        let statuses = package.verify_signatures();
+        assert_eq!(statuses.len(), 1, "{statuses:?}");
+        assert_eq!(statuses[0].1, OfdSignatureStatus::Valid, "{statuses:?}");
+    }
+
+    #[test]
+    fn detects_tampered_document() {
+        let bytes = ir_to_ofd(&sample_ir()).expect("ofd");
+        let secret = [7u8; 32];
+        let key = pagella_gm::KeyPair::from_secret(&secret).expect("key");
+        let cert = pagella_gm::self_signed_certificate(&key, 1, "pagella").expect("cert");
+        let signed = sign_ofd(&bytes, &cert, &secret, "2026-12-26T00:00:00Z").expect("sign");
+        let package = OfdPackage::parse(&signed).expect("parse");
+        let tampered_document = format!("{} ", package.document_xml);
+        let tampered =
+            rewrite_zip_entry(&signed, "Doc_0/Document.xml", tampered_document.as_bytes());
+        let package = OfdPackage::parse(&tampered).expect("parse tampered");
+        let statuses = package.verify_signatures();
+        assert_eq!(
+            statuses[0].1,
+            OfdSignatureStatus::DigestMismatch,
+            "{statuses:?}"
+        );
     }
 }

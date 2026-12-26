@@ -1,4 +1,4 @@
-//! The `pagella` command-line binary — M0 skeleton.
+//! The `pagella` command-line binary.
 
 mod error;
 mod help;
@@ -2573,6 +2573,36 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("XLSX conversion failed: {error}")))?;
             (ir, std::collections::HashMap::new())
         }
+        "pptx" => {
+            let ir = pagella_pptx::pptx_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("PPTX conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
+        "uof" => {
+            let ir = pagella_wps::uof_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("UOF conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
+        "wps" | "et" | "dps" => {
+            let ir = pagella_wps::wps_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("WPS conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
+        "xls" => {
+            let ir = pagella_xls::xls_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("XLS conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
+        "doc" => {
+            let ir = pagella_doc::doc_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("DOC conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
+        "ppt" => {
+            let ir = pagella_ppt::ppt_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("PPT conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
         "json" => {
             let value: serde_json::Value = serde_json::from_slice(&bytes)
                 .map_err(|error| CliError::Usage(format!("invalid OCR JSON: {error}")))?;
@@ -2591,7 +2621,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         }
         other => {
             return Err(CliError::Usage(format!(
-                "unsupported convert input extension `{other}` (expected docx, epub, ofd, xlsx, json, or pdf)"
+                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, xls, json, or pdf)"
             )));
         }
     };
@@ -2603,6 +2633,28 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         let docx = pagella_docx::write::ir_to_docx(&ir)
             .map_err(|error| CliError::Runtime(format!("DOCX writing failed: {error}")))?;
         fs::write(&output, docx)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
+    if Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ofd"))
+    {
+        let ofd = pagella_ofd::ir_to_ofd(&ir)
+            .map_err(|error| CliError::Runtime(format!("OFD writing failed: {error}")))?;
+        fs::write(&output, ofd)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
+    if Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"))
+    {
+        let epub = pagella_epub::ir_to_epub(&ir)
+            .map_err(|error| CliError::Runtime(format!("EPUB writing failed: {error}")))?;
+        fs::write(&output, epub)
             .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
         return Ok(EXIT_SUCCESS);
     }
@@ -2815,6 +2867,413 @@ fn gm_hex_decode(text: &str) -> Result<Vec<u8>, CliError> {
         .collect()
 }
 
+fn run_license(args: &[String]) -> Result<u8, CliError> {
+    let Some(sub) = args.first() else {
+        return Err(CliError::Usage(
+            "`license` requires a subcommand: extract".to_owned(),
+        ));
+    };
+    if sub != "extract" {
+        return Err(CliError::Usage(format!(
+            "unknown `license` subcommand `{sub}` (expected extract)"
+        )));
+    }
+    let Some(path) = args.get(1) else {
+        return Err(CliError::Usage(
+            "`license extract` requires <file>".to_owned(),
+        ));
+    };
+    let data = fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+    let fields = pagella_license::extract(&data)
+        .map_err(|error| CliError::Runtime(format!("license extraction failed: {error}")))?;
+    let json = fields.to_json();
+    if args.iter().any(|a| a == "--json") {
+        println!(
+            "{}",
+            serde_json::to_string(&json).map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+    } else {
+        println!("证照类型: {}", fields.kind);
+        println!("名称: {}", fields.name);
+        println!("证件号码: {}", fields.id_number);
+        println!("住址: {}", fields.address);
+        println!("发证机关: {}", fields.authority);
+        println!("有效期: {}", fields.validity);
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_invoice(args: &[String]) -> Result<u8, CliError> {
+    let Some(sub) = args.first() else {
+        return Err(CliError::Usage(
+            "`invoice` requires a subcommand: extract".to_owned(),
+        ));
+    };
+    if sub != "extract" {
+        return Err(CliError::Usage(format!(
+            "unknown `invoice` subcommand `{sub}` (expected extract)"
+        )));
+    }
+    let Some(path) = args.get(1) else {
+        return Err(CliError::Usage(
+            "`invoice extract` requires <file>".to_owned(),
+        ));
+    };
+    let data = fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+    let fields = pagella_invoice::extract(&data)
+        .map_err(|error| CliError::Runtime(format!("invoice extraction failed: {error}")))?;
+    let json = fields.to_json();
+    if args.iter().any(|a| a == "--json") {
+        println!(
+            "{}",
+            serde_json::to_string(&json).map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+    } else {
+        println!("发票号码: {}", fields.number);
+        println!("发票代码: {}", fields.code);
+        println!("开票日期: {}", fields.date);
+        println!("购买方名称: {}", fields.buyer);
+        println!("销售方名称: {}", fields.seller);
+        println!("金额: {}", fields.amount);
+        println!("税额: {}", fields.tax);
+        println!("价税合计: {}", fields.total);
+        println!("校验码: {}", fields.check_code);
+    }
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_reverse(args: &[String]) -> Result<u8, CliError> {
+    let Some(sub) = args.first() else {
+        return Err(CliError::Usage(
+            "`reverse` requires a subcommand: inspect".to_owned(),
+        ));
+    };
+    if sub != "inspect" {
+        return Err(CliError::Usage(format!(
+            "unknown `reverse` subcommand `{sub}` (expected inspect)"
+        )));
+    }
+    let Some(path) = args.get(1) else {
+        return Err(CliError::Usage(
+            "`reverse inspect` requires <file>".to_owned(),
+        ));
+    };
+    let data = fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+    let lower = path.to_ascii_lowercase();
+    if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        let cfb = pagella_cfb::CfbFile::parse(&data)
+            .map_err(|error| CliError::Runtime(format!("CFB parse failed: {error}")))?;
+        let streams: Vec<serde_json::Value> = cfb
+            .stream_names()
+            .into_iter()
+            .map(|name| {
+                let size = cfb.read_stream(name).map(|bytes| bytes.len()).unwrap_or(0);
+                serde_json::json!({ "name": name, "size": size })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "schema": "pagella.reverse/v1",
+            "kind": "cfb",
+            "entries": cfb.entries().len(),
+            "streams": streams,
+        });
+        println!(
+            "{}",
+            serde_json::to_string(&payload)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+    if lower.ends_with(".ofd") {
+        let package = pagella_ofd::OfdPackage::parse(&data)
+            .map_err(|error| CliError::Runtime(format!("OFD parse failed: {error}")))?;
+        let payload = serde_json::json!({
+            "schema": "pagella.reverse/v1",
+            "kind": "ofd",
+            "pages": package.pages.len(),
+            "fonts": package.fonts.len(),
+            "signatures": package.signatures.len(),
+            "images": package.images.len(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string(&payload)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+        return Ok(EXIT_SUCCESS);
+    }
+    let (encrypted, pages, objects, info) = match pagella_pdf::Document::open(data.clone()) {
+        Ok(document) => {
+            let pages = document.pages().map(|p| p.len()).unwrap_or(0);
+            let objects = document.object_numbers().len();
+            let info = document.encryption_info();
+            (document.is_encrypted(), pages, objects, info)
+        }
+        Err(pagella_pdf::PdfError::Encrypted) | Err(pagella_pdf::PdfError::InvalidPassword) => {
+            let info = pagella_pdf::Document::inspect_encryption(&data)
+                .map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
+            (true, 0, 0, info)
+        }
+        Err(error) => return Err(CliError::Runtime(format!("{path}: {error}"))),
+    };
+    let encryption = info.map(|info| {
+        serde_json::json!({
+            "version": info.version,
+            "revision": info.revision,
+            "key_length": info.key_length,
+            "permissions": info.permissions,
+            "permission_flags": info.permission_flags(),
+            "string_method": info.string_method,
+            "stream_method": info.stream_method,
+        })
+    });
+    let payload = serde_json::json!({
+        "schema": "pagella.reverse/v1",
+        "kind": "pdf",
+        "encrypted": encrypted,
+        "encryption": encryption,
+        "pages": pages,
+        "objects": objects,
+    });
+    println!(
+        "{}",
+        serde_json::to_string(&payload).map_err(|error| CliError::Runtime(error.to_string()))?
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_typeset(args: &[String]) -> Result<u8, CliError> {
+    let mut template: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut input: Option<String> = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--template" => {
+                template = Some(option_value(args, index, "--template")?);
+                index += 2;
+            }
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, "-o")?);
+                index += 2;
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unexpected option `{other}` for `typeset`"
+                )));
+            }
+            other if input.is_none() => {
+                input = Some(other.to_owned());
+                index += 1;
+            }
+            other => {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument `{other}` for `typeset`"
+                )));
+            }
+        }
+    }
+    let template_id =
+        template.ok_or_else(|| CliError::Usage("`typeset` requires --template <id>".to_owned()))?;
+    let input = input.ok_or_else(|| CliError::Usage("`typeset` requires <in.md>".to_owned()))?;
+    let output =
+        output.ok_or_else(|| CliError::Usage("`typeset` requires -o <out.pdf>".to_owned()))?;
+    let kind = match template_id.as_str() {
+        "gongwen-notice" => pagella_typeset::gongwen::GongwenTemplate::Notice,
+        "gongwen-bulletin" => pagella_typeset::gongwen::GongwenTemplate::Bulletin,
+        "gongwen-report" => pagella_typeset::gongwen::GongwenTemplate::Report,
+        "gongwen-request" => pagella_typeset::gongwen::GongwenTemplate::Request,
+        "gongwen-reply" => pagella_typeset::gongwen::GongwenTemplate::Reply,
+        "gongwen-letter" => pagella_typeset::gongwen::GongwenTemplate::Letter,
+        "gongwen-minutes" => pagella_typeset::gongwen::GongwenTemplate::Minutes,
+        "gongwen-decision" => pagella_typeset::gongwen::GongwenTemplate::Decision,
+        other => {
+            return Err(CliError::Usage(format!(
+                "unknown gongwen template `{other}`"
+            )));
+        }
+    };
+    let layout = pagella_typeset::gongwen::GongwenLayout::new(kind, 1);
+    let markdown = fs::read_to_string(&input)
+        .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    let mut blocks = Vec::new();
+    let mut reading_order = 0u32;
+    for line in markdown.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let text = line.strip_prefix("# ").unwrap_or(line);
+        let size = if line.starts_with("# ") {
+            layout.title_size
+        } else {
+            layout.body_size
+        };
+        let y = layout.line_y(reading_order as usize);
+        let style = pagella_ir::Style {
+            font_size: size,
+            ..pagella_ir::Style::default()
+        };
+        blocks.push(pagella_ir::Block {
+            bbox: pagella_ir::Rect::new(
+                layout.type_area.x,
+                y - size,
+                layout.type_area.width,
+                size * 1.2,
+            ),
+            kind: pagella_ir::BlockKind::Text(text.to_owned()),
+            lines: vec![pagella_ir::Line {
+                bbox: pagella_ir::Rect::new(
+                    layout.type_area.x,
+                    y - size,
+                    layout.type_area.width,
+                    size * 1.2,
+                ),
+                baseline: y,
+                glyphs: Vec::new(),
+                text: text.to_owned(),
+                style,
+            }],
+            reading_order,
+        });
+        reading_order += 1;
+    }
+    let ir = pagella_ir::Document {
+        pages: vec![pagella_ir::Page {
+            width: pagella_typeset::gongwen::PAGE_WIDTH_PT,
+            height: pagella_typeset::gongwen::PAGE_HEIGHT_PT,
+            blocks,
+            reading_order: (0..reading_order).collect(),
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Md,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    };
+    const SELFHOSTED_FONT: &[u8] = include_bytes!("../../../assets/fonts/PagellaSelfhosted.ttf");
+    let pdf = pagella_write::ir_to_pdf_with_font(&ir, SELFHOSTED_FONT)
+        .map_err(|error| CliError::Runtime(format!("PDF writing failed: {error}")))?;
+    fs::write(&output, &pdf).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    println!(
+        "wrote {output} ({} bytes, template {})",
+        pdf.len(),
+        kind.id()
+    );
+    Ok(EXIT_SUCCESS)
+}
+
+fn run_interop(args: &[String]) -> Result<u8, CliError> {
+    let matrix = args.iter().any(|a| a == "--matrix");
+    let json = args.iter().any(|a| a == "--json");
+    if !matrix {
+        return Err(CliError::Usage(
+            "usage: pagella interop --matrix [--json]".to_owned(),
+        ));
+    }
+    // Build self-hosted sample documents for each format.
+    let mut samples: Vec<(pagella_interop::Format, Vec<u8>)> = Vec::new();
+
+    // DOCX sample.
+    let docx_bytes = pagella_docx::write::ir_to_docx(&pagella_ir::Document {
+        pages: vec![pagella_ir::Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![pagella_ir::Block {
+                bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                kind: pagella_ir::BlockKind::Text("Interop DOCX sample".to_owned()),
+                lines: vec![pagella_ir::Line {
+                    bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                    baseline: 90.0,
+                    glyphs: Vec::new(),
+                    text: "Interop DOCX sample".to_owned(),
+                    style: pagella_ir::Style::default(),
+                }],
+                reading_order: 0,
+            }],
+            reading_order: vec![0],
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Docx,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    })
+    .map_err(|error| CliError::Runtime(format!("DOCX write failed: {error}")))?;
+    samples.push((pagella_interop::Format::Docx, docx_bytes));
+
+    // PDF sample.
+    let pdf_bytes = pagella_write::ir_to_pdf(&pagella_ir::Document {
+        pages: vec![pagella_ir::Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![pagella_ir::Block {
+                bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                kind: pagella_ir::BlockKind::Text("Interop PDF sample".to_owned()),
+                lines: vec![pagella_ir::Line {
+                    bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                    baseline: 90.0,
+                    glyphs: Vec::new(),
+                    text: "Interop PDF sample".to_owned(),
+                    style: pagella_ir::Style::default(),
+                }],
+                reading_order: 0,
+            }],
+            reading_order: vec![0],
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Pdf,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    })
+    .map_err(|error| CliError::Runtime(format!("PDF write failed: {error}")))?;
+    samples.push((pagella_interop::Format::Pdf, pdf_bytes));
+
+    // PPTX sample.
+    let pptx_bytes = pagella_pptx::ir_to_pptx(&pagella_ir::Document {
+        pages: vec![pagella_ir::Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![pagella_ir::Block {
+                bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                kind: pagella_ir::BlockKind::Text("Interop PPTX sample".to_owned()),
+                lines: vec![pagella_ir::Line {
+                    bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                    baseline: 90.0,
+                    glyphs: Vec::new(),
+                    text: "Interop PPTX sample".to_owned(),
+                    style: pagella_ir::Style::default(),
+                }],
+                reading_order: 0,
+            }],
+            reading_order: vec![0],
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Pptx,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    })
+    .map_err(|error| CliError::Runtime(format!("PPTX write failed: {error}")))?;
+    samples.push((pagella_interop::Format::Pptx, pptx_bytes));
+
+    let report = pagella_interop::run_matrix(&samples);
+    let report_json = report.as_json();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&report_json)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+    } else {
+        println!(
+            "{}",
+            pagella_oracle::diff::score_row(&report_json)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+    }
+    if report.all_pass() {
+        Ok(EXIT_SUCCESS)
+    } else {
+        Err(CliError::Validation(
+            "interop matrix has mismatches".to_owned(),
+        ))
+    }
+}
+
 fn run_gm(args: &[String]) -> Result<u8, CliError> {
     let Some(sub) = args.first() else {
         return Err(CliError::Usage(
@@ -3005,8 +3464,62 @@ fn run_ofd(args: &[String]) -> Result<u8, CliError> {
             );
             Ok(EXIT_SUCCESS)
         }
+        Some("sign") => {
+            let Some(input) = args.get(1) else {
+                return Err(CliError::Usage(
+                    "`ofd sign` requires <in.ofd>".to_owned(),
+                ));
+            };
+            let mut output: Option<String> = None;
+            let mut secret_hex: Option<String> = None;
+            let mut sign_time = "2026-12-26T00:00:00Z".to_owned();
+            let mut index = 2usize;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "-o" | "--output" => {
+                        output = Some(option_value(args, index, &args[index])?);
+                        index += 2;
+                    }
+                    "--secret" => {
+                        secret_hex = Some(option_value(args, index, "--secret")?);
+                        index += 2;
+                    }
+                    "--time" => {
+                        sign_time = option_value(args, index, "--time")?;
+                        index += 2;
+                    }
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "unexpected option `{other}` for `ofd sign`"
+                        )));
+                    }
+                }
+            }
+            let output = output
+                .ok_or_else(|| CliError::Usage("`ofd sign` requires -o <out.ofd>".to_owned()))?;
+            let secret_hex = secret_hex
+                .ok_or_else(|| CliError::Usage("`ofd sign` requires --secret <hex>".to_owned()))?;
+            let data = fs::read(input)
+                .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+            let secret_bytes = gm_hex_decode(&secret_hex)?;
+            let secret: [u8; 32] = secret_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| CliError::Usage("--secret must be 32-byte hex".to_owned()))?;
+            let key = pagella_gm::KeyPair::from_secret(&secret)
+                .map_err(|error| CliError::Runtime(format!("invalid SM2 secret: {error}")))?;
+            let cert = pagella_gm::self_signed_certificate(&key, 1, "pagella")
+                .map_err(|error| CliError::Runtime(format!("certificate failed: {error}")))?;
+            let signed = pagella_ofd::sign_ofd(&data, &cert, &secret, &sign_time)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            fs::write(&output, &signed)
+                .map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+            println!("signed {output} ({} bytes)", signed.len());
+            Ok(EXIT_SUCCESS)
+        }
         _ => Err(CliError::Usage(
-            "usage: pagella ofd verify-sign <file.ofd>".to_owned(),
+            "usage: pagella ofd verify-sign <file.ofd> | pagella ofd sign <in.ofd> -o <out.ofd> --secret <hex>"
+                .to_owned(),
         )),
     }
 }
@@ -3105,6 +3618,36 @@ fn run_validate(args: &[String]) -> Result<u8, CliError> {
     let input =
         input.ok_or_else(|| CliError::Usage("`validate` requires an input PDF".to_owned()))?;
     let data = fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+    // OFD 1.1 structural validation (K-08).
+    if profile.eq_ignore_ascii_case("ofd11") {
+        let issues = pagella_ofd::validate_ofd11(&data);
+        let valid = issues.is_empty();
+        if json_output {
+            let payload = serde_json::json!({
+                "schema": "pagella.compliance/v1",
+                "profile": "ofd11",
+                "valid": valid,
+                "issues": issues.iter().map(|issue| serde_json::json!({
+                    "code": issue.code,
+                    "message": issue.message,
+                    "severity": "error",
+                })).collect::<Vec<_>>(),
+            });
+            println!("{payload}");
+        } else if valid {
+            println!("profile: ofd11\nstatus: valid\nissues: 0");
+        } else {
+            for issue in &issues {
+                println!("error {}: {}", issue.code, issue.message);
+            }
+            println!("profile: ofd11\nstatus: invalid\nissues: {}", issues.len());
+        }
+        return if valid {
+            Ok(EXIT_SUCCESS)
+        } else {
+            Ok(EXIT_VALIDATION)
+        };
+    }
     let document = match pagella_pdf::Document::open_with_password(data, password.as_deref()) {
         Ok(document) => document,
         Err(pagella_pdf::PdfError::InvalidPassword) => {
@@ -3445,6 +3988,21 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             if name == "gm" {
                 return run_gm(rest);
             }
+            if name == "interop" {
+                return run_interop(rest);
+            }
+            if name == "typeset" {
+                return run_typeset(rest);
+            }
+            if name == "reverse" {
+                return run_reverse(rest);
+            }
+            if name == "invoice" {
+                return run_invoice(rest);
+            }
+            if name == "license" {
+                return run_license(rest);
+            }
             if name == "ofd" {
                 return run_ofd(rest);
             }
@@ -3476,7 +4034,7 @@ fn run(args: &[String]) -> Result<u8, CliError> {
                 return run_text(rest);
             }
             Err(CliError::Runtime(format!(
-                "`{name}` is not implemented yet (planned for {}); this build ships the M0 skeleton",
+                "`{name}` is not implemented yet (planned for {})",
                 spec.milestone
             )))
         }

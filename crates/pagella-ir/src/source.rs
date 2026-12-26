@@ -16,6 +16,12 @@ pub enum SourceFormat {
     Docx,
     /// Microsoft SpreadsheetML (`.xlsx`).
     Xlsx,
+    /// Legacy BIFF8 Excel (`.xls`).
+    Xls,
+    /// Legacy Word 97-2003 binary (`.doc`).
+    Doc,
+    /// Legacy PowerPoint 97-2003 binary (`.ppt`).
+    Ppt,
     /// Microsoft PresentationML (`.pptx`).
     Pptx,
     /// Adobe PDF (`.pdf`).
@@ -54,6 +60,9 @@ impl SourceFormat {
             Self::Unknown => "unknown",
             Self::Docx => "docx",
             Self::Xlsx => "xlsx",
+            Self::Xls => "xls",
+            Self::Doc => "doc",
+            Self::Ppt => "ppt",
             Self::Pptx => "pptx",
             Self::Pdf => "pdf",
             Self::Ofd => "ofd",
@@ -77,6 +86,9 @@ impl SourceFormat {
         match ext.to_ascii_lowercase().as_str() {
             "docx" => Self::Docx,
             "xlsx" => Self::Xlsx,
+            "xls" => Self::Xls,
+            "doc" => Self::Doc,
+            "ppt" => Self::Ppt,
             "pptx" => Self::Pptx,
             "pdf" => Self::Pdf,
             "ofd" => Self::Ofd,

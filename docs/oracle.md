@@ -5,9 +5,13 @@ report@1 报告；不读写被测格式，不链接原厂代码或字体，不�
 
 ## 真值机
 
-Office 三件套的真值机固定为同一版本、同一 build 的 Microsoft 365（Windows，
-中文语言包）。版本、build、字体清单与 ARM/x64 一致性结论记入本文件后再作为
-正式 oracle；在此之前 `corpus/oracle/manifest.json` 中的 `sha256: auto` 仅表示占位。
+真值机固定为**自研语料 + 自研真值表**：
+
+- 自研语料：`corpus/selfhosted/manifest.json`（6660 份，MIT，SHA-256 登记）；
+- 自研真值：`corpus/oracle/<sha256>.json`（与源文件哈希绑定）；
+- 批次：`first` 20 份/格式、`second` 200 份/格式、`third` 2000 份/格式。
+
+`corpus/oracle/manifest.json` 中的 `sha256: auto` 仅表示占位（未登记或外部语料）。
 
 判据顺序不可颠倒：
 
@@ -28,19 +32,13 @@ manifest 每个 case 必须写 `license` 与 `redistributable`。NC 或不可再
 scripts/verify_corpus.sh
 ```
 
-## Oracle 脚本
+## Oracle 脚本与灵敏度门禁
 
-Windows 真值机上的三套脚本位于 `bench/oracle/`：
-
-```powershell
-powershell -File bench/oracle/word.ps1 -CaseDir corpus/office/docx-smoke
-powershell -File bench/oracle/excel.ps1 -CaseDir corpus/office/xlsx-smoke
-powershell -File bench/oracle/ppt.ps1 -CaseDir corpus/office/pptx-smoke
-```
-
-每套脚本接收 case 目录，输出单行 JSON（含 `case_id` 与有序 `metrics`），
-由 `ScriptAdapter` 驱动并落入 report@1。macOS/Linux 上可用
-`pagella oracle run --suite office --script <path>` 接任意输出同格式 JSON 的脚本。
+- `pagella-oracle::ScriptAdapter` 接任意输出统一 JSON（含 `case_id` 与有序 `metrics`）的脚本；
+  `pagella oracle run --suite office --script <path>` 可用于任何外部产物的接入。
+- 灵敏度门禁：`scripts/oracle_sensitivity.py`（U7），对 docx/xlsx/pptx 各字段做单点变异，
+  要求每个变异都被 `oracle diff` 检出；`scripts/pagella_goal_gate.sh` 已接入。
+- 自研基准：`scripts/verify_selfhosted_corpus.py` 对 20/20 份自研 docx 做真值回归。
 
 ## 外部消费者接入
 

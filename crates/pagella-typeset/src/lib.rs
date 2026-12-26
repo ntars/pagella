@@ -6,8 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod fontmatch;
+pub mod gongwen;
 pub mod math;
 pub mod metrics;
+pub mod ruby;
 
 /// Human-readable status of the typeset crate.
 pub const TYPESET_STATUS: &str =
@@ -230,14 +233,26 @@ pub struct KinsokuConfig {
 
 impl Default for KinsokuConfig {
     fn default() -> Self {
-        Self {
-            line_start_forbidden: "，。、；：？！）》」』】〉…—".chars().collect(),
-            line_end_forbidden: "（《「『【〈".chars().collect(),
-        }
+        Self::clreq()
     }
 }
 
 impl KinsokuConfig {
+    /// The canonical clreq kinsoku table (GB/T 15834 punctuation classes).
+    ///
+    /// Line-start forbidden: closing punctuation, pause marks, sentence-ending
+    /// marks, ellipsis/dash, closing brackets and closing quotes.
+    /// Line-end forbidden: opening brackets and opening quotes.
+    #[must_use]
+    pub fn clreq() -> Self {
+        Self {
+            line_start_forbidden: "，。、；：？！）》」』】〉〕〗〙〛…—–﹏〰·"
+                .chars()
+                .collect(),
+            line_end_forbidden: "（《「『【〈〔〖〘〚‘“".chars().collect(),
+        }
+    }
+
     /// Returns whether `ch` may not appear at the start of a line.
     #[must_use]
     pub fn forbids_line_start(&self, ch: char) -> bool {
@@ -251,10 +266,37 @@ impl KinsokuConfig {
     }
 
     /// Returns whether a break between `before` and `after` is allowed.
+    ///
+    /// In addition to the punctuation class tables, this enforces the clreq
+    /// rules that ASCII numbers do not split inside a numeric run (for example
+    /// `1,000` / `3.14`) and that a number stays attached to its unit suffix
+    /// (`12kg`).
     #[must_use]
     pub fn allows_break(&self, before: char, after: char) -> bool {
-        !self.forbids_line_end(before) && !self.forbids_line_start(after)
+        if self.forbids_line_end(before) || self.forbids_line_start(after) {
+            return false;
+        }
+        if is_ascii_digit(before) && is_ascii_digit(after) {
+            return false;
+        }
+        if before == ',' && is_ascii_digit(after) {
+            return false;
+        }
+        if before == '.' && is_ascii_digit(after) {
+            return false;
+        }
+        if is_ascii_digit(before) && after == '%' {
+            return false;
+        }
+        if is_ascii_digit(before) && after.is_ascii_lowercase() {
+            return false;
+        }
+        true
     }
+}
+
+fn is_ascii_digit(ch: char) -> bool {
+    ch.is_ascii_digit()
 }
 
 /// One measurable character/unit for line breaking.
@@ -355,9 +397,42 @@ fn unit_width(unit: &BreakUnit) -> f64 {
     }
 }
 
+/// Returns `true` when the break after `units[end - 1]` falls inside an
+/// ASCII numeric token such as `12kg`, `3.14` or `1,000`.
+fn inside_number_token(units: &[BreakUnit], end: usize) -> bool {
+    if end == 0 || end >= units.len() {
+        return false;
+    }
+    let mut start = end;
+    while start > 0
+        && (units[start - 1].ch.is_ascii_alphanumeric()
+            || matches!(units[start - 1].ch, '.' | ',' | '%'))
+    {
+        start -= 1;
+    }
+    let mut i = start;
+    while i < end && units[i].ch.is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return false;
+    }
+    let mut token_end = i;
+    while token_end < units.len()
+        && (units[token_end].ch.is_ascii_alphanumeric()
+            || matches!(units[token_end].ch, '.' | ',' | '%'))
+    {
+        token_end += 1;
+    }
+    token_end > end
+}
+
 fn can_break_after(units: &[BreakUnit], end: usize, kinsoku: &KinsokuConfig) -> bool {
     if end == 0 || end >= units.len() {
         return true;
+    }
+    if inside_number_token(units, end) {
+        return false;
     }
     kinsoku.allows_break(units[end - 1].ch, units[end].ch)
 }
@@ -377,6 +452,13 @@ fn greedy(
         while end < units.len() {
             let next = unit_width(&units[end]);
             if end > start && width + next > max_width + f64::EPSILON {
+                // Hanging punctuation: a line-start-forbidden mark may hang at
+                // the end of the previous line instead of starting the next.
+                if kinsoku.forbids_line_start(units[end].ch)
+                    && !kinsoku.forbids_line_end(units[end - 1].ch)
+                {
+                    end += 1;
+                }
                 break;
             }
             width += next;

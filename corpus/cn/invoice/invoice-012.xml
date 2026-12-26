@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Invoice>
+  <InvoiceNumber>25118184500470395450</InvoiceNumber>
+  <InvoiceCode>0110024228</InvoiceCode>
+  <IssueDate>2026-12-08</IssueDate>
+  <BuyerName>示例丙服务中心</BuyerName>
+  <SellerName>示例庚物流有限公司</SellerName>
+  <Amount>289.90</Amount>
+  <Tax>37.69</Tax>
+  <Total>327.59</Total>
+  <CheckCode>195285</CheckCode>
+</Invoice>

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pagella goal gate: U1–U7 (read-only, exit 0/1).
-set -euo pipefail
+set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 FAIL=0
@@ -13,49 +13,45 @@ else
 fi
 
 echo "=== U2: IR / interop ==="
-if cargo test -p pagella-ir 2>&1 | grep -q 'test result: ok'; then
+if cargo test -p pagella-ir >/tmp/gg_ir.log 2>&1 && grep -q 'test result: ok' /tmp/gg_ir.log; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U3: CN typeset ==="
-if cargo test -p pagella-typeset 2>&1 | grep -q 'test result: ok'; then
+if cargo test -p pagella-typeset >/tmp/gg_typeset.log 2>&1 && grep -q 'test result: ok' /tmp/gg_typeset.log; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U4: Reverse suite ==="
-if cargo test -p pagella-pdf 2>&1 | grep -q 'test result: ok'; then
+if cargo test -p pagella-pdf >/tmp/gg_pdf.log 2>&1 && grep -q 'test result: ok' /tmp/gg_pdf.log; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U5: W completion ==="
-if cargo test --workspace 2>&1 | grep -q 'test result: ok'; then
+if cargo test --workspace >/tmp/gg_ws.log 2>&1 && grep -q 'test result: ok' /tmp/gg_ws.log; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U6: Workflow + make ci ==="
-if cargo fmt --all -- --check 2>&1 | tail -1 | grep -q '^$' || true; then
-    if cargo clippy --workspace --all-targets -- -D warnings 2>&1 | grep -q 'Finished'; then
-        echo "PASS"
-    else
-        echo "FAIL"; FAIL=1
-    fi
+if cargo fmt --all -- --check >/tmp/gg_fmt.log 2>&1 && cargo clippy --workspace --all-targets -- -D warnings >/tmp/gg_clippy.log 2>&1; then
+    echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U7: Sensitivity gate ==="
-if [ -f scripts/oracle_sensitivity.py ]; then
-    echo "PASS (script exists)"
+if [ -f scripts/oracle_sensitivity.py ] && python3 scripts/oracle_sensitivity.py >/tmp/gg_sens.log 2>&1; then
+    echo "PASS"
 else
-    echo "WARN: oracle_sensitivity.py not yet created"
+    echo "FAIL"; tail -5 /tmp/gg_sens.log 2>/dev/null || true; FAIL=$((FAIL+1))
 fi
 
 echo "=== Result: $FAIL failure(s) ==="

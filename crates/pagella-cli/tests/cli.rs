@@ -2776,3 +2776,359 @@ fn sign_gm_and_validate_gm_profile() {
     assert_eq!(report["profile"], "gm");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn interop_matrix_cli_all_pass() {
+    let result = pagella(&["interop", "--matrix", "--json"]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&result).trim()).expect("json");
+    assert_eq!(report["schema"], "pagella-oracle/diff@1");
+    assert_eq!(report["kind"], "interop-matrix");
+    for row in report["rows"].as_array().expect("rows") {
+        for target in row["targets"].as_array().expect("targets") {
+            assert_eq!(
+                target["semantic_equal"], true,
+                "{} -> {}",
+                row["source"], target["target"]
+            );
+            assert!(target["ssim"].as_f64().unwrap_or(0.0) >= 0.999);
+        }
+    }
+}
+
+#[test]
+fn typeset_gongwen_template_emits_pdf() {
+    let dir = std::env::temp_dir().join(format!("pagella-gongwen-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = dir.join("notice.md");
+    let out = dir.join("notice.pdf");
+    std::fs::write(&src, "# 通知\n正文内容\n").expect("write md");
+    let result = pagella(&[
+        "typeset",
+        "--template",
+        "gongwen-notice",
+        src.to_str().expect("src"),
+        "-o",
+        out.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf = std::fs::read(&out).expect("read pdf");
+    assert!(pdf.starts_with(b"%PDF-"));
+    let doc = pagella_pdf::Document::open(pdf).expect("open pdf");
+    assert_eq!(doc.pages().expect("pages").len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn validate_gongwen_and_ofd11_profiles() {
+    let dir = std::env::temp_dir().join(format!("pagella-gongwen-validate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // gongwen: A4 PDF from typeset should validate.
+    let md = dir.join("notice.md");
+    let pdf = dir.join("notice.pdf");
+    std::fs::write(&md, "# 通知\n正文\n").expect("md");
+    let ts = pagella(&[
+        "typeset",
+        "--template",
+        "gongwen-notice",
+        md.to_str().expect("md"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        ts.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ts.stderr)
+    );
+    let v = pagella(&[
+        "validate",
+        pdf.to_str().expect("pdf"),
+        "--profile",
+        "gongwen",
+        "--json",
+    ]);
+    assert_eq!(
+        v.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&v.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&v).trim()).expect("json");
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["profile"], "gongwen");
+
+    // ofd11: minimal OFD from fixture should validate.
+    let ofd = dir.join("sample.ofd");
+    std::fs::write(&ofd, zip_bytes(&[
+        ("OFD.xml", br#"<?xml version="1.0"?><ofd:OFD xmlns:ofd="http://www.ofdspec.org/2016"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>"#),
+        ("Doc_0/Document.xml", br#"<?xml version="1.0"?><ofd:Document xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Pages><ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/></ofd:Pages></ofd:Document>"#),
+        ("Doc_0/Pages/Page_0/Content.xml", br#"<?xml version="1.0"?><ofd:Page xmlns:ofd="http://www.ofdspec.org/2016"><ofd:Content/></ofd:Page>"#),
+    ])).expect("ofd");
+    let ov = pagella(&[
+        "validate",
+        ofd.to_str().expect("ofd"),
+        "--profile",
+        "ofd11",
+        "--json",
+    ]);
+    assert_eq!(
+        ov.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ov.stderr)
+    );
+    let orep: serde_json::Value = serde_json::from_str(stdout(&ov).trim()).expect("json");
+    assert_eq!(orep["valid"], true);
+    assert_eq!(orep["profile"], "ofd11");
+    assert_eq!(orep["schema"], "pagella.compliance/v1");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reverse_inspect_reports_encryption_and_structure() {
+    let dir = std::env::temp_dir().join(format!("pagella-reverse-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pdf = dir.join("plain.pdf");
+    std::fs::write(&pdf, sample_pdf_bytes()).expect("pdf");
+    let result = pagella(&["reverse", "inspect", pdf.to_str().expect("pdf")]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&result).trim()).expect("json");
+    assert_eq!(report["schema"], "pagella.reverse/v1");
+    assert_eq!(report["kind"], "pdf");
+    assert_eq!(report["encrypted"], false);
+    assert!(report["pages"].as_u64().unwrap_or(0) >= 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn convert_uof_reads_paragraphs() {
+    let dir = std::env::temp_dir().join(format!("pagella-uof-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let uof = zip_bytes(&[(
+        "content.xml",
+        br#"<?xml version="1.0"?><uof:UOF xmlns:uof="urn:uof"><uof:Content><uof:Paragraph><uof:Text>Hello UOF</uof:Text></uof:Paragraph></uof:Content></uof:UOF>"#,
+    )]);
+    let input = dir.join("sample.uof");
+    let output = dir.join("sample.pdf");
+    std::fs::write(&input, uof).expect("write uof");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", output.to_str().expect("pdf")]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(stdout(&text).contains("Hello UOF"), "{}", stdout(&text));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn convert_uof_to_epub_writes_package() {
+    let dir = std::env::temp_dir().join(format!("pagella-epub-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let uof = zip_bytes(&[(
+        "content.xml",
+        br#"<?xml version="1.0"?><uof:UOF xmlns:uof="urn:uof"><uof:Content><uof:Paragraph><uof:Text>EPUB Out</uof:Text></uof:Paragraph></uof:Content></uof:UOF>"#,
+    )]);
+    let input = dir.join("sample.uof");
+    let output = dir.join("sample.epub");
+    std::fs::write(&input, uof).expect("write uof");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&output).expect("read epub");
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).expect("epub zip");
+    let mut chapter = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("OEBPS/chapter1.xhtml").expect("chapter"),
+        &mut chapter,
+    )
+    .expect("read chapter");
+    assert!(chapter.contains("EPUB Out"), "{chapter}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn convert_uof_to_ofd_and_validate_ofd11() {
+    let dir = std::env::temp_dir().join(format!("pagella-ofd-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let uof = zip_bytes(&[(
+        "content.xml",
+        br#"<?xml version="1.0"?><uof:UOF xmlns:uof="urn:uof"><uof:Content><uof:Paragraph><uof:Text>OFD Out</uof:Text></uof:Paragraph></uof:Content></uof:UOF>"#,
+    )]);
+    let input = dir.join("sample.uof");
+    let output = dir.join("sample.ofd");
+    std::fs::write(&input, uof).expect("write uof");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let validate = pagella(&[
+        "validate",
+        output.to_str().expect("ofd"),
+        "--profile",
+        "ofd11",
+        "--json",
+    ]);
+    assert_eq!(
+        validate.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&validate.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&validate).trim()).expect("json");
+    assert_eq!(report["valid"], true);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn invoice_extract_reads_xml_fields() {
+    let dir = std::env::temp_dir().join(format!("pagella-invoice-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let xml = dir.join("invoice.xml");
+    std::fs::write(
+        &xml,
+        r#"<?xml version="1.0"?><Invoice><InvoiceNumber>25112000000012345678</InvoiceNumber><IssueDate>2026-12-01</IssueDate><Total>113.00</Total></Invoice>"#,
+    )
+    .expect("write");
+    let result = pagella(&["invoice", "extract", xml.to_str().expect("xml"), "--json"]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&result).trim()).expect("json");
+    assert_eq!(report["schema"], "pagella.invoice/v1");
+    assert_eq!(report["number"], "25112000000012345678");
+    assert_eq!(report["date"], "2026-12-01");
+    assert_eq!(report["total"], "113.00");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn license_extract_reads_xml_fields() {
+    let dir = std::env::temp_dir().join(format!("pagella-license-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let xml = dir.join("license.xml");
+    std::fs::write(
+        &xml,
+        r#"<?xml version="1.0"?><License><Kind>营业执照</Kind><Name>示例有限公司</Name><IdNumber>91000000MA0000000X</IdNumber></License>"#,
+    )
+    .expect("write");
+    let result = pagella(&["license", "extract", xml.to_str().expect("xml"), "--json"]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&result).trim()).expect("json");
+    assert_eq!(report["schema"], "pagella.license/v1");
+    assert_eq!(report["kind"], "营业执照");
+    assert_eq!(report["name"], "示例有限公司");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ofd_sign_and_verify_smoke() {
+    let dir = std::env::temp_dir().join(format!("pagella-ofd-sign-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let uof = zip_bytes(&[(
+        "content.xml",
+        br#"<?xml version="1.0"?><uof:UOF xmlns:uof="urn:uof"><uof:Content><uof:Paragraph><uof:Text>Sign Me</uof:Text></uof:Paragraph></uof:Content></uof:UOF>"#,
+    )]);
+    let input = dir.join("in.uof");
+    let ofd = dir.join("in.ofd");
+    let signed = dir.join("signed.ofd");
+    std::fs::write(&input, uof).expect("write");
+    assert_eq!(
+        pagella(&[
+            "convert",
+            input.to_str().unwrap(),
+            "-o",
+            ofd.to_str().unwrap()
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let sign = pagella(&[
+        "ofd",
+        "sign",
+        ofd.to_str().unwrap(),
+        "-o",
+        signed.to_str().unwrap(),
+        "--secret",
+        "0707070707070707070707070707070707070707070707070707070707070707",
+    ]);
+    assert_eq!(
+        sign.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    let verify = pagella(&["ofd", "verify-sign", signed.to_str().unwrap()]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&verify).trim()).expect("json");
+    assert_eq!(report["schema"], "pagella.ofd-sign/v1");
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["signatures"][0]["status"], "Valid");
+    let _ = std::fs::remove_dir_all(dir);
+}

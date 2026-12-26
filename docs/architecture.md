@@ -59,16 +59,30 @@ read (PDF / OFD / DOCX / EPUB / scans)
 | Crate | Responsibility | Freeze / delivery |
 |---|---|---|
 | `pagella-ir` | doc-ir: page / block / line / glyph / style / font metrics / coordinates / reading order | M3 freeze |
-| `pagella-pdf` | PDF parse, interpret, write | M1 / M2 |
-| `pagella-ofd` | OFD read / write | M3 read, M6+ write |
-| `pagella-docx` | DOCX (WordprocessingML) reader | M3 |
-| `pagella-epub` | EPUB reader | M3 |
-| `pagella-typeset` | clreq, math typesetting, line breaking and pagination | M4 |
+| `pagella-pdf` | PDF parse, interpret, write, encryption, images/fonts | M1 / M2 |
+| `pagella-ofd` | OFD read / write / SM2 sign & verify | M3 read, M6+ write |
+| `pagella-docx` | DOCX (WordprocessingML) reader / writer | M3 |
+| `pagella-pptx` | PPTX (PresentationML) reader / writer | N-02 |
+| `pagella-xlsx` | XLSX reader + minimal formula evaluation | W-01 |
+| `pagella-xls` | Legacy BIFF8 `.xls` reader | X-02 |
+| `pagella-doc` | Legacy Word 97 `.doc` reader | X-02 |
+| `pagella-ppt` | Legacy PowerPoint 97 `.ppt` reader | X-02 |
+| `pagella-wps` | UOF 2.0 / WPS ZIP-variant reader | K-04 / X-03 |
+| `pagella-cfb` | OLE/CFB container reader | X-02 |
+| `pagella-encoding` | GB 18030-2022 / GBK / GB2312 conversion | K-05 |
+| `pagella-interop` | N×N format round-trip exchange matrix | N-02 |
+| `pagella-invoice` | VAT e-invoice field extraction | K-04 |
+| `pagella-license` | electronic license field extraction | K-04 |
+| `pagella-gm` | SM2/SM3/SM4 and GM CMS | K-03 |
+| `pagella-tsa` | RFC 3161 time-stamp structures | K-03 |
+| `pagella-epub` | EPUB reader / writer | M3 |
+| `pagella-typeset` | clreq, math typesetting, line breaking, gongwen, ruby | M4 |
 | `pagella-understand` | layout / OCR / table / formula recognition + model runtime | M5 |
-| `pagella-write` | PDF/OFD edit, forms, signing, PDF/A, PDF/UA | M2 / M6+ |
+| `pagella-write` | PDF/OFD edit, forms, signing, PDF/A, PDF/UA, PDF writing | M2 / M6+ |
 | `pagella-render` | rasterization, RIP, print raster | M1 / M6+ |
 | `pagella-bench` | benchmark harness, corpus management, score output | M0 onward |
 | `pagella-cli` | the `pagella` binary | M0 onward |
+| `oracle` | generic format-equivalence oracle layer | M0 onward |
 
 ## 7. CLI surface (target)
 
@@ -92,8 +106,8 @@ or gate failure.
 | Milestone | Duration | Output | Gate |
 |---|---|---|---|
 | **M0** skeleton | week 1 | workspace + CLI + bench harness + corpus manifest | `pagella bench --suite smoke --json` valid; CI green on three platforms |
-| **M1** PDF read + render | 4 weeks | `pagella render` | 1000 PDF pass rate; pixel diff vs MuPDF; 1h fuzz |
-| **M2** PDF write + edit | 4 weeks | `pagella edit` / `sign` / `validate` | unchanged regions diff=0; qpdf --check; veraPDF |
+| **M1** PDF read + render | 4 weeks | `pagella render` | 1000 PDF pass rate; pixel diff against frozen golden baseline; 1h fuzz |
+| **M2** PDF write + edit | 4 weeks | `pagella edit` / `sign` / `validate` | unchanged regions diff=0; `pagella validate --profile pdfa`; self-frozen baseline |
 | **M3** IR freeze + DOCX/EPUB/OFD read | 4 weeks | `pagella convert` (basic) | doc-ir spec frozen + golden snapshots |
 | **M4** typeset | 4 weeks | clreq + math | clreq/GB benchmark pages 100%; math structure correct |
 | **M5** understand | 6 weeks | `pagella ocr` | OmniDocBench ≥ baseline; pages/s; model licenses compliant |

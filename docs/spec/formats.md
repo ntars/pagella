@@ -8,10 +8,14 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 | XLSX | ✅ | — | — | ✅ | — | pagella-xlsx |
 | PPTX | ✅ | ✅ | — | ✅ | — | pagella-pptx |
 | PDF | ✅ | ✅ | ✅ | ✅ | ✅（加密 R2–R6 部分） | pagella-pdf |
-| OFD | ✅ | — | — | ✅ | ✅（签章结构） | pagella-ofd |
-| EPUB | ✅ | — | — | ✅ | — | pagella-epub |
+| OFD | ✅ | ✅（最小 OFD 1.1 包） | — | ✅ | ✅（签章结构） | pagella-ofd |
+| EPUB | ✅ | ✅ | — | ✅ | — | pagella-epub |
 | CAJ | — | — | — | — | — | planned |
-| WPS | — | — | — | — | — | planned |
+| XLS | ✅ | — | — | ✅ | — | pagella-xls |
+| DOC | ✅ | — | — | ✅ | — | pagella-doc |
+| PPT | ✅ | — | — | ✅ | — | pagella-ppt |
+| UOF | ✅ | — | — | ✅ | — | pagella-wps |
+| WPS/ET/DPS | ✅（ZIP 变体） | — | — | ✅ | — | pagella-wps |
 | MD | — | — | — | — | — | planned |
 | HTML | — | — | — | — | — | planned |
 | TXT | — | — | — | — | — | planned |
@@ -20,4 +24,4 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 ## 自研来源与边界
 
 - 所有格式读入器/写出器全部自研（MIT、纯 Rust），无外部运行时依赖。
-- OFD/EPUB/CAJ/WPS 写出与 CAJ/WPS/UOF 读入为后续 K-04/X-03/X-04 交付物。
+- CAJ 写出、WPS CFB 容器、CEB/CEBX/SEP 与 UOF 写出为后续 K-04/X-03/X-04 交付物。

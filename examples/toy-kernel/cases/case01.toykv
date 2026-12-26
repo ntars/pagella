@@ -1,0 +1,4 @@
+# Toy kernel case 1
+name=case01
+rows=1
+value=hello-world-1

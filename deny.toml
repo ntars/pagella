@@ -21,6 +21,20 @@ yanked = "deny"
 # or read-fonts before the 1.0.0 stable release.
 ignore = [
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained; migration to skrifa/read-fonts tracked before 1.0.0" },
+    # rsa 0.9.10: only PKCS#1 v1.5 / PSS signing and verification are used; no
+    # RSA decryption path is exposed, so the Bleichenbacher/Marvin oracle does
+    # not apply. Latest Rust 1.85-compatible rsa release is 0.9.10.
+    { id = "RUSTSEC-2023-0071", reason = "Pagella uses rsa for signing/verification only (no decryption oracle); 0.9.10 is the latest MSRV-compatible release" },
+    # zip 2.6.1: all five advisories concern ZipArchive::extract / ZipStreamReader::extract
+    # (filesystem extraction, symlinks, Unix permissions). Pagella only reads entries
+    # into memory via by_name()/read_to_end() and never calls extract() or decrypts
+    # AES zip entries; 2.6.1 is the latest MSRV-compatible release.
+    { id = "RUSTSEC-2026-0367", reason = "No ZipArchive::extract usage; entries are read in memory via by_name()" },
+    { id = "RUSTSEC-2026-0368", reason = "No ZipArchive::extract usage; entries are read in memory via by_name()" },
+    { id = "RUSTSEC-2026-0369", reason = "No ZipArchive::extract usage; entries are read in memory via by_name()" },
+    { id = "RUSTSEC-2026-0429", reason = "No ZipArchive::extract usage; entries are read in memory via by_name()" },
+    { id = "RUSTSEC-2026-0545", reason = "No AES-encrypted ZIP entries are read; only unencrypted OOXML/OFD/IR packages" },
+    { id = "RUSTSEC-2026-0548", reason = "No ZipStreamReader/extract usage; entries are read in memory via by_name()" },
 ]
 
 [licenses]

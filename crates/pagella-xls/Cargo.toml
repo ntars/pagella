@@ -1,0 +1,16 @@
+[package]
+name = "pagella-xls"
+description = "BIFF8 (.xls) legacy Excel stream reader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pagella-ir.workspace = true
+pagella-cfb.workspace = true
+
+[lints]
+workspace = true

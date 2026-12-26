@@ -104,7 +104,7 @@ pub fn validate_document(
     let profile = profile.to_ascii_lowercase();
     if !matches!(
         profile.as_str(),
-        "pdfa" | "pdfua" | "signature" | "gm" | "basic"
+        "pdfa" | "pdfua" | "signature" | "gm" | "gongwen" | "basic"
     ) {
         return Err(WriteError::Invalid(format!(
             "unknown validation profile `{profile}` (expected pdfa, pdfua, signature, gm, or basic)"
@@ -120,6 +120,7 @@ pub fn validate_document(
         "pdfua" => validate_pdfua(document, &mut report),
         "signature" => validate_signature(document, &mut report),
         "gm" => validate_gm(document, &mut report),
+        "gongwen" => validate_gongwen(document, &mut report),
         _ => {}
     }
     Ok(report)
@@ -2021,6 +2022,39 @@ fn table_has_row(document: &Document, dict: &Dict, depth: usize) -> bool {
         }
     }
     false
+}
+
+fn validate_gongwen(document: &Document, report: &mut ValidationReport) {
+    let Ok(pages) = document.pages() else {
+        error(report, "gongwen.pages", "page tree cannot be read");
+        return;
+    };
+    if pages.is_empty() {
+        error(report, "gongwen.pages", "gongwen document has no pages");
+        return;
+    }
+    // GB/T 9704-2012 A4: 210mm x 297mm = 595.276pt x 841.890pt.
+    let a4_w = 210.0 * 72.0 / 25.4;
+    let a4_h = 297.0 * 72.0 / 25.4;
+    let tol = 2.0;
+    for (index, page) in pages.iter().enumerate() {
+        let w = (page.media_box[2] - page.media_box[0]).abs();
+        let h = (page.media_box[3] - page.media_box[1]).abs();
+        if (w - a4_w).abs() > tol || (h - a4_h).abs() > tol {
+            error(
+                report,
+                "gongwen.page_size",
+                format!(
+                    "page {} is {:.1} x {:.1} pt, expected A4 {:.1} x {:.1} pt (GB/T 9704-2012)",
+                    index + 1,
+                    w,
+                    h,
+                    a4_w,
+                    a4_h
+                ),
+            );
+        }
+    }
 }
 
 fn validate_signature(document: &Document, report: &mut ValidationReport) {

@@ -8,6 +8,14 @@ members = [
     "crates/pagella-pptx",
     "crates/pagella-encoding",
     "crates/pagella-xlsx",
+    "crates/pagella-interop",
+    "crates/pagella-wps",
+    "crates/pagella-cfb",
+    "crates/pagella-xls",
+    "crates/pagella-doc",
+    "crates/pagella-ppt",
+    "crates/pagella-invoice",
+    "crates/pagella-license",
     "crates/pagella-gm",
     "crates/pagella-tsa",
     "crates/pagella-epub",
@@ -42,6 +50,14 @@ pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.2" }
 pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-alpha.2" }
 pagella-encoding = { path = "crates/pagella-encoding", version = "1.0.0-alpha.2" }
 pagella-xlsx = { path = "crates/pagella-xlsx", version = "1.0.0-alpha.2" }
+pagella-interop = { path = "crates/pagella-interop", version = "1.0.0-alpha.2" }
+pagella-wps = { path = "crates/pagella-wps", version = "1.0.0-alpha.2" }
+pagella-cfb = { path = "crates/pagella-cfb", version = "1.0.0-alpha.2" }
+pagella-xls = { path = "crates/pagella-xls", version = "1.0.0-alpha.2" }
+pagella-doc = { path = "crates/pagella-doc", version = "1.0.0-alpha.2" }
+pagella-ppt = { path = "crates/pagella-ppt", version = "1.0.0-alpha.2" }
+pagella-invoice = { path = "crates/pagella-invoice", version = "1.0.0-alpha.2" }
+pagella-license = { path = "crates/pagella-license", version = "1.0.0-alpha.2" }
 pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-alpha.2" }
 pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-alpha.2" }
 pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.2" }
@@ -56,14 +72,14 @@ miniz_oxide = "0.9.1"
 ttf-parser = "0.25.1"
 jpeg-decoder = "0.3.2"
 fax = "0.3.0"
-justbig2 = "0.2.0"
+justbig2 = "0.3.1"
 pure_jpeg2k = "3.1.0"
 md5 = "0.7.0"
 aes = "0.8.4"
 cbc = "0.1.2"
 cipher = "0.4.4"
 encoding_rs = "=0.8.35"
-getrandom = "0.2"
+getrandom = { version = "0.2", features = ["js"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -64,11 +64,26 @@ Return value: process exit code `0` on success; metrics are written to stdout. T
 | Crate | Responsibility | Public status |
 | --- | --- | --- |
 | `pagella-ir` | Document IR (page / block / line / glyph / style / font metrics) | Pre-freeze until M3 |
-| `pagella-pdf` | PDF parsing, interpretation, writing | M0 parser skeleton |
+| `pagella-pdf` | PDF parsing, interpretation, writing, encryption | Working |
+| `pagella-ofd` | OFD read/write, signature verify/sign | Working |
+| `pagella-docx` | DOCX (WordprocessingML) reader/writer | Working |
+| `pagella-pptx` | PPTX (PresentationML) reader/writer | Working |
+| `pagella-xlsx` | XLSX reader + minimal formula evaluation | Working |
+| `pagella-xls`, `pagella-doc`, `pagella-ppt` | Legacy BIFF8/Word97/PowerPoint97 readers | Working (X-02) |
+| `pagella-wps` | UOF 2.0 / WPS ZIP-variant reader | Working |
+| `pagella-cfb` | OLE/CFB container reader | Working |
+| `pagella-encoding` | GB 18030-2022 / GBK / GB2312 conversion | Working |
+| `pagella-interop` | N×N format round-trip matrix | Working |
+| `pagella-invoice`, `pagella-license` | VAT e-invoice / e-license field extraction | Working |
+| `pagella-gm`, `pagella-tsa` | SM2/SM3/SM4, GM CMS, RFC 3161 time-stamps | Working |
+| `pagella-epub` | EPUB reader/writer | Working |
+| `pagella-typeset` | clreq, math typesetting, gongwen, ruby | Working |
+| `pagella-understand` | Layout / OCR / table / formula recognition + model runtime | In development |
+| `pagella-write` | PDF editing, forms, signing, PDF/A, PDF/UA | Working |
 | `pagella-render` | Rasterization, RIP, print raster | In development (M1) |
-| `pagella-bench` | Benchmark harness, corpus manifest tooling | M0 working |
-| `pagella-cli` | `pagella` binary | M0 working |
-| `pagella-ofd`, `pagella-docx`, `pagella-epub`, `pagella-typeset`, `pagella-understand`, `pagella-write` | Planned format, typesetting, understanding, and writing layers | Skeleton only |
+| `pagella-bench` | Benchmark harness, corpus manifest tooling | Working |
+| `pagella-cli` | `pagella` binary | Working |
+| `oracle` | Generic format-equivalence oracle layer | Working |
 
 Library API signatures are not frozen and are not documented here yet; until the M3 freeze, use the CLI or the crate READMEs in `crates/`.
 

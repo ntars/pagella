@@ -1,0 +1,24 @@
+[package]
+name = "pagella-interop"
+description = "Pagella N×N format round-trip exchange matrix"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pagella-ir.workspace = true
+pagella-pdf.workspace = true
+pagella-docx.workspace = true
+pagella-epub.workspace = true
+pagella-ofd.workspace = true
+pagella-pptx.workspace = true
+pagella-render.workspace = true
+pagella-xlsx.workspace = true
+pagella-write.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

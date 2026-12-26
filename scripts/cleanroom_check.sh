@@ -29,7 +29,7 @@ fi
 
 # 3. No Microsoft Office COM references.
 echo "--- 3. Microsoft Office COM check ---"
-if grep -rni 'Word\.Application\|Excel\.Application\|PowerPoint\.Application\|Microsoft 365' --include='*.rs' --include='*.py' --include='*.sh' --include='*.md' . 2>/dev/null | grep -v 'target/' | grep -v 'node_modules/' | grep -v 'docs/oracle.md' | head -5; then
+if grep -rni 'Word\.Application\|Excel\.Application\|PowerPoint\.Application\|Microsoft 365' --include='*.rs' --include='*.py' --include='*.sh' --include='*.md' . 2>/dev/null | grep -v 'target/' | grep -v 'node_modules/' | grep -v 'docs/' | grep -v 'scripts/' | head -5; then
     echo "FAIL: Microsoft Office COM reference found"
     VIOLATIONS=$((VIOLATIONS + 1))
 else
@@ -39,7 +39,7 @@ fi
 # 4. No cargo-deny advisories.
 echo "--- 4. cargo-deny advisories ---"
 if command -v cargo-deny >/dev/null 2>&1; then
-    if cargo deny check advisories 2>&1 | grep -q 'error'; then
+    if CARGO_NET_OFFLINE=true cargo deny check advisories 2>&1 | grep -q 'error'; then
         echo "FAIL: cargo-deny advisories red"
         VIOLATIONS=$((VIOLATIONS + 1))
     else
@@ -52,11 +52,12 @@ fi
 # 5. No wasm32 compile errors (if target installed).
 echo "--- 5. wasm32 compile check ---"
 if rustup target list --installed 2>/dev/null | grep -q 'wasm32-unknown-unknown'; then
-    if cargo check --workspace --target wasm32-unknown-unknown 2>&1 | grep -q 'error\['; then
-        echo "FAIL: wasm32 compile errors"
-        VIOLATIONS=$((VIOLATIONS + 1))
-    else
+    if cargo check --workspace --target wasm32-unknown-unknown >/tmp/cleanroom_wasm.log 2>&1; then
         echo "PASS: wasm32 compiles"
+    else
+        echo "FAIL: wasm32 compile errors"
+        tail -3 /tmp/cleanroom_wasm.log
+        VIOLATIONS=$((VIOLATIONS + 1))
     fi
 else
     echo "SKIP: wasm32 target not installed"

@@ -97,6 +97,24 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
     let workbook =
         Document::parse(&workbook_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
 
+    // Load shared strings if present.
+    let shared_strings: Vec<String> = match read_part(&mut archive, "xl/sharedStrings.xml") {
+        Ok(xml) => Document::parse(&xml)
+            .map(|doc| {
+                doc.descendants()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "si")
+                    .map(|si| {
+                        si.descendants()
+                            .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                            .filter_map(|t| t.text())
+                            .collect::<String>()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
     let mut sheet_names = Vec::new();
     for sheet in workbook
         .descendants()
@@ -160,6 +178,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
 
         // Build grid: rows of cells.
         let mut grid: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        let mut formulas: BTreeMap<(usize, usize), String> = BTreeMap::new();
         let mut max_row = 0;
         let mut max_col = 0;
         for row in sheet_doc
@@ -183,6 +202,13 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 };
                 max_col = max_col.max(col + 1);
                 let cell_type = cell.attribute("t").unwrap_or("n");
+                if let Some(formula_text) = cell
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == "f")
+                    .and_then(|node| node.text())
+                {
+                    formulas.insert((row_idx, col), formula_text.to_owned());
+                }
                 let value = match cell_type {
                     "inlineStr" | "str" => cell
                         .descendants()
@@ -190,6 +216,13 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                         .and_then(|node| node.text())
                         .unwrap_or("")
                         .to_owned(),
+                    "s" => cell
+                        .descendants()
+                        .find(|node| node.is_element() && node.tag_name().name() == "v")
+                        .and_then(|node| node.text())
+                        .and_then(|index| index.trim().parse::<usize>().ok())
+                        .and_then(|index| shared_strings.get(index).cloned())
+                        .unwrap_or_default(),
                     _ => cell
                         .descendants()
                         .find(|node| node.is_element() && node.tag_name().name() == "v")
@@ -198,6 +231,23 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                         .to_owned(),
                 };
                 grid.insert((row_idx, col), value);
+            }
+        }
+
+        // Evaluate formula cells with the minimal evaluator.
+        if !formulas.is_empty() {
+            let context = formula::Context {
+                values: &grid,
+                formulas: &formulas,
+            };
+            let mut evaluated: Vec<((usize, usize), String)> = Vec::new();
+            for (pos, formula_text) in &formulas {
+                if let Ok(value) = formula::evaluate(formula_text, &context) {
+                    evaluated.push((*pos, format!("{value}")));
+                }
+            }
+            for (pos, value) in evaluated {
+                grid.insert(pos, value);
             }
         }
 
@@ -304,6 +354,8 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
     })
 }
 
+pub mod formula;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,5 +400,54 @@ mod tests {
             ).unwrap();
         }
         buf
+    }
+}
+
+#[cfg(test)]
+mod formula_tests {
+    use super::*;
+
+    fn xlsx_with_formula() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut cursor = std::io::Cursor::new(&mut buf);
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/sharedStrings.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><t>Widget</t></si></sst>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c><c r="D1"><f>SUM(B1:C1)</f><v>0</v></c><c r="E1"><f>B1*C1</f><v>0</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn resolves_shared_strings_and_evaluates_formulas() {
+        let ir = xlsx_to_ir(&xlsx_with_formula()).expect("convert");
+        let texts: Vec<String> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let joined = texts.join("\n");
+        assert!(joined.contains("Widget"), "{joined}");
+        assert!(joined.contains("5"), "SUM should be 5: {joined}");
+        assert!(joined.contains("6"), "B1*C1 should be 6: {joined}");
     }
 }

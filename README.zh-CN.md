@@ -201,7 +201,7 @@ pagella <command> [options]
 
 ```text
 pagella/
-├── crates/              # 11 个工作区 crate（ir、pdf、ofd、docx、epub、typeset、understand、write、render、bench、cli）
+├── crates/              # 25 个工作区 crate（ir、pdf、ofd、docx、pptx、xlsx、xls、doc、ppt、wps、cfb、encoding、interop、invoice、license、gm、tsa、epub、typeset、understand、write、render、bench、cli、oracle）
 ├── docs/ bench/ corpus/ scripts/ fuzz/   # 文档、基准、清单、脚本与模糊测试目标
 └── .github/             # CI、夜间模糊测试、发布工作流、Issue/PR 模板
 ```

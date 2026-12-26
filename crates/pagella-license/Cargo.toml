@@ -1,0 +1,18 @@
+[package]
+name = "pagella-license"
+description = "Chinese electronic license/certificate field extraction (synthetic samples)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+pagella-ofd.workspace = true
+roxmltree.workspace = true
+serde_json.workspace = true
+pagella-ir.workspace = true
+
+[lints]
+workspace = true

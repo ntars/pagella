@@ -195,7 +195,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "validate",
-        usage: "pagella validate <in.pdf> --profile <pdfa|pdfua|signature|gm> [--json] [--password <pw>]",
+        usage: "pagella validate <in.pdf|in.ofd> --profile <pdfa|pdfua|signature|gm|gongwen|ofd11> [--json] [--password <pw>]",
         summary: "Validate a document against a conformance profile.",
         milestone: "M2",
         options: &[
@@ -292,6 +292,65 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "typeset",
+        usage: "pagella typeset --template <gongwen-notice|...> <in.md> -o <out.pdf>",
+        summary: "Typeset Chinese official documents (GB/T 9704-2012) to PDF.",
+        milestone: "K-01",
+        options: &[
+            ("--template <id>", "Template id under templates/gongwen/."),
+            ("-o, --output <file>", "Output PDF file."),
+        ],
+    },
+    CommandSpec {
+        name: "reverse",
+        usage: "pagella reverse inspect <file.pdf|file.ofd>",
+        summary: "Inspect document encryption, permissions and structure.",
+        milestone: "X-01",
+        options: &[(
+            "inspect <file>",
+            "Emit pagella.reverse/v1 JSON for a PDF or OFD.",
+        )],
+    },
+    CommandSpec {
+        name: "license",
+        usage: "pagella license extract <file.ofd|file.xml> [--json]",
+        summary: "Extract electronic license/certificate fields.",
+        milestone: "K-04",
+        options: &[
+            (
+                "extract <file>",
+                "Extract license fields from an OFD or XML license.",
+            ),
+            ("--json", "Emit pagella.license/v1 JSON."),
+        ],
+    },
+    CommandSpec {
+        name: "invoice",
+        usage: "pagella invoice extract <file.ofd|file.xml> [--json]",
+        summary: "Extract Chinese electronic invoice fields (VAT e-invoice).",
+        milestone: "K-04",
+        options: &[
+            (
+                "extract <file>",
+                "Extract invoice fields from an OFD or XML invoice.",
+            ),
+            ("--json", "Emit pagella.invoice/v1 JSON."),
+        ],
+    },
+    CommandSpec {
+        name: "interop",
+        usage: "pagella interop --matrix [--json]",
+        summary: "Run N×N format round-trip exchange matrix (docx↔pdf↔pptx).",
+        milestone: "N-02",
+        options: &[
+            (
+                "--matrix",
+                "Run the exchange matrix and emit report@1 JSON.",
+            ),
+            ("--json", "Emit JSON on stdout."),
+        ],
+    },
+    CommandSpec {
         name: "gm",
         usage: "pagella gm <sm3|sm2-keygen|sm2-sign|sm2-verify|tsa-parse> ...",
         summary: "Self-developed SM2/SM3 and RFC 3161 time-stamp utilities.",
@@ -319,13 +378,19 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ofd",
-        usage: "pagella ofd verify-sign <file.ofd>",
-        summary: "Verify OFD signature structures with self-developed SM2/SM3.",
+        usage: "pagella ofd verify-sign <file.ofd> | pagella ofd sign <in.ofd> -o <out.ofd> --secret <hex>",
+        summary: "Sign and verify OFD packages with self-developed SM2/SM3.",
         milestone: "K-03",
-        options: &[(
-            "verify-sign <file>",
-            "Emit pagella.ofd-sign/v1 JSON report.",
-        )],
+        options: &[
+            (
+                "verify-sign <file>",
+                "Emit pagella.ofd-sign/v1 JSON report.",
+            ),
+            (
+                "sign <in.ofd> -o <out.ofd> --secret <hex>",
+                "Add an SM2 signature entry to an OFD package.",
+            ),
+        ],
     },
     CommandSpec {
         name: "serve",
@@ -398,7 +463,7 @@ pub fn command_help(command: &CommandSpec) -> String {
     let _ = writeln!(out, "STATUS:");
     let _ = writeln!(
         out,
-        "    Implemented in {}; this build ships the M0 skeleton.",
+        "    Implemented in {}; see docs/ for the current status.",
         command.milestone
     );
     out

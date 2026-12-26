@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 pagella-ir.workspace = true
 zip.workspace = true
+roxmltree.workspace = true
 
 [lints]
 workspace = true

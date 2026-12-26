@@ -202,7 +202,7 @@ Rate limiting and quota: not applicable; the CLI runs locally with no service qu
 
 ```text
 pagella/
-├── crates/              # 11 workspace crates (ir, pdf, ofd, docx, epub, typeset, understand, write, render, bench, cli)
+├── crates/              # 25 workspace crates (ir, pdf, ofd, docx, pptx, xlsx, xls, doc, ppt, wps, cfb, encoding, interop, invoice, license, gm, tsa, epub, typeset, understand, write, render, bench, cli, oracle)
 ├── docs/ bench/ corpus/ scripts/ fuzz/   # references, scores, manifests, helpers, fuzz targets
 └── .github/             # CI, nightly fuzz, release workflows, issue/PR templates
 ```

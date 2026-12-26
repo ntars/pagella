@@ -83,6 +83,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --target wasm32-unknown-unknown
 
+  claims:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p pagella-cli
+      - run: bash scripts/verify_claims.sh
+
   deny:
     runs-on: ubuntu-latest
     steps:

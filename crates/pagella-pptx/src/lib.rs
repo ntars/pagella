@@ -412,6 +412,10 @@ mod tests {
 }
 
 /// PPTX writer module.
+pub mod read;
+pub use read::pptx_to_ir;
+
+/// PPTX writer module.
 pub mod doc_writer {
     use pagella_ir::{Document as IrDocument, source::SourceFormat, spec::DocWriter};
     /// PPTX writer.

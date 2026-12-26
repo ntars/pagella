@@ -55,6 +55,70 @@ impl Page {
     }
 }
 
+/// Encryption dictionary metadata (no password required).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptionInfo {
+    /// Encryption algorithm version (`V`).
+    pub version: i64,
+    /// Standard security handler revision (`R`).
+    pub revision: i64,
+    /// Key length in bits (`Length`).
+    pub key_length: i64,
+    /// Permission bit field (`P`).
+    pub permissions: i64,
+    /// String crypt filter method (`StrF`).
+    pub string_method: String,
+    /// Stream crypt filter method (`StmF`).
+    pub stream_method: String,
+}
+
+impl EncryptionInfo {
+    /// Decodes the standard security handler permission bit field (`P`).
+    #[must_use]
+    pub fn permission_flags(&self) -> Vec<&'static str> {
+        let p = self.permissions as u32;
+        [
+            (1 << 2, "print"),
+            (1 << 3, "modify"),
+            (1 << 4, "copy"),
+            (1 << 5, "annotate"),
+            (1 << 8, "fill_forms"),
+            (1 << 9, "accessibility"),
+            (1 << 10, "assemble"),
+            (1 << 11, "high_quality_print"),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| p & bit != 0)
+        .map(|(_, name)| name)
+        .collect()
+    }
+}
+
+impl Document {
+    /// Returns metadata about the document's encryption dictionary, if any.
+    #[must_use]
+    pub fn encryption_info(&self) -> Option<EncryptionInfo> {
+        let encrypt = self.trailer.get("Encrypt")?;
+        let resolved = self.resolve(encrypt);
+        let dict = resolved.as_dict_like()?;
+        let method_name = |key: &str, v: i64| -> String {
+            let name = dict
+                .get_name(key)
+                .unwrap_or(if v >= 4 { "Identity" } else { "V2" });
+            name.to_owned()
+        };
+        let v = dict.get_int("V").unwrap_or(0);
+        Some(EncryptionInfo {
+            version: v,
+            revision: dict.get_int("R").unwrap_or(2),
+            key_length: dict.get_int("Length").unwrap_or(40),
+            permissions: dict.get_int("P").unwrap_or(0),
+            string_method: method_name("StrF", v),
+            stream_method: method_name("StmF", v),
+        })
+    }
+}
+
 /// A parsed PDF document.
 pub struct Document {
     data: Vec<u8>,
@@ -79,6 +143,27 @@ impl Document {
 
     /// Parses a PDF, decrypting it with an optional password.
     pub fn open_with_password(data: Vec<u8>, password: Option<&str>) -> Result<Self, PdfError> {
+        let mut doc = Self::parse_structure(data);
+
+        if let Some(encrypt) = doc.trailer.get("Encrypt").cloned() {
+            match Encryption::from_document(&doc, &encrypt, password) {
+                Ok(encryption) => doc.encryption = Some(encryption),
+                Err(PdfError::Unsupported(message)) => {
+                    return Err(PdfError::Unsupported(message));
+                }
+                Err(error) => {
+                    return Err(if password.is_none() {
+                        PdfError::Encrypted
+                    } else {
+                        error
+                    });
+                }
+            }
+        }
+        Ok(doc)
+    }
+    /// Parses xref, trailer and structure without attempting decryption.
+    fn parse_structure(data: Vec<u8>) -> Self {
         let version = parse_version(&data);
         let mut doc = Self {
             data,
@@ -88,7 +173,6 @@ impl Document {
             startxref: 0,
             encryption: None,
         };
-
         if let Some(start) = find_startxref(&doc.data) {
             doc.startxref = start;
             let mut visited = HashSet::new();
@@ -128,7 +212,6 @@ impl Document {
                     .and_then(|prev| usize::try_from(prev).ok());
             }
         }
-
         if doc.xref.is_empty() {
             doc.xref = doc.reconstruct();
         }
@@ -142,22 +225,13 @@ impl Document {
                 doc.trailer.insert("Root", Object::Reference(catalog));
             }
         }
-        if let Some(encrypt) = doc.trailer.get("Encrypt").cloned() {
-            match Encryption::from_document(&doc, &encrypt, password) {
-                Ok(encryption) => doc.encryption = Some(encryption),
-                Err(PdfError::Unsupported(message)) => {
-                    return Err(PdfError::Unsupported(message));
-                }
-                Err(error) => {
-                    return Err(if password.is_none() {
-                        PdfError::Encrypted
-                    } else {
-                        error
-                    });
-                }
-            }
-        }
-        Ok(doc)
+        doc
+    }
+
+    /// Inspects encryption metadata without a password (no decryption).
+    pub fn inspect_encryption(data: &[u8]) -> Result<Option<EncryptionInfo>, PdfError> {
+        let doc = Self::parse_structure(data.to_vec());
+        Ok(doc.encryption_info())
     }
 
     /// Returns the raw file bytes.
@@ -997,5 +1071,35 @@ mod tests {
             Document::open(pdf.to_vec()).err(),
             Some(PdfError::Encrypted)
         );
+    }
+
+    #[test]
+    fn decodes_standard_permission_bits() {
+        let info = EncryptionInfo {
+            version: 5,
+            revision: 6,
+            key_length: 256,
+            permissions: 0xFFFF_FFFC,
+            string_method: "Identity".to_owned(),
+            stream_method: "Identity".to_owned(),
+        };
+        let flags = info.permission_flags();
+        for name in [
+            "print",
+            "modify",
+            "copy",
+            "annotate",
+            "fill_forms",
+            "accessibility",
+            "assemble",
+            "high_quality_print",
+        ] {
+            assert!(flags.contains(&name), "missing {name}");
+        }
+        let restricted = EncryptionInfo {
+            permissions: 0,
+            ..info
+        };
+        assert!(restricted.permission_flags().is_empty());
     }
 }

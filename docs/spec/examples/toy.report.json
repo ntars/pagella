@@ -1,0 +1,18 @@
+{
+  "case_id": "case01",
+  "metrics": {
+    "key_count": 3.0,
+    "row_count": 3.0,
+    "value_length": 20.0
+  },
+  "oracle": {
+    "app": "pagella",
+    "build": "k7-toy-kit",
+    "version": "1.0.0-alpha.2"
+  },
+  "schema": "pagella-oracle/report@1",
+  "sha256": "030c166f3fd41b54079f54a732d4eac38d37c2b8c9b696f46de3a460a4326ebd",
+  "suite": "external",
+  "tolerance": 1e-09,
+  "verdict": "pass"
+}

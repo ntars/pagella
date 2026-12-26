@@ -1160,21 +1160,177 @@ mod tests {
     }
 }
 
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Writes an IR document to an EPUB 3 package.
+pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
+    use std::io::Write as _;
+
+    let mut chapters = Vec::new();
+    for (index, page) in document.pages.iter().enumerate() {
+        let mut body = String::new();
+        for block in &page.blocks {
+            let text = match &block.kind {
+                BlockKind::Text(text) => text.clone(),
+                BlockKind::Table { .. } => block
+                    .lines
+                    .iter()
+                    .map(|line| line.text.clone())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => String::new(),
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            body.push_str("<p>");
+            body.push_str(&xml_escape(&text));
+            body.push_str("</p>\n");
+        }
+        let xhtml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><title>Chapter {n}</title></head><body>{body}</body></html>",
+            n = index + 1
+        );
+        chapters.push((format!("chapter{}.xhtml", index + 1), xhtml));
+    }
+
+    let nav_items: String = chapters
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| format!("<li><a href=\"{name}\">Chapter {}</a></li>", index + 1))
+        .collect();
+    let nav = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nav xmlns=\"http://www.w3.org/1999/xhtml\" epub:type=\"toc\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><ol>{nav_items}</ol></nav>"
+    );
+
+    let manifest_items: String = chapters
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| {
+            format!(
+                "<item id=\"chapter{id}\" href=\"{name}\" media-type=\"application/xhtml+xml\"/>",
+                id = index + 1
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let spine_items: String = (1..=chapters.len())
+        .map(|index| format!("<itemref idref=\"chapter{index}\"/>"))
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let opf = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"book-id\">\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n    <dc:identifier id=\"book-id\">urn:pagella:epub:1</dc:identifier>\n    <dc:title>Pagella Document</dc:title>\n    <dc:language>zh-CN</dc:language>\n  </metadata>\n  <manifest>\n    <item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n    {manifest_items}\n  </manifest>\n  <spine>\n    {spine_items}\n  </spine>\n</package>"
+    );
+
+    let container = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
+
+    let mut buffer = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(Cursor::new(&mut buffer));
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("mimetype", stored)
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        zip.write_all(b"application/epub+zip")
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("META-INF/container.xml", deflated)
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        zip.write_all(container.as_bytes())
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        zip.start_file("OEBPS/content.opf", deflated)
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        zip.write_all(opf.as_bytes())
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        zip.start_file("OEBPS/nav.xhtml", deflated)
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        zip.write_all(nav.as_bytes())
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+        for (name, content) in &chapters {
+            zip.start_file(format!("OEBPS/{name}"), deflated)
+                .map_err(|error| EpubError::Zip(error.to_string()))?;
+            zip.write_all(content.as_bytes())
+                .map_err(|error| EpubError::Zip(error.to_string()))?;
+        }
+        zip.finish()
+            .map_err(|error| EpubError::Zip(error.to_string()))?;
+    }
+    Ok(buffer)
+}
+
 /// EPUB writer module.
 pub mod doc_writer {
     use pagella_ir::{Document as IrDocument, source::SourceFormat, spec::DocWriter};
-    /// EPUB writer (placeholder until EPUB write is implemented).
+    /// EPUB writer (EPUB 3 package).
     pub struct EpubWriter;
     impl DocWriter for EpubWriter {
         fn format() -> SourceFormat {
             SourceFormat::Epub
         }
         fn write(document: &IrDocument) -> Result<Vec<u8>, pagella_ir::IrError> {
-            let _ = document;
-            // EPUB write is not yet implemented in this skeleton.
-            Err(pagella_ir::IrError::Other(
-                "EPUB write is not implemented yet".to_owned(),
-            ))
+            crate::ir_to_epub(document)
+                .map_err(|error| pagella_ir::IrError::Other(error.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+
+    fn sample_ir() -> IrDocument {
+        IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![Block {
+                    bbox: Rect::new(72.0, 72.0, 400.0, 20.0),
+                    kind: BlockKind::Text("Hello EPUB 世界".to_owned()),
+                    lines: vec![Line {
+                        bbox: Rect::new(72.0, 72.0, 400.0, 20.0),
+                        baseline: 88.0,
+                        glyphs: Vec::new(),
+                        text: "Hello EPUB 世界".to_owned(),
+                        style: Style::default(),
+                    }],
+                    reading_order: 0,
+                }],
+                reading_order: vec![0],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Epub,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    #[test]
+    fn writes_epub3_and_reads_back() {
+        let document = sample_ir();
+        let bytes = ir_to_epub(&document).expect("write epub");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).expect("zip");
+        let mut mimetype = String::new();
+        archive
+            .by_name("mimetype")
+            .expect("mimetype")
+            .read_to_string(&mut mimetype)
+            .expect("read mimetype");
+        assert_eq!(mimetype, "application/epub+zip");
+        let back = epub_to_ir(&bytes).expect("read epub");
+        let texts: Vec<String> = back.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("Hello EPUB")), "{texts:?}");
     }
 }

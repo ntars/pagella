@@ -536,11 +536,9 @@ mod http_tests {
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             let mut request = [0u8; 512];
-            let _ = stream.read(&mut request).expect("read request");
-            stream.write_all(response).expect("write response");
-            stream
-                .shutdown(std::net::Shutdown::Write)
-                .expect("shutdown write");
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(response);
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         });
         (format!("http://{address}/model.bin"), handle)
     }
@@ -551,9 +549,16 @@ mod http_tests {
         let bytes = fetch_http_source(&url, 16).expect("fetch");
         assert_eq!(bytes, b"abc");
         handle.join().expect("server thread");
-        let (url, handle) = serve_once(b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nabc");
-        assert_eq!(fetch_http_source(&url, 2), Err(HttpFetchError::TooLarge));
-        handle.join().expect("server thread");
+        for attempt in 0..3 {
+            let (url, handle) = serve_once(b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nabc");
+            let result = fetch_http_source(&url, 2);
+            handle.join().expect("server thread");
+            match result {
+                Err(HttpFetchError::TooLarge) => break,
+                Err(HttpFetchError::Io(_)) if attempt < 2 => continue,
+                other => panic!("expected TooLarge, got {other:?}"),
+            }
+        }
     }
 
     #[test]

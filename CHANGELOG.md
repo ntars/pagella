@@ -288,6 +288,10 @@ Version rules for this repository:
 - CLI: `pagella gm sm3|sm2-keygen|sm2-sign|sm2-verify|tsa-parse` subcommands.
 - GM: detached CMS build/verify, self-signed SM2 X.509, PDF `sign --gm`, and `validate --profile gm`.
 - IR: `doc-ir` v1 schema version, SourceFormat/LossRecord, DocReader/DocWriter contracts and PDF round-trip.
+- CLI: `pagella reverse inspect` reports encryption/permissions (PDF) and structure (OFD).
+- CFB: new pagella-cfb crate reads OLE Compound File containers (FAT/DIFAT/MiniFAT).
+- Legacy Office: pagella-xls (BIFF8), pagella-doc (Word97 FIB/CLX), pagella-ppt (PowerPoint97 text atoms) readers; convert supports xls/doc/ppt.
+- Docs: docs/spec 8 specs (incl. oracle-kit), provenance/reverse-formats, goal gate U1–U7, cleanroom check, oracle sensitivity script.
 - CLI: add `pagella ocr <ocr.json> -o out.md` JSON fixture to Markdown path.
 - CLI: add `pagella convert <ocr.json> -o out.pdf` OCR fixture to IR to PDF path.
 - CLI: wire `pagella models pull <name>` with manifest source, SHA-256 verification, and cache installation.

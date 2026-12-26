@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# verify_claims.sh — read-only claim checker (T-01).
+# Verifies README / docs claims against implementation facts.
+# Exit 0 = consistent, exit 1 = mismatch (details printed).
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+FAIL=0
+
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+ok() { echo "ok: $1"; }
+
+BIN="${PAGELLA_BIN:-$ROOT/target/debug/pagella}"
+if [[ ! -x "$BIN" ]]; then
+    cargo build -q -p pagella-cli 2>/dev/null || true
+fi
+
+# 1. Version consistency.
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+CLI_VERSION="$("$BIN" --version 2>/dev/null | awk '{print $2}')"
+if [[ -z "$VERSION" ]]; then
+    fail "cannot read workspace version from Cargo.toml"
+elif [[ "$VERSION" != "$CLI_VERSION" ]]; then
+    fail "version mismatch: Cargo.toml=$VERSION CLI=$CLI_VERSION"
+else
+    ok "version consistent: $VERSION"
+fi
+for doc in README.md README.zh-CN.md; do
+    if [[ -f "$doc" ]] && grep -q "pagella $VERSION" "$doc"; then
+        ok "$doc mentions pagella $VERSION"
+    else
+        fail "$doc does not mention pagella $VERSION"
+    fi
+done
+
+# 2. Workspace member count vs docs.
+MEMBERS=$(python3 - <<'PY'
+import re
+text = open('Cargo.toml').read()
+m = re.search(r'members\s*=\s*\[(.*?)\]', text, re.S)
+print(len(re.findall(r'"[^"]+"', m.group(1))))
+PY
+)
+ARCH_ROWS=$(awk '/^## 6\. Workspace crates/,0' docs/architecture.md | grep -c '^| `')
+if [[ "$ARCH_ROWS" == "$MEMBERS" ]]; then
+    ok "architecture crate table rows ($ARCH_ROWS) == workspace members ($MEMBERS)"
+else
+    fail "architecture crate table rows ($ARCH_ROWS) != workspace members ($MEMBERS)"
+fi
+for doc in README.md README.zh-CN.md; do
+    if grep -q "${MEMBERS} workspace crates\|${MEMBERS} 个工作区 crate" "$doc"; then
+        ok "$doc crate count matches $MEMBERS"
+    else
+        fail "$doc crate count does not mention $MEMBERS workspace crates"
+    fi
+done
+
+# 3. Help text: no M0-skeleton wording and no leftover secret placeholders.
+if "$BIN" --help 2>&1 | grep -qE 'SECRET_|M0 skeleton'; then
+    fail "top-level help contains placeholder or M0 skeleton text"
+else
+    ok "top-level help clean"
+fi
+for cmd in $("$BIN" --help 2>&1 | awk '/^COMMANDS:/{f=1;next} f&&NF{print $1} f&&/^$/{exit}'); do
+    case "$cmd" in
+        help|Run) continue ;;
+    esac
+    if "$BIN" help "$cmd" 2>&1 | grep -qE 'SECRET_|M0 skeleton'; then
+        fail "help for $cmd contains placeholder or M0 skeleton text"
+    fi
+done
+ok "per-command help clean"
+
+# 4. Quickstart convert extensions vs the accepted list.
+ACCEPTED=$(grep -n 'unsupported convert input extension' -A1 crates/pagella-cli/src/main.rs | grep -o 'expected [a-z, ]*' | head -1)
+for ext in docx xlsx pptx epub ofd; do
+    if echo "$ACCEPTED" | grep -q "$ext"; then
+        :;
+    else
+        fail "quickstart mentions convert input $ext but accepted list is: $ACCEPTED"
+    fi
+done
+ok "quickstart convert extensions are accepted"
+
+# 5. Forbidden external-truth terminology in gate context.
+if grep -rn 'Microsoft 365\|Word\.Application\|vs PDFKit\|veraPDF\|qpdf --check' \
+    docs/ README.md README.zh-CN.md 2>/dev/null | grep -v 'legacy/' | head -3 | grep -q .; then
+    fail "external truth references found in docs/README"
+else
+    ok "no external truth terminology in docs/README"
+fi
+
+# 6. Crate table in docs/api.md names every workspace crate.
+API_TEXT=$(sed -n '/^## 2\. Library Crates/,/^## 3\./p' docs/api.md)
+MISSING=""
+for member in $(python3 - <<'PY'
+import re
+text = open('Cargo.toml').read()
+m = re.search(r'members\s*=\s*\[(.*?)\]', text, re.S)
+for p in re.findall(r'"([^"]+)"', m.group(1)):
+    print(p.split('/')[-1])
+PY
+); do
+    if ! echo "$API_TEXT" | grep -q "$member"; then
+        MISSING="$MISSING $member"
+    fi
+done
+if [[ -n "$MISSING" ]]; then
+    fail "docs/api.md crate table missing:$MISSING"
+else
+    ok "docs/api.md crate table names every workspace crate"
+fi
+
+echo "=== verify_claims: $FAIL failure(s) ==="
+exit $((FAIL > 0))
