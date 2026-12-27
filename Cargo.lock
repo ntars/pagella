@@ -685,6 +685,7 @@ dependencies = [
  "pagella-gm",
  "pagella-ir",
  "pagella-pdf",
+ "pagella-tsa",
  "pagella-typeset",
  "rand",
  "rsa",

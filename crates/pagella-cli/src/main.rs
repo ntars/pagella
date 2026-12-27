@@ -1824,11 +1824,20 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
     let mut digest = "sha256".to_owned();
     let mut pss = false;
     let mut gm = false;
+    let mut timestamp: Option<String> = None;
     let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--timestamp" => {
+                timestamp = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--timestamp=") => {
+                timestamp = Some(other["--timestamp=".len()..].to_owned());
+                index += 1;
+            }
             "--gm" => {
                 gm = true;
                 index += 1;
@@ -1936,6 +1945,41 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
         )
     }
     .map_err(|error| CliError::Runtime(error.to_string()))?;
+    let signed = if let Some(timestamp_path) = timestamp {
+        let resp = fs::read(&timestamp_path)
+            .map_err(|error| CliError::Runtime(format!("{timestamp_path}: {error}")))?;
+        let signed_doc = pagella_pdf::Document::open(signed.clone())
+            .map_err(|error| CliError::Runtime(format!("reopen signed PDF: {error}")))?;
+        let field_name = signed_doc
+            .catalog()
+            .ok()
+            .and_then(|catalog| {
+                catalog
+                    .get("AcroForm")
+                    .map(|v| signed_doc.resolve(v))
+                    .and_then(|o| o.as_dict_like().cloned())
+            })
+            .and_then(|form| {
+                form.get("Fields")
+                    .map(|v| signed_doc.resolve(v))
+                    .and_then(|o| o.as_array().map(<[pagella_pdf::object::Object]>::to_vec))
+            })
+            .and_then(|fields| fields.last().cloned())
+            .and_then(|field| signed_doc.resolve(&field).as_dict_like().cloned())
+            .and_then(|dict| {
+                dict.get("T").map(|v| signed_doc.resolve(v)).and_then(|v| {
+                    v.as_bytes()
+                        .map(|b| String::from_utf8_lossy(b).into_owned())
+                })
+            })
+            .ok_or_else(|| {
+                CliError::Runtime("signed PDF has no named signature field".to_owned())
+            })?;
+        pagella_write::embed_timestamp_token(&signed_doc, &field_name, &resp)
+            .map_err(|error| CliError::Runtime(error.to_string()))?
+    } else {
+        signed
+    };
     fs::write(&output, &signed).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
     println!("wrote {output} ({} bytes)", signed.len());
     Ok(EXIT_SUCCESS)

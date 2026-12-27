@@ -157,7 +157,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "sign",
-        usage: "pagella sign <in.pdf> --cert <cert> --key <key> [--digest sha256|sha512] [--pss] [--gm] [--password <pw>] -o <out.pdf>",
+        usage: "pagella sign <in.pdf> --cert <cert> --key <key> [--digest sha256|sha512] [--pss] [--gm] [--timestamp <resp.der>] [--password <pw>] -o <out.pdf>",
         summary: "Apply a PAdES digital signature.",
         milestone: "M2",
         options: &[
@@ -173,6 +173,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             ("-o, --output <file>", "Output file."),
             ("--visible", "Add a visible signature widget."),
+            (
+                "--timestamp <file>",
+                "Embed an RFC 3161 TimeStampResp DER into /DSS /VRI.",
+            ),
             (
                 "--digest <name>",
                 "CMS digest algorithm: sha256 or sha512 (default sha256).",

@@ -2335,11 +2335,50 @@ fn check_dss(
         else {
             continue;
         };
-        if vri.get(&name).is_none() {
+        let Some(vri_entry) = vri.get(&name).map(|v| document.resolve(v)) else {
             report.warning(
                 "signature.dss_vri",
                 format!("signature field {name} has no /DSS /VRI entry"),
             );
+            continue;
+        };
+        let Some(vri_dict) = vri_entry.as_dict_like() else {
+            error(
+                report,
+                "signature.dss_vri",
+                format!("/DSS /VRI entry for {name} is not a dictionary"),
+            );
+            continue;
+        };
+        // RFC 3161 timestamp token validation (W-12).
+        if let Some(ts_value) = vri_dict.get("TS") {
+            let resolved = document.resolve(ts_value);
+            match resolved.as_stream() {
+                Some(stream) => match pagella_tsa::TimeStampResp::from_der(&stream.data) {
+                    Ok(resp) if matches!(resp.status, 0 | 1) => {}
+                    Ok(resp) => error(
+                        report,
+                        "signature.timestamp",
+                        format!("RFC 3161 response rejected with status {}", resp.status),
+                    ),
+                    Err(resp_err) => {
+                        if let Err(token_err) = pagella_tsa::parse_time_stamp_token(&stream.data) {
+                            error(
+                                report,
+                                "signature.timestamp",
+                                format!(
+                                    "invalid RFC 3161 timestamp token: {resp_err}; {token_err}"
+                                ),
+                            );
+                        }
+                    }
+                },
+                None => error(
+                    report,
+                    "signature.timestamp",
+                    format!("/DSS /VRI /TS for {name} is not a stream"),
+                ),
+            }
         }
     }
 }

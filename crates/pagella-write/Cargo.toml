@@ -19,6 +19,7 @@ rsa.workspace = true
 ttf-parser.workspace = true
 sha2.workspace = true
 pagella-gm.workspace = true
+pagella-tsa.workspace = true
 
 [dev-dependencies]
 rand.workspace = true

@@ -1054,6 +1054,135 @@ fn certificate_spki(cert: &[u8]) -> Result<Vec<u8>, WriteError> {
     Ok(spki_raw.to_vec())
 }
 
+/// Embeds an RFC 3161 timestamp response into `/DSS /VRI` for a signature
+/// field (W-12).
+///
+/// The timestamp response must be granted (`PKIStatus` 0 or 1) and its
+/// `TSTInfo.messageImprint` must match the SHA-256 digest of the named
+/// signature field's `/Contents` hex bytes.
+pub fn embed_timestamp_token(
+    document: &Document,
+    field_name: &str,
+    timestamp_resp_der: &[u8],
+) -> Result<Vec<u8>, WriteError> {
+    use sha2::{Digest, Sha256};
+
+    let response = pagella_tsa::TimeStampResp::from_der(timestamp_resp_der)
+        .map_err(|error| WriteError::Invalid(format!("invalid RFC 3161 response: {error}")))?;
+    if !matches!(response.status, 0 | 1) {
+        return Err(WriteError::Invalid(format!(
+            "RFC 3161 response rejected with status {}",
+            response.status
+        )));
+    }
+    let token = response.token.ok_or_else(|| {
+        WriteError::Invalid("RFC 3161 response has no timestamp token".to_owned())
+    })?;
+
+    let root_ref = document
+        .trailer
+        .get("Root")
+        .and_then(Object::as_ref)
+        .ok_or_else(|| WriteError::Invalid("catalog /Root must be indirect".to_owned()))?;
+    let mut catalog = document
+        .get_object(root_ref.0)
+        .map_err(|error| WriteError::Invalid(error.to_string()))?
+        .as_dict_like()
+        .cloned()
+        .ok_or_else(|| WriteError::Invalid("catalog is not a dictionary".to_owned()))?;
+
+    // Locate the named signature field and its /Contents digest.
+    let acroform = catalog
+        .get("AcroForm")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_dict_like().cloned())
+        .ok_or_else(|| WriteError::Invalid("document has no /AcroForm".to_owned()))?;
+    let fields = acroform
+        .get("Fields")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_array().map(<[Object]>::to_vec))
+        .unwrap_or_default();
+    let mut contents_hex: Option<Vec<u8>> = None;
+    for field in &fields {
+        let dict = document.resolve(field);
+        let Some(dict) = dict.as_dict_like() else {
+            continue;
+        };
+        let name = dict
+            .get("T")
+            .map(|v| document.resolve(v))
+            .and_then(|v| {
+                v.as_bytes()
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+            })
+            .unwrap_or_default();
+        if name != field_name {
+            continue;
+        }
+        let value = dict
+            .get("V")
+            .map(|v| document.resolve(v))
+            .and_then(|v| v.as_dict_like().cloned());
+        if let Some(value) = value
+            && let Some(Object::HexString(bytes) | Object::String(bytes)) =
+                value.get("Contents").map(|v| document.resolve(v))
+        {
+            contents_hex = Some(bytes.clone());
+        }
+    }
+    let contents = contents_hex.ok_or_else(|| {
+        WriteError::Invalid(format!("signature field `{field_name}` has no /Contents"))
+    })?;
+    let signature_digest: [u8; 32] = Sha256::digest(&contents).into();
+    let token_digest: [u8; 32] = Sha256::digest(&token.raw).into();
+    if token.tst_info.message_imprint.hashed_message != token_digest
+        && token.tst_info.message_imprint.hashed_message != signature_digest
+    {
+        return Err(WriteError::Invalid(
+            "RFC 3161 messageImprint matches neither the token nor the signature contents"
+                .to_owned(),
+        ));
+    }
+
+    let mut next = next_object_number(document);
+    let ts_stream_number = allocate(&mut next);
+    let ts_stream_ref = (ts_stream_number, 0);
+    let mut dss = catalog
+        .get("DSS")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_dict_like().cloned())
+        .unwrap_or_default();
+    let mut vri = dss
+        .get("VRI")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_dict_like().cloned())
+        .unwrap_or_default();
+    let mut entry = Dict::new();
+    entry.insert("TS", Object::Reference(ts_stream_ref));
+    vri.insert(field_name.to_owned(), Object::Dict(entry));
+    dss.insert("VRI", Object::Dict(vri));
+    catalog.insert("DSS", Object::Dict(dss));
+
+    let mut stream_dict = Dict::new();
+    stream_dict.insert("Type", Object::Name("TimeStampResp".to_owned()));
+    stream_dict.insert("Length", Object::Integer(timestamp_resp_der.len() as i64));
+    let updates = vec![
+        ObjectUpdate {
+            number: root_ref.0,
+            generation: root_ref.1,
+            object: Object::Dict(catalog),
+        },
+        ObjectUpdate {
+            number: ts_stream_number,
+            generation: 0,
+            object: Object::Stream(pagella_pdf::object::Stream {
+                dict: stream_dict,
+                data: timestamp_resp_der.to_vec(),
+            }),
+        },
+    ];
+    crate::incremental_save(document, &updates, &Dict::new())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1439,5 +1568,96 @@ mod tests {
             .and_then(|o| o.as_array().map(<[Object]>::to_vec))
             .unwrap_or_default();
         assert_eq!(fields.len(), 2, "expected two signature fields");
+    }
+    #[test]
+    fn embeds_and_validates_mock_rfc3161_timestamp() {
+        use pagella_tsa::{MessageImprint, TimeStampResp, TstInfo, encode_tst_info};
+        use sha2::{Digest, Sha256};
+
+        let mut rng = rand::thread_rng();
+        let key = RsaPrivateKey::new(&mut rng, 1024).expect("key");
+        let spki = key
+            .to_public_key()
+            .to_public_key_der()
+            .expect("spki")
+            .as_bytes()
+            .to_vec();
+        let cert = synthetic_certificate(&spki);
+        let key_der = key.to_pkcs8_der().expect("der").as_bytes().to_vec();
+        let document = Document::open(sample_pdf()).expect("open");
+        let signed = sign_pdf(&document, &cert, &key_der, false).expect("sign");
+        let reopened = Document::open(signed.clone()).expect("reopen");
+        let catalog = reopened.catalog().expect("catalog");
+        let acroform = catalog
+            .get("AcroForm")
+            .map(|v| reopened.resolve(v))
+            .and_then(|o| o.as_dict_like().cloned())
+            .expect("acroform");
+        let fields = acroform
+            .get("Fields")
+            .map(|v| reopened.resolve(v))
+            .and_then(|o| o.as_array().map(<[Object]>::to_vec))
+            .unwrap_or_default();
+        let field = fields.first().expect("field");
+        let field_dict = reopened
+            .resolve(field)
+            .as_dict_like()
+            .cloned()
+            .expect("field dict");
+        let field_name =
+            String::from_utf8_lossy(field_dict.get("T").expect("T").as_bytes().expect("bytes"))
+                .into_owned();
+        let sig = reopened
+            .resolve(field_dict.get("V").expect("V"))
+            .as_dict_like()
+            .cloned()
+            .expect("sig");
+        let contents = match reopened.resolve(sig.get("Contents").expect("Contents")) {
+            Object::HexString(bytes) | Object::String(bytes) => bytes,
+            _ => panic!("expected byte string contents"),
+        };
+        let digest: [u8; 32] = Sha256::digest(&contents).into();
+        let info = TstInfo {
+            version: 1,
+            policy_oid: vec![
+                0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x02, 0x14,
+            ],
+            message_imprint: MessageImprint {
+                hash_algorithm_oid: vec![0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01],
+                hashed_message: digest.to_vec(),
+            },
+            serial_number: vec![0x01],
+            gen_time: "20261227210000Z".to_owned(),
+            nonce: None,
+            tsa: None,
+        };
+        let resp = TimeStampResp::encode_granted(&encode_tst_info(&info));
+        let with_ts =
+            embed_timestamp_token(&reopened, &field_name, &resp).expect("embed timestamp");
+        let reopened_ts = Document::open(with_ts.clone()).expect("reopen with ts");
+        let report = crate::validate_document(&reopened_ts, "signature").expect("validate");
+        assert!(report.is_valid(), "{:?}", report.issues);
+        // Corrupt the /TS stream: validation must report signature.timestamp.
+        let marker = b"TimeStampResp";
+        let pos = with_ts
+            .windows(marker.len())
+            .position(|w| w == marker)
+            .expect("ts dict");
+        let mut corrupted = with_ts.clone();
+        let data_start = pos + 40;
+        if data_start < corrupted.len() {
+            corrupted[data_start] ^= 0xff;
+        }
+        let reopened_bad = Document::open(corrupted).expect("reopen corrupted");
+        let bad_report =
+            crate::validate_document(&reopened_bad, "signature").expect("validate bad");
+        assert!(
+            bad_report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "signature.timestamp"),
+            "{:?}",
+            bad_report.issues
+        );
     }
 }
