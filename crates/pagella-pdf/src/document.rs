@@ -225,6 +225,25 @@ impl Document {
                 doc.trailer.insert("Root", Object::Reference(catalog));
             }
         }
+        // Malformed-xref recovery: if the catalog does not resolve to a
+        // dictionary (e.g. xref offsets point at garbage), prefer a scanned
+        // object index built from the raw `N G obj` headers.
+        let root_resolves = |doc: &Self| {
+            doc.trailer
+                .get("Root")
+                .is_some_and(|root| matches!(doc.resolve(root), Object::Dict(_)))
+        };
+        if !root_resolves(&doc) {
+            let scanned = doc.reconstruct();
+            for (number, entry) in scanned {
+                doc.xref.insert(number, entry);
+            }
+            if !root_resolves(&doc) {
+                if let Some(catalog) = doc.find_catalog() {
+                    doc.trailer.insert("Root", Object::Reference(catalog));
+                }
+            }
+        }
         doc
     }
 
@@ -384,9 +403,25 @@ impl Document {
             .trailer
             .get("Root")
             .ok_or_else(|| PdfError::NotFound("catalog (/Root)".to_owned()))?;
+        let looks_like_catalog =
+            |dict: &Dict| dict.get("Pages").is_some() || dict.get_name("Type") == Some("Catalog");
         match self.resolve(root) {
-            Object::Dict(dict) => Ok(dict),
-            _ => Err(PdfError::Syntax("catalog is not a dictionary".to_owned())),
+            Object::Dict(dict) if looks_like_catalog(&dict) => Ok(dict),
+            _ => {
+                // Malformed trailer `/Root`: fall back to scanning for the
+                // first `/Type /Catalog` object in the xref.
+                if let Some((number, _)) = self.find_catalog() {
+                    if let Ok(Object::Dict(dict)) = self.get_object(number) {
+                        if looks_like_catalog(&dict) {
+                            return Ok(dict);
+                        }
+                    }
+                }
+                match self.resolve(root) {
+                    Object::Dict(dict) => Ok(dict),
+                    _ => Err(PdfError::Syntax("catalog is not a dictionary".to_owned())),
+                }
+            }
         }
     }
 
@@ -809,10 +844,14 @@ impl Document {
                 continue;
             }
             if let Some((number, generation, header_start)) = header_before(data, position) {
-                entries.entry(number).or_insert(XrefEntry::InUse {
-                    offset: header_start,
-                    generation,
-                });
+                // Later definitions win: incremental updates append objects.
+                entries.insert(
+                    number,
+                    XrefEntry::InUse {
+                        offset: header_start,
+                        generation,
+                    },
+                );
             }
         }
         entries
@@ -1101,5 +1140,54 @@ mod tests {
             ..info
         };
         assert!(restricted.permission_flags().is_empty());
+    }
+    #[test]
+    fn recovers_from_wrong_xref_offsets() {
+        let base = String::from_utf8(build_minimal_pdf()).expect("utf8");
+        let corrupted = base
+            .lines()
+            .map(|line| {
+                if line.ends_with(" 00000 n ") && line.starts_with(char::is_numeric) {
+                    format!("0000009999{}", &line[10..])
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let doc = Document::open(corrupted.into_bytes()).expect("recovered");
+        let pages = doc.pages().expect("pages");
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].contents[0], b"0 0 10 10 re\n");
+    }
+
+    #[test]
+    fn falls_back_to_scanned_catalog_when_root_is_wrong() {
+        // Same objects as the minimal PDF, plus a decoy object 5 with /Info and
+        // a trailer whose /Root points at the decoy.
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".to_vec(),
+            b"<< /Producer (decoy) >>".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(b"trailer\n<< /Size 5 /Root 4 0 R >>\nstartxref\n");
+        pdf.extend_from_slice(format!("{xref_offset}\n%%EOF\n").as_bytes());
+        let doc = Document::open(pdf).expect("recovered catalog");
+        let pages = doc.pages().expect("pages");
+        assert_eq!(pages.len(), 1);
     }
 }

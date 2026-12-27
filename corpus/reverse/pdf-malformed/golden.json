@@ -1,0 +1,23 @@
+{
+  "missing-xref.pdf": {
+    "text": "Malformed recovery"
+  },
+  "wrong-xref-offsets.pdf": {
+    "text": "Malformed recovery"
+  },
+  "wrong-length.pdf": {
+    "text": "Malformed recovery"
+  },
+  "missing-endobj.pdf": {
+    "text": "Malformed recovery"
+  },
+  "truncated-tail.pdf": {
+    "text": "Malformed recovery"
+  },
+  "no-trailer.pdf": {
+    "text": "Malformed recovery"
+  },
+  "bad-startxref.pdf": {
+    "text": "Malformed recovery"
+  }
+}

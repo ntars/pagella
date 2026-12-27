@@ -9,7 +9,7 @@
 | Suite | 指标 | 分数 | 门禁 |
 |---|---|---|---|
 | `smoke` | pass_rate | 1.00 (5/5) | 必须 1.00 |
-| `pdf-render` | pass_rate | 0.9701 (65/67) | 2 例为预期加密/畸形 |
+| `pdf-render` | pass_rate | 0.9851 (66/67) | 1 例为预期加密（需口令）；畸形 PDF 已可恢复 |
 | `pdf-render` | SSIM vs self-frozen baseline | 0.999+（自研基线） | ≥ 0.999 |
 | `typeset` | pass_rate | 1.00 (108/108) | 结构/几何断言 |
 | `ocr` | pass_rate | 1.00 (5/5) | 指标与吞吐断言 |

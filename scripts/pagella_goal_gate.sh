@@ -33,7 +33,8 @@ fi
 echo "=== U4: Reverse suite ==="
 if cargo test -p pagella-pdf >/tmp/gg_pdf.log 2>&1 && grep -q 'test result: ok' /tmp/gg_pdf.log \
     && cargo run -q -p pagella-cli -- reverse inspect corpus/cn/caj/caj-001.caj >/tmp/gg_reverse.log 2>&1 \
-    && cargo run -q -p pagella-cli -- oracle run --suite reverse --json >/tmp/gg_reverse_oracle.log 2>&1; then
+    && cargo run -q -p pagella-cli -- oracle run --suite reverse --json >/tmp/gg_reverse_oracle.log 2>&1 \
+    && python3 scripts/verify_reverse_pdf_malformed.py >/tmp/gg_malformed.log 2>&1; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
