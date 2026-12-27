@@ -2801,7 +2801,9 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             "docx", "doc", "epub", "ofd", "xlsx", "pptx", "ppt", "uof", "wps", "et", "dps", "ceb",
             "cebx", "sep", "xls", "caj", "kdh", "txt", "gb18030", "gbk", "json", "pdf",
         ];
-        const OUTPUTS: &[&str] = &["pdf", "docx", "pptx", "epub", "ofd", "uof"];
+        const OUTPUTS: &[&str] = &[
+            "pdf", "docx", "pptx", "epub", "ofd", "uof", "wps", "et", "dps",
+        ];
         if json {
             let payload = serde_json::json!({
                 "schema": "pagella.convert-matrix/v1",
@@ -2963,10 +2965,15 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
     if Path::new(&output)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("uof"))
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "uof" | "wps" | "et" | "dps"
+            )
+        })
     {
         let uof = pagella_wps::ir_to_uof(&ir)
-            .map_err(|error| CliError::Runtime(format!("UOF writing failed: {error}")))?;
+            .map_err(|error| CliError::Runtime(format!("UOF/WPS writing failed: {error}")))?;
         fs::write(&output, uof)
             .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
         return Ok(EXIT_SUCCESS);

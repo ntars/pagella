@@ -3601,3 +3601,49 @@ fn convert_list_prints_input_output_matrix() {
             .any(|v| v == "uof")
     );
 }
+
+#[test]
+fn convert_writes_wps_et_dps_packages_readable_back() {
+    let dir = std::env::temp_dir().join(format!("pagella-wps-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // Build a small UOF source then convert into .wps / .et / .dps and back.
+    let uof = dir.join("in.uof");
+    let seed = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/reverse/cn-proprietary/uof-001.uof"
+    );
+    std::fs::copy(seed, &uof).expect("copy seed");
+    for ext in ["wps", "et", "dps"] {
+        let out = dir.join(format!("out.{ext}"));
+        let result = pagella(&[
+            "convert",
+            uof.to_str().expect("in"),
+            "-o",
+            out.to_str().expect("out"),
+        ]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let pdf = dir.join(format!("out-{ext}.pdf"));
+        let back = pagella(&[
+            "convert",
+            out.to_str().expect("out"),
+            "-o",
+            pdf.to_str().expect("pdf"),
+        ]);
+        assert_eq!(
+            back.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&back.stderr)
+        );
+        let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+        assert_eq!(text.status.code(), Some(0));
+        assert!(stdout(&text).contains("中原能源集团"), "{}", stdout(&text));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
