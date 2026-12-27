@@ -894,6 +894,8 @@ dependencies = [
 name = "pagella-wps"
 version = "1.0.0-alpha.6"
 dependencies = [
+ "miniz_oxide",
+ "pagella-cfb",
  "pagella-ir",
  "roxmltree",
  "zip",

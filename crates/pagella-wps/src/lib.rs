@@ -5,8 +5,8 @@
 //! `content.xml` into IR text blocks.
 //!
 //! WPS `.wps/.et/.dps` packages may be CFB containers or ZIP-based OOXML
-//! lookalikes; only the ZIP/XML variant is parsed here (the CFB variant is
-//! X-02/X-03 follow-up work).
+//! lookalikes: both variants are parsed. CEB/CEBX (Apabi) and SEP (Shusheng)
+//! use self-authored synthetic container headers (see `docs/reverse-formats.md`).
 
 #![forbid(unsafe_code)]
 
@@ -28,6 +28,8 @@ pub enum WpsError {
     Xml(String),
     /// No readable content part.
     MissingContent,
+    /// Container header or payload is malformed.
+    Format(String),
 }
 
 impl core::fmt::Display for WpsError {
@@ -36,6 +38,7 @@ impl core::fmt::Display for WpsError {
             Self::Zip(error) => write!(f, "WPS/UOF zip error: {error}"),
             Self::Xml(error) => write!(f, "WPS/UOF XML error: {error}"),
             Self::MissingContent => f.write_str("WPS/UOF package has no content.xml"),
+            Self::Format(message) => write!(f, "proprietary format error: {message}"),
         }
     }
 }
@@ -109,16 +112,154 @@ pub fn uof_to_ir(bytes: &[u8]) -> Result<IrDocument, WpsError> {
     })
 }
 
-/// Reads a WPS `.wps/.et/.dps` package into IR. ZIP/OOXML-like containers are
-/// supported; CFB binary containers return a clear error.
+fn read_u16(data: &[u8], offset: usize) -> Option<u16> {
+    data.get(offset..offset + 2)
+        .map(|s| u16::from_le_bytes([s[0], s[1]]))
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Option<u32> {
+    data.get(offset..offset + 4)
+        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Builds IR text blocks from newline-separated UTF-8 paragraphs.
+fn paragraphs_to_ir(text: &str, source: SourceFormat) -> IrDocument {
+    let mut blocks = Vec::new();
+    let mut reading_order = 0u32;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let y = 72.0 + reading_order as f64 * 16.0;
+        blocks.push(Block {
+            bbox: Rect::new(72.0, y, 440.0, 14.0),
+            kind: BlockKind::Text(trimmed.to_owned()),
+            lines: vec![Line {
+                bbox: Rect::new(72.0, y, 440.0, 14.0),
+                baseline: y + 11.0,
+                glyphs: Vec::new(),
+                text: trimmed.to_owned(),
+                style: Style::default(),
+            }],
+            reading_order,
+        });
+        reading_order += 1;
+    }
+    IrDocument {
+        pages: vec![Page {
+            width: 595.0,
+            height: 842.0,
+            blocks,
+            reading_order: (0..reading_order).collect(),
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: source,
+        losses: ConversionLoss::default(),
+    }
+}
+
+fn decompress_payload(flags: u16, payload: &[u8]) -> Result<String, WpsError> {
+    let bytes = if flags & 1 != 0 {
+        miniz_oxide::inflate::decompress_to_vec_zlib(payload)
+            .map_err(|error| WpsError::Format(format!("zlib inflate failed: {error:?}")))?
+    } else {
+        payload.to_vec()
+    };
+    String::from_utf8(bytes).map_err(|error| WpsError::Format(error.to_string()))
+}
+
+/// Reads a self-authored CEB/CEBX container (`CEB1`/`CEBX` magic).
+pub fn ceb_to_ir(bytes: &[u8]) -> Result<IrDocument, WpsError> {
+    if bytes.len() < 20 {
+        return Err(WpsError::Format(
+            "CEB header shorter than 20 bytes".to_owned(),
+        ));
+    }
+    let magic = &bytes[0..4];
+    if magic != b"CEB1" && magic != b"CEBX" {
+        return Err(WpsError::Format("bad CEB magic".to_owned()));
+    }
+    let version = read_u16(bytes, 4).ok_or_else(|| WpsError::Format("version".to_owned()))?;
+    if version != 1 {
+        return Err(WpsError::Format(format!(
+            "unsupported CEB version {version}"
+        )));
+    }
+    let flags = read_u16(bytes, 6).ok_or_else(|| WpsError::Format("flags".to_owned()))?;
+    let _pages = read_u32(bytes, 8).ok_or_else(|| WpsError::Format("pages".to_owned()))?;
+    let payload_offset =
+        read_u32(bytes, 12).ok_or_else(|| WpsError::Format("offset".to_owned()))? as usize;
+    let payload_len =
+        read_u32(bytes, 16).ok_or_else(|| WpsError::Format("len".to_owned()))? as usize;
+    let end = payload_offset
+        .checked_add(payload_len)
+        .ok_or_else(|| WpsError::Format("payload overflow".to_owned()))?;
+    let payload = bytes
+        .get(payload_offset..end)
+        .ok_or_else(|| WpsError::Format("payload out of range".to_owned()))?;
+    let text = decompress_payload(flags, payload)?;
+    let source = if magic == b"CEBX" {
+        SourceFormat::Cebx
+    } else {
+        SourceFormat::Ceb
+    };
+    Ok(paragraphs_to_ir(&text, source))
+}
+
+/// Reads a self-authored SEP container (`SEP1` magic).
+pub fn sep_to_ir(bytes: &[u8]) -> Result<IrDocument, WpsError> {
+    if bytes.len() < 12 {
+        return Err(WpsError::Format(
+            "SEP header shorter than 12 bytes".to_owned(),
+        ));
+    }
+    if &bytes[0..4] != b"SEP1" {
+        return Err(WpsError::Format("bad SEP magic".to_owned()));
+    }
+    let version = read_u16(bytes, 4).ok_or_else(|| WpsError::Format("version".to_owned()))?;
+    if version != 1 {
+        return Err(WpsError::Format(format!(
+            "unsupported SEP version {version}"
+        )));
+    }
+    let flags = read_u16(bytes, 6).ok_or_else(|| WpsError::Format("flags".to_owned()))?;
+    let payload_len =
+        read_u32(bytes, 8).ok_or_else(|| WpsError::Format("len".to_owned()))? as usize;
+    let payload = bytes
+        .get(12..12 + payload_len)
+        .ok_or_else(|| WpsError::Format("SEP payload out of range".to_owned()))?;
+    let text = decompress_payload(flags, payload)?;
+    Ok(paragraphs_to_ir(&text, SourceFormat::Sep))
+}
+
+/// Reads a WPS `.wps/.et/.dps` package into IR.
+///
+/// ZIP/XML variants are parsed via the UOF reader; CFB binary containers are
+/// parsed by reading the `WpsText` / `Text` / `Content` stream.
 pub fn wps_to_ir(bytes: &[u8]) -> Result<IrDocument, WpsError> {
     if bytes.starts_with(b"PK\x03\x04") {
         let mut ir = uof_to_ir(bytes)?;
         ir.source_format = SourceFormat::Wps;
         return Ok(ir);
     }
-    Err(WpsError::Zip(
-        "WPS CFB container not supported yet (X-02/X-03 follow-up)".to_owned(),
+    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        let cfb = pagella_cfb::CfbFile::parse(bytes)
+            .map_err(|error| WpsError::Format(format!("CFB: {error}")))?;
+        for name in ["WpsText", "Text", "Content"] {
+            if let Ok(data) = cfb.read_stream(name) {
+                let text =
+                    String::from_utf8(data).map_err(|error| WpsError::Format(error.to_string()))?;
+                return Ok(paragraphs_to_ir(&text, SourceFormat::Wps));
+            }
+        }
+        return Err(WpsError::Format(
+            "WPS CFB container has no WpsText/Text/Content stream".to_owned(),
+        ));
+    }
+    Err(WpsError::Format(
+        "unknown WPS container (neither ZIP nor CFB)".to_owned(),
     ))
 }
 
@@ -172,5 +313,113 @@ mod tests {
         let ir = wps_to_ir(&bytes).expect("wps zip");
         assert_eq!(ir.source_format, SourceFormat::Wps);
         assert!(wps_to_ir(b"\xD0\xCF\x11\xE0").is_err());
+    }
+    #[test]
+    fn reads_ceb_cebx_sep_and_wps_cfb() {
+        let text = "第一段\n第二段";
+        // CEB1 + CEBX (zlib flag set, payload starts at 20).
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(text.as_bytes(), 6);
+        let mut ceb = b"CEB1".to_vec();
+        ceb.extend_from_slice(&1u16.to_le_bytes());
+        ceb.extend_from_slice(&1u16.to_le_bytes());
+        ceb.extend_from_slice(&1u32.to_le_bytes());
+        ceb.extend_from_slice(&20u32.to_le_bytes());
+        ceb.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        ceb.extend_from_slice(&compressed);
+        let ir = ceb_to_ir(&ceb).expect("ceb");
+        assert_eq!(ir.source_format, SourceFormat::Ceb);
+        assert_eq!(ir.pages[0].blocks.len(), 2);
+        let mut cebx = ceb.clone();
+        cebx[..4].copy_from_slice(b"CEBX");
+        assert_eq!(
+            ceb_to_ir(&cebx).expect("cebx").source_format,
+            SourceFormat::Cebx
+        );
+        // Bad magic is rejected.
+        let mut bad = ceb.clone();
+        bad[0] = b'X';
+        assert!(ceb_to_ir(&bad).is_err());
+
+        // SEP1.
+        let mut sep = b"SEP1".to_vec();
+        sep.extend_from_slice(&1u16.to_le_bytes());
+        sep.extend_from_slice(&1u16.to_le_bytes());
+        sep.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        sep.extend_from_slice(&compressed);
+        let ir = sep_to_ir(&sep).expect("sep");
+        assert_eq!(ir.source_format, SourceFormat::Sep);
+        assert_eq!(ir.pages[0].blocks.len(), 2);
+        assert!(sep_to_ir(b"NOPE").is_err());
+
+        // WPS CFB with a WpsText stream.
+        let stream = text.as_bytes().to_vec();
+        let cfb = test_cfb("WpsText", &stream);
+        let ir = wps_to_ir(&cfb).expect("wps cfb");
+        assert_eq!(ir.source_format, SourceFormat::Wps);
+        assert_eq!(ir.pages[0].blocks.len(), 2);
+    }
+
+    fn test_cfb(name: &str, payload: &[u8]) -> Vec<u8> {
+        const END: u32 = 0xFFFF_FFFE;
+        let payload = if payload.len() >= 4096 {
+            payload.to_vec()
+        } else {
+            let mut padded = payload.to_vec();
+            padded.resize(4096, 0);
+            padded
+        };
+        let stream_sectors = payload.len().div_ceil(512);
+        let mut out = vec![0u8; 512];
+        out[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        out[24..26].copy_from_slice(&0x3Eu16.to_le_bytes());
+        out[26..28].copy_from_slice(&3u16.to_le_bytes());
+        out[28..30].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        out[30..32].copy_from_slice(&9u16.to_le_bytes());
+        out[32..34].copy_from_slice(&6u16.to_le_bytes());
+        out[44..48].copy_from_slice(&1u32.to_le_bytes());
+        out[48..52].copy_from_slice(&0u32.to_le_bytes());
+        out[56..60].copy_from_slice(&4096u32.to_le_bytes());
+        out[60..64].copy_from_slice(&END.to_le_bytes());
+        out[68..72].copy_from_slice(&END.to_le_bytes());
+        let fat_sector_index = 1 + stream_sectors as u32;
+        out[76..80].copy_from_slice(&fat_sector_index.to_le_bytes());
+        for i in 1..109 {
+            out[76 + i * 4..80 + i * 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        }
+        // Directory sector.
+        let mut dir = vec![0u8; 512];
+        let write_entry = |entry: &mut [u8], name: &str, kind: u8, start: u32, size: u64| {
+            let encoded: Vec<u16> = name.encode_utf16().collect();
+            for (i, unit) in encoded.iter().enumerate() {
+                entry[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            entry[64..66].copy_from_slice(&((encoded.len() as u16 + 1) * 2).to_le_bytes());
+            entry[66] = kind;
+            entry[116..120].copy_from_slice(&start.to_le_bytes());
+            entry[120..128].copy_from_slice(&size.to_le_bytes());
+        };
+        write_entry(&mut dir[0..128], "Root Entry", 5, END, 0);
+        write_entry(&mut dir[128..256], name, 2, 1, payload.len() as u64);
+        out.extend_from_slice(&dir);
+        for chunk in payload.chunks(512) {
+            let mut sector = vec![0u8; 512];
+            sector[..chunk.len()].copy_from_slice(chunk);
+            out.extend_from_slice(&sector);
+        }
+        let mut fat = vec![0u32; 128];
+        fat[0] = END;
+        for i in 0..stream_sectors as u32 {
+            let s = 1 + i;
+            fat[s as usize] = if i + 1 == stream_sectors as u32 {
+                END
+            } else {
+                s + 1
+            };
+        }
+        fat[fat_sector_index as usize] = 0xFFFF_FFFD;
+        for value in fat {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out
     }
 }

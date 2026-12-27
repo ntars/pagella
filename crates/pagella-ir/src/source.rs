@@ -42,6 +42,12 @@ pub enum SourceFormat {
     Dps,
     /// Unified Office Format (`.uof`).
     Uof,
+    /// Founder Apabi CEB (`.ceb`).
+    Ceb,
+    /// Founder Apabi CEBX (`.cebx`).
+    Cebx,
+    /// Shusheng SEP (`.sep`).
+    Sep,
     /// Plain Markdown (`.md`).
     Md,
     /// HTML/XHTML (`.html`/`.xhtml`).
@@ -73,6 +79,9 @@ impl SourceFormat {
             Self::Et => "et",
             Self::Dps => "dps",
             Self::Uof => "uof",
+            Self::Ceb => "ceb",
+            Self::Cebx => "cebx",
+            Self::Sep => "sep",
             Self::Md => "md",
             Self::Html => "html",
             Self::Txt => "txt",

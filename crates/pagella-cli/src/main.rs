@@ -2843,6 +2843,17 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("CAJ conversion failed: {error}")))?;
             (ir, std::collections::HashMap::new())
         }
+        "ceb" | "cebx" => {
+            let ir = pagella_wps::ceb_to_ir(&bytes).map_err(|error| {
+                CliError::Runtime(format!("CEB/CEBX conversion failed: {error}"))
+            })?;
+            (ir, std::collections::HashMap::new())
+        }
+        "sep" => {
+            let ir = pagella_wps::sep_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("SEP conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
         "wps" | "et" | "dps" => {
             let ir = pagella_wps::wps_to_ir(&bytes)
                 .map_err(|error| CliError::Runtime(format!("WPS conversion failed: {error}")))?;
@@ -2890,7 +2901,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         }
         other => {
             return Err(CliError::Usage(format!(
-                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, xls, caj, kdh, txt, gb18030, gbk, json, or pdf)"
+                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, ceb, cebx, sep, xls, caj, kdh, txt, gb18030, gbk, json, or pdf)"
             )));
         }
     };
