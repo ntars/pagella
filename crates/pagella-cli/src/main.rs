@@ -2388,6 +2388,19 @@ fn ocr_pages_from_scanned_pdf_bytes(
     Ok(output)
 }
 
+fn ocr_pages_text(pages: &[pagella_understand::OcrPage]) -> String {
+    let mut out = String::new();
+    for page in pages {
+        for block in &page.blocks {
+            for line in &block.lines {
+                out.push_str(&line.text);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
 fn run_ocr(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
@@ -3099,8 +3112,23 @@ fn run_invoice(args: &[String]) -> Result<u8, CliError> {
         ));
     };
     let data = fs::read(path).map_err(|error| CliError::Runtime(format!("{path}: {error}")))?;
-    let fields = pagella_invoice::extract(&data)
-        .map_err(|error| CliError::Runtime(format!("invoice extraction failed: {error}")))?;
+    let fields = if data.starts_with(b"\x89PNG") {
+        let (width, height, rgb) = pagella_render::png::decode_rgb(&data)
+            .ok_or_else(|| CliError::Runtime("invalid PNG image".to_owned()))?;
+        let pages = ocr_pages_from_rgb(&rgb, width, height, false);
+        pagella_invoice::extract_from_text(&ocr_pages_text(&pages))
+    } else if data.starts_with(b"%PDF-") {
+        let text_pages = ocr_pages_from_pdf_bytes(&data)?;
+        let pages = if text_pages.iter().all(|page| page.blocks.is_empty()) {
+            ocr_pages_from_scanned_pdf_bytes(&data, false)?
+        } else {
+            text_pages
+        };
+        pagella_invoice::extract_from_text(&ocr_pages_text(&pages))
+    } else {
+        pagella_invoice::extract(&data)
+            .map_err(|error| CliError::Runtime(format!("invoice extraction failed: {error}")))?
+    };
     let json = fields.to_json();
     if args.iter().any(|a| a == "--json") {
         println!(

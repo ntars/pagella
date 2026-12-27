@@ -24,3 +24,11 @@
 `pagella_understand::ocr_engine::detect_red_seals(rgb, w, h)` 用「红色主导（R≥150 且 R−max(G,B)>40）」像素做连通域标记，
 返回面积 ≥20px 的红章外接框；CLI `ocr` 将其作为 `OcrBlockKind::Image { resource: Some("seal"), alt: Some("red seal") }` 附在页面块末尾，
 在 `pagella.ocr/v1` JSON 中表现为 `{"kind":"image","alt":"red seal"}`。
+
+
+## 扫描发票 → 字段抽取（K-07）
+
+- `pagella_invoice::extract_from_text(text)` 解析 OCR 输出文本中的 `label：value` 行（发票号码/代码/日期/购买方/销售方/金额/税额/价税合计/校验码）。
+- CLI `pagella invoice extract <png|pdf|xml|ofd> --json`：PNG 与无文本层 PDF 先走模板 OCR 再抽取字段。
+- 语料：`scripts/gen_cn_ocr_invoice.py` 生成 `corpus/cn/ocr/invoice-00{1,2}.{png,pdf}` + `invoice_golden.json`；
+  `scripts/verify_cn_ocr_invoice.py` 校验 2 页 × 2 路径，0 failures。

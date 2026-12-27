@@ -17,6 +17,12 @@ OUT = ROOT / "crates" / "pagella-understand" / "src" / "ocr_engine" / "charset.r
 def main() -> None:
     chars = set(chr(c) for c in range(0x20, 0x7F))
     chars.update("，。、；：？！（）《》「」『』【】…—〇")
+    # Invoice / license / official-document field labels (K-04 / K-07).
+    chars.update(
+        "发票号码开票日期购买方销售名称金额税额价税合计校验码代码税率机器编号收款人复核"
+        "电子普通增值税专用企业纳税人识别地址电话开户行账号单位数量单价规格型号货物应税"
+        "证件类别有效期至发证机关住址法定代表人注册资本经营范围统一社会信用"
+    )
     for path in glob.glob(str(ROOT / "corpus" / "oracle" / "*.json")):
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         items = data if isinstance(data, list) else [data]

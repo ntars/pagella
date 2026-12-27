@@ -34,6 +34,10 @@ def cer(reference: str, hypothesis: str) -> float:
     return prev[m] / n
 
 
+def strip_images(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.strip().startswith("!["))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bulk-limit", type=int, default=50)
@@ -54,7 +58,7 @@ def main() -> int:
                     print(f"FAIL {case_id}.{ext}: {proc.stderr.strip()}")
                     failed += 1
                     continue
-                got = "".join("".join(out.read_text(encoding="utf-8").splitlines()).split())
+                got = "".join(strip_images(out.read_text(encoding="utf-8")).split())
                 err = round(cer(ref, got) * len(ref))
                 total_ref += len(ref)
                 total_err += err
@@ -74,7 +78,7 @@ def main() -> int:
                 print(f"FAIL {case_id}: {proc.stderr.strip()}")
                 failed += 1
                 continue
-            got = "".join("".join(out.read_text(encoding="utf-8").splitlines()).split())
+            got = "".join(strip_images(out.read_text(encoding="utf-8")).split())
             err = round(cer(ref, got) * len(ref))
             total_ref += len(ref)
             total_err += err
@@ -99,7 +103,7 @@ def main() -> int:
                     print(f"FAIL {cid}: {proc.stderr.strip()}")
                     failed += 1
                     continue
-                got = "".join("".join(out.read_text(encoding="utf-8").splitlines()).split())
+                got = "".join(strip_images(out.read_text(encoding="utf-8")).split())
                 err = round(cer(ref, got) * len(ref))
                 total_ref += len(ref)
                 total_err += err

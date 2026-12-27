@@ -3490,3 +3490,24 @@ fn edit_reflow_wrap_splits_replacement_over_lines() {
     assert!(lines >= 2, "expected wrapped lines, got {lines}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn invoice_extract_reads_scanned_png_and_pdf() {
+    for ext in ["png", "pdf"] {
+        let src = format!(
+            "{}/../../corpus/cn/ocr/invoice-001.{ext}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let result = pagella(&["invoice", "extract", &src, "--json"]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_str(stdout(&result).trim()).expect("json");
+        assert_eq!(value["number"], "25112000000012345678");
+        assert_eq!(value["buyer"], "华信科技有限公司");
+        assert_eq!(value["total"], "113.00");
+    }
+}

@@ -162,6 +162,40 @@ pub fn extract_from_ofd(bytes: &[u8]) -> Result<InvoiceFields, InvoiceError> {
     })
 }
 
+/// Extracts invoice fields from plain OCR/printed text containing
+/// `label：value` lines (K-07 scanned invoice path).
+#[must_use]
+pub fn extract_from_text(text: &str) -> InvoiceFields {
+    let pairs: [(&str, &[&str]); 9] = [
+        ("number", &["发票号码", "发票号码:"]),
+        ("code", &["发票代码", "发票代码:"]),
+        ("date", &["开票日期", "开票日期:"]),
+        ("buyer", &["购买方名称", "购买方名称:"]),
+        ("seller", &["销售方名称", "销售方名称:"]),
+        ("amount", &["合计金额", "金额"]),
+        ("tax", &["合计税额", "税额"]),
+        ("total", &["价税合计", "价税合计:"]),
+        ("check_code", &["校验码", "校验码:"]),
+    ];
+    let mut map: BTreeMap<&str, String> = BTreeMap::new();
+    for (key, labels) in pairs {
+        if let Some(value) = find_label_value(text, labels) {
+            map.insert(key, value);
+        }
+    }
+    InvoiceFields {
+        number: map.remove("number").unwrap_or_default(),
+        code: map.remove("code").unwrap_or_default(),
+        date: map.remove("date").unwrap_or_default(),
+        buyer: map.remove("buyer").unwrap_or_default(),
+        seller: map.remove("seller").unwrap_or_default(),
+        amount: map.remove("amount").unwrap_or_default(),
+        tax: map.remove("tax").unwrap_or_default(),
+        total: map.remove("total").unwrap_or_default(),
+        check_code: map.remove("check_code").unwrap_or_default(),
+    }
+}
+
 /// Extracts invoice fields from XML or OFD bytes (auto-detected).
 pub fn extract(bytes: &[u8]) -> Result<InvoiceFields, InvoiceError> {
     if bytes.starts_with(b"PK\x03\x04") {
@@ -203,6 +237,16 @@ mod tests {
         let json = fields.to_json();
         assert_eq!(json["schema"], "pagella.invoice/v1");
         assert_eq!(json["number"], "25112000000012345678");
+    }
+
+    #[test]
+    fn extracts_fields_from_ocr_style_text() {
+        let text = "发票号码：25112000000012345678\n发票代码：011002400111\n开票日期：2026-12-01\n购买方名称：示例购买方\n销售方名称：示例销售方\n金额：100.00\n税额：13.00\n价税合计：113.00\n校验码：123456\n";
+        let fields = extract_from_text(text);
+        assert_eq!(fields.number, "25112000000012345678");
+        assert_eq!(fields.buyer, "示例购买方");
+        assert_eq!(fields.total, "113.00");
+        assert_eq!(fields.check_code, "123456");
     }
 
     #[test]
