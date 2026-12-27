@@ -20,6 +20,7 @@ ttf-parser.workspace = true
 sha2.workspace = true
 pagella-gm.workspace = true
 pagella-tsa.workspace = true
+p256.workspace = true
 
 [dev-dependencies]
 rand.workspace = true

@@ -52,7 +52,7 @@ pub fn sign_pdf_with_digest(
         private_key,
         visible,
         digest_algorithm,
-        false,
+        KeyKind::Rsa,
     )
 }
 
@@ -73,8 +73,35 @@ pub fn sign_pdf_pss_with_digest(
         private_key,
         visible,
         digest_algorithm,
-        true,
+        KeyKind::Pss,
     )
+}
+
+/// Signs a PDF with ECDSA P-256 (SHA-256 or SHA-512) CMS detached signature.
+///
+/// The private key is a PKCS#8 DER SEC1 EC private key; the certificate must
+/// carry the matching P-256 SPKI public key.
+pub fn sign_pdf_ecdsa_with_digest(
+    document: &Document,
+    certificate: &[u8],
+    private_key: &[u8],
+    visible: bool,
+    digest_algorithm: &str,
+) -> Result<Vec<u8>, WriteError> {
+    sign_pdf_inner(
+        document,
+        certificate,
+        private_key,
+        visible,
+        digest_algorithm,
+        KeyKind::Ecdsa,
+    )
+}
+
+enum KeyKind {
+    Rsa,
+    Pss,
+    Ecdsa,
 }
 
 fn sign_pdf_inner(
@@ -83,7 +110,7 @@ fn sign_pdf_inner(
     private_key: &[u8],
     visible: bool,
     digest_algorithm: &str,
-    pss: bool,
+    kind: KeyKind,
 ) -> Result<Vec<u8>, WriteError> {
     let algorithm = DigestAlgorithm::parse(digest_algorithm)?;
     if document.is_encrypted() || document.trailer.get("Encrypt").is_some() {
@@ -93,9 +120,26 @@ fn sign_pdf_inner(
     }
     let cert_der = decode_pem_or_der(certificate)?;
     let key_der = decode_pem_or_der(private_key)?;
-    let key = RsaPrivateKey::from_pkcs8_der(&key_der)
-        .or_else(|_| RsaPrivateKey::from_pkcs1_der(&key_der))
-        .map_err(|error| WriteError::Invalid(format!("invalid RSA private key: {error}")))?;
+    let material = match kind {
+        KeyKind::Rsa | KeyKind::Pss => {
+            let key = RsaPrivateKey::from_pkcs8_der(&key_der)
+                .or_else(|_| RsaPrivateKey::from_pkcs1_der(&key_der))
+                .map_err(|error| {
+                    WriteError::Invalid(format!("invalid RSA private key: {error}"))
+                })?;
+            KeyMaterial::Rsa {
+                key,
+                pss: matches!(kind, KeyKind::Pss),
+            }
+        }
+        KeyKind::Ecdsa => {
+            use p256::pkcs8::DecodePrivateKey;
+            let key = p256::ecdsa::SigningKey::from_pkcs8_der(&key_der).map_err(|error| {
+                WriteError::Invalid(format!("invalid P-256 private key: {error}"))
+            })?;
+            KeyMaterial::Ecdsa { key }
+        }
+    };
     let (issuer_raw, serial_raw) = certificate_issuer_and_serial(&cert_der)?;
 
     let pages = document.pages_with_refs()?;
@@ -247,11 +291,10 @@ fn sign_pdf_inner(
             document,
             &updates,
             &cert_der,
-            &key,
+            &material,
             &issuer_raw,
             &serial_raw,
             algorithm,
-            pss,
         );
     } else {
         field_dict.insert(
@@ -291,11 +334,10 @@ fn sign_pdf_inner(
         document,
         &updates,
         &cert_der,
-        &key,
+        &material,
         &issuer_raw,
         &serial_raw,
         algorithm,
-        pss,
     )
 }
 
@@ -304,11 +346,10 @@ fn finalize_signed(
     document: &Document,
     updates: &[ObjectUpdate],
     cert_der: &[u8],
-    key: &RsaPrivateKey,
+    material: &KeyMaterial,
     issuer_raw: &[u8],
     serial_raw: &[u8],
     algorithm: DigestAlgorithm,
-    pss: bool,
 ) -> Result<Vec<u8>, WriteError> {
     let mut bytes = incremental_save(document, updates, &Dict::new())?;
     let hex_marker = format!(
@@ -374,8 +415,8 @@ fn finalize_signed(
     signed_data.extend_from_slice(&bytes[..contents_start]);
     signed_data.extend_from_slice(&bytes[contents_end..]);
     let digest = algorithm.digest(&signed_data);
-    let cms = build_cms_with_digest(
-        cert_der, key, issuer_raw, serial_raw, &digest, algorithm, pss,
+    let cms = build_cms_with_material(
+        cert_der, material, issuer_raw, serial_raw, &digest, algorithm,
     )?;
     let mut hex = Vec::with_capacity(cms.len() * 2);
     for byte in &cms {
@@ -402,25 +443,32 @@ fn build_cms(
     serial_raw: &[u8],
     pdf_digest: &[u8; 32],
 ) -> Result<Vec<u8>, WriteError> {
-    build_cms_with_digest(
+    build_cms_with_material(
         cert_der,
-        key,
+        &KeyMaterial::Rsa {
+            key: key.clone(),
+            pss: false,
+        },
         issuer_raw,
         serial_raw,
         pdf_digest,
         DigestAlgorithm::Sha256,
-        false,
     )
 }
 
-fn build_cms_with_digest(
+#[allow(clippy::large_enum_variant)]
+enum KeyMaterial {
+    Rsa { key: RsaPrivateKey, pss: bool },
+    Ecdsa { key: p256::ecdsa::SigningKey },
+}
+
+fn build_cms_with_material(
     cert_der: &[u8],
-    key: &RsaPrivateKey,
+    material: &KeyMaterial,
     issuer_raw: &[u8],
     serial_raw: &[u8],
     pdf_digest: &[u8],
     algorithm: DigestAlgorithm,
-    pss: bool,
 ) -> Result<Vec<u8>, WriteError> {
     let digest_alg = algorithm.algorithm_identifier();
     let content_type = der_seq(&[
@@ -448,15 +496,28 @@ fn build_cms_with_digest(
     let attrs_content = concat(&attributes);
     let signed_attrs_set = der_tlv(0x31, &attrs_content);
     let signed_attrs_field = der_tlv(0xa0, &attrs_content);
-    let signature = algorithm.sign(key, &signed_attrs_set, pss);
+    let signature = match material {
+        KeyMaterial::Rsa { key, pss } => algorithm.sign(key, &signed_attrs_set, *pss),
+        KeyMaterial::Ecdsa { key } => {
+            use p256::ecdsa::signature::Signer;
+            let signature: p256::ecdsa::Signature = key.sign(&signed_attrs_set);
+            signature.to_der().as_bytes().to_vec()
+        }
+    };
     let issuer_and_serial = der_seq(&[issuer_raw.to_vec(), serial_raw.to_vec()]);
-    let rsa_algorithm = signature_algorithm_identifier(algorithm, pss);
+    let signing_algorithm = match material {
+        KeyMaterial::Rsa { pss, .. } => signature_algorithm_identifier(algorithm, *pss),
+        KeyMaterial::Ecdsa { .. } => der_seq(&[der_oid(match algorithm {
+            DigestAlgorithm::Sha256 => OID_ECDSA_SHA256,
+            DigestAlgorithm::Sha512 => OID_ECDSA_SHA512,
+        })]),
+    };
     let signer_info = der_seq(&[
         der_integer(1),
         issuer_and_serial,
         digest_alg.clone(),
         signed_attrs_field,
-        rsa_algorithm,
+        signing_algorithm,
         der_octet(&signature),
     ]);
     let encap_content_info = der_seq(&[der_oid(&[
@@ -688,6 +749,8 @@ const OID_SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01
 const OID_SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 const OID_RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a];
+const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+const OID_ECDSA_SHA512: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 const OID_MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08];
 const OID_MESSAGE_DIGEST: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
 
@@ -757,9 +820,12 @@ pub(crate) fn verify_cms_detached(cms: &[u8], signed_data: &[u8]) -> Result<(), 
         None
     } else if signature_oid == OID_RSA_PSS {
         Some(parse_pss_salt_length(&signature_alg_fields, algorithm)?)
+    } else if signature_oid == OID_ECDSA_SHA256 || signature_oid == OID_ECDSA_SHA512 {
+        None
     } else {
         return Err(invalid("unsupported CMS signature algorithm".to_owned()));
     };
+    let is_ecdsa = signature_oid == OID_ECDSA_SHA256 || signature_oid == OID_ECDSA_SHA512;
     let signed_attrs_field = signer_fields
         .iter()
         .find(|child| child.0 == 0xa0)
@@ -805,6 +871,22 @@ pub(crate) fn verify_cms_detached(cms: &[u8], signed_data: &[u8]) -> Result<(), 
     }
 
     let spki = certificate_spki(cert_raw)?;
+    if is_ecdsa {
+        use p256::ecdsa::signature::Verifier;
+        // SPKI SubjectPublicKey BIT STRING ends with the uncompressed SEC1 point.
+        let point = spki
+            .windows(65)
+            .last()
+            .ok_or_else(|| invalid("invalid P-256 SPKI public key".to_owned()))?;
+        let verifying_key = p256::ecdsa::VerifyingKey::from_sec1_bytes(point)
+            .map_err(|error| invalid(format!("invalid P-256 public key: {error}")))?;
+        let signature = p256::ecdsa::Signature::from_der(&signature_bytes)
+            .map_err(|error| invalid(format!("invalid ECDSA DER signature: {error}")))?;
+        verifying_key
+            .verify(&verify_input, &signature)
+            .map_err(|error| invalid(format!("ECDSA signature verification failed: {error}")))?;
+        return Ok(());
+    }
     let public_key = RsaPublicKey::from_public_key_der(&spki)
         .map_err(|error| invalid(format!("invalid RSA public key: {error}")))?;
     algorithm.verify(public_key, &verify_input, &signature_bytes, pss_salt)?;

@@ -1824,12 +1824,17 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
     let mut digest = "sha256".to_owned();
     let mut pss = false;
     let mut gm = false;
+    let mut ecdsa = false;
     let mut timestamp: Option<String> = None;
     let mut password: Option<String> = None;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--ecdsa" => {
+                ecdsa = true;
+                index += 1;
+            }
             "--timestamp" => {
                 timestamp = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -1921,12 +1926,25 @@ fn run_sign(args: &[String]) -> Result<u8, CliError> {
     let key_data = fs::read(&private_key)
         .map_err(|error| CliError::Runtime(format!("{private_key}: {error}")))?;
     let signed = if gm {
-        if pss {
+        if pss || ecdsa {
             return Err(CliError::Usage(
-                "`--gm` cannot be combined with `--pss`".to_owned(),
+                "`--gm` cannot be combined with `--pss` or `--ecdsa`".to_owned(),
             ));
         }
         pagella_write::sign_pdf_gm(&document, &certificate_data, &key_data, visible)
+    } else if ecdsa {
+        if pss {
+            return Err(CliError::Usage(
+                "`--ecdsa` cannot be combined with `--pss`".to_owned(),
+            ));
+        }
+        pagella_write::sign_pdf_ecdsa_with_digest(
+            &document,
+            &certificate_data,
+            &key_data,
+            visible,
+            &digest,
+        )
     } else if pss {
         pagella_write::sign_pdf_pss_with_digest(
             &document,

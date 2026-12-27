@@ -157,7 +157,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "sign",
-        usage: "pagella sign <in.pdf> --cert <cert> --key <key> [--digest sha256|sha512] [--pss] [--gm] [--timestamp <resp.der>] [--password <pw>] -o <out.pdf>",
+        usage: "pagella sign <in.pdf> --cert <cert> --key <key> [--digest sha256|sha512] [--pss] [--gm] [--ecdsa] [--timestamp <resp.der>] [--password <pw>] -o <out.pdf>",
         summary: "Apply a PAdES digital signature.",
         milestone: "M2",
         options: &[

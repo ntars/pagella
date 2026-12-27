@@ -34,7 +34,10 @@ pub use from_ir::{
     ir_to_pdf, ir_to_pdf_vertical, ir_to_pdf_with_cff_font, ir_to_pdf_with_font,
     ir_to_pdf_with_font_and_images, ir_to_pdf_with_images,
 };
-pub use sign::{embed_timestamp_token, sign_pdf, sign_pdf_pss_with_digest, sign_pdf_with_digest};
+pub use sign::{
+    embed_timestamp_token, sign_pdf, sign_pdf_ecdsa_with_digest, sign_pdf_pss_with_digest,
+    sign_pdf_with_digest,
+};
 pub use sign_gm::sign_pdf_gm;
 pub use tagging::{TagOptions, tag_document_pdfua};
 pub use validate::{Severity, ValidationIssue, ValidationReport, validate_document};
