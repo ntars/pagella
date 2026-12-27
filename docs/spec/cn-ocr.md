@@ -15,5 +15,6 @@
 
 ## 自研语料与门禁
 - `corpus/cn/ocr/`：`scripts/gen_cn_ocr_corpus.py` 生成 20 页 PNG + 纯图像 PDF（无文本层，含扫描噪声与红章）+ `golden.json`。
-- `python3 scripts/verify_ocr_selfhosted.py`：20 页横排 × 2 路径 + 10 页竖排，CER 0.0006（门禁 ≤ 0.03）。
+- `python3 scripts/verify_ocr_selfhosted.py`：20 页横排 × 2 路径 + 10 页竖排 + 50 页 bulk 抽样，CER 0.0002（门禁 ≤ 0.03）；`--bulk-limit 0` 校验全部 500 页。
+- `corpus/cn/ocr/bulk/`：`scripts/gen_cn_ocr_bulk.py` 生成 500 页合成扫描页（行抖动 ±1px、扫描噪声、红章），`golden_bulk.json` 真值。
 - 限制：仅适用于自研模板字形；其他字体需相应模板集，模型推理（CRNN/CTC）列为后续工作。

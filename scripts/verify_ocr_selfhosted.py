@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import argparse
 import tempfile
 from pathlib import Path
 
@@ -34,6 +35,9 @@ def cer(reference: str, hypothesis: str) -> float:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bulk-limit", type=int, default=50)
+    args = parser.parse_args()
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     failed = 0
     total_ref = total_err = 0
@@ -77,8 +81,34 @@ def main() -> int:
             if cer(ref, got) > 0.03:
                 print(f"FAIL {case_id}: CER {cer(ref, got):.3f} got {got}")
                 failed += 1
+    bulk_dir = CORPUS / "bulk"
+    bulk_golden_path = bulk_dir / "golden_bulk.json"
+    bulk_checked = 0
+    if bulk_golden_path.exists() and args.bulk_limit != 0:
+        bulk_golden = json.loads(bulk_golden_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp2:
+            for cid, want in list(bulk_golden.items())[: args.bulk_limit]:
+                ref = "".join("".join(want["lines"]).split())
+                out = Path(tmp2) / f"{cid}.md"
+                proc = subprocess.run(
+                    [BIN, "ocr", str(bulk_dir / f"{cid}.png"), "-o", str(out)],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode != 0:
+                    print(f"FAIL {cid}: {proc.stderr.strip()}")
+                    failed += 1
+                    continue
+                got = "".join("".join(out.read_text(encoding="utf-8").splitlines()).split())
+                err = round(cer(ref, got) * len(ref))
+                total_ref += len(ref)
+                total_err += err
+                bulk_checked += 1
+                if cer(ref, got) > 0.03:
+                    print(f"FAIL {cid}: CER {cer(ref, got):.3f}")
+                    failed += 1
     overall = total_err / max(1, total_ref)
-    print(f"ocr verification: {len(golden)} horizontal + {len(vg)} vertical pages, CER {overall:.4f}, {failed} failures")
+    print(f"ocr verification: {len(golden)} horizontal + {len(vg)} vertical + {bulk_checked} bulk pages, CER {overall:.4f}, {failed} failures")
     return 1 if failed else 0
 
 
