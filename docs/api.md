@@ -89,6 +89,7 @@ Return value: process exit code `0` on success; metrics are written to stdout. T
 | `pagella-interop` | N×N format round-trip matrix | Working |
 | `pagella-invoice`, `pagella-license` | VAT e-invoice / e-license field extraction | Working |
 | `pagella-caj` | CAJ/KDH container reader (synthetic CAJ1 format) | Working |
+| `pagella-wasm` | WASM bindings: `version`, `text_extract`, `render_pdf_to_png_base64`, `validate_pdf` | Working |
 | `pagella-gm`, `pagella-tsa` | SM2/SM3/SM4, GM CMS, RFC 3161 time-stamps | Working |
 | `pagella-epub` | EPUB reader/writer | Working |
 | `pagella-typeset` | clreq, math typesetting, gongwen, ruby | Working |

@@ -16,6 +16,7 @@ members = [
     "crates/pagella-ppt",
     "crates/pagella-invoice",
     "crates/pagella-caj",
+    "crates/pagella-wasm",
     "crates/pagella-license",
     "crates/pagella-gm",
     "crates/pagella-tsa",
@@ -59,6 +60,7 @@ pagella-doc = { path = "crates/pagella-doc", version = "1.0.0-alpha.6" }
 pagella-ppt = { path = "crates/pagella-ppt", version = "1.0.0-alpha.6" }
 pagella-invoice = { path = "crates/pagella-invoice", version = "1.0.0-alpha.6" }
 pagella-caj = { path = "crates/pagella-caj", version = "1.0.0-alpha.6" }
+pagella-wasm = { path = "crates/pagella-wasm", version = "1.0.0-alpha.6" }
 pagella-license = { path = "crates/pagella-license", version = "1.0.0-alpha.6" }
 pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-alpha.6" }
 pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-alpha.6" }

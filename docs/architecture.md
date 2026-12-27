@@ -74,6 +74,7 @@ read (PDF / OFD / DOCX / EPUB / scans)
 | `pagella-invoice` | VAT e-invoice field extraction | K-04 |
 | `pagella-license` | electronic license field extraction | K-04 |
 | `pagella-caj` | synthetic CAJ/KDH container reader | K-04 / X-04 |
+| `pagella-wasm` | WASM bindings (text extract / render / validate) | W-15 |
 | `pagella-gm` | SM2/SM3/SM4 and GM CMS | K-03 |
 | `pagella-tsa` | RFC 3161 time-stamp structures | K-03 |
 | `pagella-epub` | EPUB reader / writer | M3 |

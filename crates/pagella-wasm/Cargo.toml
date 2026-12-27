@@ -1,0 +1,23 @@
+[package]
+name = "pagella-wasm"
+description = "WASM bindings for the pagella document engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+pagella-pdf.workspace = true
+pagella-render.workspace = true
+pagella-write.workspace = true
+pagella-typeset.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

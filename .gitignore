@@ -15,3 +15,6 @@ fuzz/target-cov
 .workbuddy/
 .env
 .env.*
+
+# Generated WASM package (rebuild with scripts/build_wasm.sh)
+examples/wasm/pkg/
