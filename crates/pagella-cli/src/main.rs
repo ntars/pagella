@@ -3599,6 +3599,7 @@ fn run_ofd(args: &[String]) -> Result<u8, CliError> {
             let mut output: Option<String> = None;
             let mut secret_hex: Option<String> = None;
             let mut sign_time = "2026-12-26T00:00:00Z".to_owned();
+            let mut seam = false;
             let mut index = 2usize;
             while index < args.len() {
                 match args[index].as_str() {
@@ -3613,6 +3614,10 @@ fn run_ofd(args: &[String]) -> Result<u8, CliError> {
                     "--time" => {
                         sign_time = option_value(args, index, "--time")?;
                         index += 2;
+                    }
+                    "--seam" => {
+                        seam = true;
+                        index += 1;
                     }
                     other => {
                         return Err(CliError::Usage(format!(
@@ -3636,8 +3641,12 @@ fn run_ofd(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("invalid SM2 secret: {error}")))?;
             let cert = pagella_gm::self_signed_certificate(&key, 1, "pagella")
                 .map_err(|error| CliError::Runtime(format!("certificate failed: {error}")))?;
-            let signed = pagella_ofd::sign_ofd(&data, &cert, &secret, &sign_time)
-                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let signed = if seam {
+                pagella_ofd::sign_ofd_seam(&data, &cert, &secret, &sign_time)
+            } else {
+                pagella_ofd::sign_ofd(&data, &cert, &secret, &sign_time)
+            }
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
             fs::write(&output, &signed)
                 .map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
             println!("signed {output} ({} bytes)", signed.len());

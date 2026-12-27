@@ -53,4 +53,5 @@
 
 - 算法来自公开标准 GB/T 32905 / 32907 / 32918 与 RFC 3161；未拷贝任何第三方实现代码。
 - 随机数来自 OS 熵源（`getrandom`，仅用于 SM2 随机数 k）。
-- 尚无 OFD 签章生成与骑缝章、TSA 证书链/本地 TSA、`corpus/cn/gm` 自研样本与黄金报告（K-03 后续）。
+- OFD 骑缝章 `pagella_ofd::sign_ofd_seam`（SM3 覆盖 Document.xml + 全部页面内容，`<ofd:Seam Pages=N>` 标记，`ofd sign --seam`）与 `verify_signatures` 校验（K-03/W-11）。
+- 尚无 TSA 证书链/本地 TSA、`corpus/cn/gm` 自研样本与黄金报告（K-03 后续）。

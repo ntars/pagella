@@ -390,7 +390,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ofd",
-        usage: "pagella ofd verify-sign <file.ofd> | pagella ofd sign <in.ofd> -o <out.ofd> --secret <hex>",
+        usage: "pagella ofd verify-sign <file.ofd> | pagella ofd sign <in.ofd> -o <out.ofd> --secret <hex> [--seam]",
         summary: "Sign and verify OFD packages with self-developed SM2/SM3.",
         milestone: "K-03",
         options: &[
@@ -399,8 +399,8 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Emit pagella.ofd-sign/v1 JSON report.",
             ),
             (
-                "sign <in.ofd> -o <out.ofd> --secret <hex>",
-                "Add an SM2 signature entry to an OFD package.",
+                "sign <in.ofd> -o <out.ofd> --secret <hex> [--seam]",
+                "Add an SM2 signature entry (or a cross-page seam seal with --seam) to an OFD package.",
             ),
         ],
     },

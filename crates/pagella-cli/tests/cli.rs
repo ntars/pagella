@@ -3131,6 +3131,29 @@ fn ofd_sign_and_verify_smoke() {
     assert_eq!(report["schema"], "pagella.ofd-sign/v1");
     assert_eq!(report["valid"], true);
     assert_eq!(report["signatures"][0]["status"], "Valid");
+    // Seam seal (骑缝章) via --seam signs Document.xml plus all pages.
+    let seam_signed = dir.join("seam.ofd");
+    let seam = pagella(&[
+        "ofd",
+        "sign",
+        ofd.to_str().unwrap(),
+        "-o",
+        seam_signed.to_str().unwrap(),
+        "--secret",
+        "0707070707070707070707070707070707070707070707070707070707070707",
+        "--seam",
+    ]);
+    assert_eq!(
+        seam.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&seam.stderr)
+    );
+    let verify = pagella(&["ofd", "verify-sign", seam_signed.to_str().unwrap()]);
+    assert_eq!(verify.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_str(stdout(&verify).trim()).expect("json");
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["signatures"][0]["status"], "Valid");
     let _ = std::fs::remove_dir_all(dir);
 }
 

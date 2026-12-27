@@ -1010,6 +1010,176 @@ pub fn sign_ofd(
     Ok(output)
 }
 
+/// Adds a cross-page seam seal (骑缝章) SM2 signature over Document.xml and all
+/// page content streams.
+///
+/// The digest is SM3 over the concatenation of `Document.xml` followed by each
+/// page content file in page order; the signature is recorded in
+/// `Signs/Sign_1/Signature.xml` with a `<ofd:Seam>` marker carrying the page
+/// count. Verification reuses [`OfdPackage::verify_signatures`].
+pub fn sign_ofd_seam(
+    bytes: &[u8],
+    cert_der: &[u8],
+    secret: &[u8; 32],
+    sign_time: &str,
+) -> Result<Vec<u8>, OfdError> {
+    use std::io::Write as _;
+    let key = pagella_gm::KeyPair::from_secret(secret)
+        .map_err(|error| OfdError::Signing(error.to_string()))?;
+    let package = OfdPackage::parse(bytes)?;
+    let doc_root = package.doc_root.clone();
+    let doc_dir = doc_root
+        .rsplit_once('/')
+        .map(|(directory, _)| directory.to_owned())
+        .unwrap_or_default();
+    let prefix = |name: &str| -> String {
+        if doc_dir.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{doc_dir}/{name}")
+        }
+    };
+    let relative = |name: &str| -> String {
+        if doc_dir.is_empty() {
+            name.to_owned()
+        } else {
+            name.strip_prefix(&format!("{doc_dir}/"))
+                .unwrap_or(name)
+                .to_owned()
+        }
+    };
+
+    // Page content paths relative to the document root directory.
+    let page_scopes: Vec<String> = package
+        .pages
+        .iter()
+        .map(|page| relative(&page.content_path))
+        .collect();
+    if page_scopes.is_empty() {
+        return Err(OfdError::Xml(
+            "OFD package has no pages to seam-seal".to_owned(),
+        ));
+    }
+
+    // Insert the seam signature reference into Document.xml.
+    let mut document_xml = package.document_xml.clone();
+    if !document_xml.contains("Sign_1/Signature.xml") {
+        let signature_ref = r#"<ofd:Signature ID="101" BaseLoc="Signs/Sign_1/Signature.xml"/>"#;
+        if let Some(pos) = document_xml.rfind("</ofd:Document>") {
+            document_xml.insert_str(pos, signature_ref);
+        } else {
+            return Err(OfdError::Xml(
+                "Document.xml has no closing </ofd:Document>".to_owned(),
+            ));
+        }
+    }
+
+    // Concatenate Document.xml + each page content (page order) for SM3.
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| OfdError::Zip(error.to_string()))?;
+    let mut scope_data = document_xml.as_bytes().to_vec();
+    for page_path in &package.pages {
+        match archive.by_name(&page_path.content_path) {
+            Ok(mut entry) => {
+                let mut data = Vec::new();
+                entry
+                    .read_to_end(&mut data)
+                    .map_err(|error| OfdError::Zip(error.to_string()))?;
+                scope_data.extend_from_slice(&data);
+            }
+            Err(zip::result::ZipError::FileNotFound) => {}
+            Err(error) => return Err(OfdError::Zip(error.to_string())),
+        }
+    }
+    let digest = pagella_gm::sm3(&scope_data);
+    let signature = pagella_gm::sign(&key, &digest, pagella_gm::DEFAULT_ID)
+        .map_err(|error| OfdError::Signing(error.to_string()))?;
+    let digest_hex = hex_encode(&digest);
+
+    let mut references = String::from(r#"<ofd:Reference FileRef="Document.xml"/>"#);
+    for scope in &page_scopes {
+        references.push_str(&format!(r#"<ofd:Reference FileRef="{scope}"/>"#));
+    }
+    let signature_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Signature xmlns:ofd="http://www.ofdspec.org/2016">
+  <ofd:SignedInfo>
+    <ofd:DigestMethod Algorithm="SM3"/>
+    <ofd:DigestValue>{digest_hex}</ofd:DigestValue>
+    <ofd:SignerID>pagella-seam</ofd:SignerID>
+    <ofd:SignTime>{sign_time}</ofd:SignTime>
+    <ofd:Seam Pages="{pages}" Offset="0"/>
+    <ofd:References>{references}</ofd:References>
+  </ofd:SignedInfo>
+  <ofd:Seal BaseLoc="Signs/Sign_1/Seal.esl"/>
+  <ofd:SignedValue BaseLoc="Signs/Sign_1/SignedValue.dat"/>
+</ofd:Signature>"#,
+        pages = page_scopes.len()
+    );
+    let seal_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<ofd:Seal xmlns:ofd="http://www.ofdspec.org/2016"><Cert>{}</Cert></ofd:Seal>"#,
+        base64_encode(cert_der)
+    );
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| OfdError::Zip(error.to_string()))?;
+    let mut output = Vec::new();
+    {
+        let mut writer = zip::ZipWriter::new(Cursor::new(&mut output));
+        let deflated = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for index in 0..archive.len() {
+            let mut entry = archive
+                .by_index(index)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            let name = entry.name().to_owned();
+            let mut data = Vec::new();
+            entry
+                .read_to_end(&mut data)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            let options = if name == "OFD.xml" || name.ends_with(".xml") {
+                deflated
+            } else {
+                stored
+            };
+            writer
+                .start_file(name.clone(), options)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            if name == doc_root {
+                writer
+                    .write_all(document_xml.as_bytes())
+                    .map_err(|error| OfdError::Zip(error.to_string()))?;
+            } else {
+                writer
+                    .write_all(&data)
+                    .map_err(|error| OfdError::Zip(error.to_string()))?;
+            }
+        }
+        for (name, data) in [
+            (
+                prefix("Signs/Sign_1/Signature.xml"),
+                signature_xml.into_bytes(),
+            ),
+            (prefix("Signs/Sign_1/Seal.esl"), seal_xml.into_bytes()),
+            (prefix("Signs/Sign_1/SignedValue.dat"), signature.to_vec()),
+        ] {
+            writer
+                .start_file(name, deflated)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            writer
+                .write_all(&data)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+        }
+        writer
+            .finish()
+            .map_err(|error| OfdError::Zip(error.to_string()))?;
+    }
+    Ok(output)
+}
+
 fn ofd_xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -1260,6 +1430,41 @@ mod signing_tests {
             rewrite_zip_entry(&signed, "Doc_0/Document.xml", tampered_document.as_bytes());
         let package = OfdPackage::parse(&tampered).expect("parse tampered");
         let statuses = package.verify_signatures();
+        assert_eq!(
+            statuses[0].1,
+            OfdSignatureStatus::DigestMismatch,
+            "{statuses:?}"
+        );
+    }
+    #[test]
+    fn seam_seal_signs_all_pages_and_detects_tamper() {
+        // Two-page document.
+        let mut document = sample_ir();
+        let second = document.pages[0].clone();
+        document.pages.push(second);
+        let bytes = ir_to_ofd(&document).expect("ofd");
+        let secret = [9u8; 32];
+        let key = pagella_gm::KeyPair::from_secret(&secret).expect("key");
+        let cert = pagella_gm::self_signed_certificate(&key, 1, "pagella").expect("cert");
+        let signed = sign_ofd_seam(&bytes, &cert, &secret, "2026-12-28T00:00:00Z").expect("seam");
+        let package = OfdPackage::parse(&signed).expect("parse seam");
+        let statuses = package.verify_signatures();
+        assert_eq!(statuses.len(), 1, "{statuses:?}");
+        assert_eq!(statuses[0].1, OfdSignatureStatus::Valid, "{statuses:?}");
+        assert!(
+            package.signatures[0].xml.contains("ofd:Seam"),
+            "seam marker missing"
+        );
+
+        // Tampering with the second page content must break the seam digest.
+        let second_page = package.pages[1].content_path.clone();
+        let tampered_page = rewrite_zip_entry(
+            &signed,
+            &second_page,
+            b"<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\"/>" as &[u8],
+        );
+        let tampered = OfdPackage::parse(&tampered_page).expect("parse tampered");
+        let statuses = tampered.verify_signatures();
         assert_eq!(
             statuses[0].1,
             OfdSignatureStatus::DigestMismatch,
