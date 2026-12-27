@@ -907,10 +907,12 @@ dependencies = [
  "pagella-gm",
  "pagella-ir",
  "pagella-pdf",
+ "pagella-render",
  "pagella-tsa",
  "pagella-typeset",
  "rand",
  "rsa",
+ "serde_json",
  "sha2 0.10.9",
  "ttf-parser",
 ]
