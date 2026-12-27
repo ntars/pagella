@@ -18,7 +18,7 @@ pub struct CommandSpec {
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "render",
-        usage: "pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>] [--format png|jpeg|raw] [--quality <1-100>] [--password <pw>]",
+        usage: "pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>] [--format png|jpeg|raw|cmyk] [--halftone <cell>,<angle>] [--quality <1-100>] [--password <pw>]",
         summary: "Rasterize PDF pages to images.",
         milestone: "M1",
         options: &[
@@ -27,7 +27,11 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--page <n>", "Render only the 1-based page number <n>."),
             (
                 "--format <fmt>",
-                "Output format: png (default), jpeg (.jpg), or raw 8-bit RGB (.rgb).",
+                "Output format: png (default), jpeg (.jpg), raw 8-bit RGB (.rgb), or cmyk 4-channel.",
+            ),
+            (
+                "--halftone <cell>,<angle>",
+                "Apply AM halftone screening (cell size px, screen angle degrees).",
             ),
             (
                 "--quality <1-100>",
