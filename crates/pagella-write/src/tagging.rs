@@ -78,8 +78,8 @@ pub fn tag_document_pdfua(
     // BDC/EMC marked-content sequences in a second pass.
     let mut page_mcid_map: std::collections::BTreeMap<pagella_pdf::ObjRef, Vec<u64>> =
         std::collections::BTreeMap::new();
-    // Per page: band index of each non-empty text span, in span order.
-    let mut page_span_bands: std::collections::BTreeMap<pagella_pdf::ObjRef, Vec<usize>> =
+    // Per page: MCID of each non-empty text span, in span order.
+    let mut page_span_mcids: std::collections::BTreeMap<pagella_pdf::ObjRef, Vec<u64>> =
         std::collections::BTreeMap::new();
     let mut next = next_object_number(document);
 
@@ -95,24 +95,72 @@ pub fn tag_document_pdfua(
     for (page_ref, page) in &pages {
         let text = extract_page_text_with_document(document, page, page.index)
             .map_err(|error| WriteError::Invalid(error.to_string()))?;
-        let mut bands: Vec<(f64, Vec<String>)> = Vec::new();
+        let mid = text.width * 0.5;
+        let margin = text.width * 0.05;
+        let mut left_spans = 0usize;
+        let mut right_spans = 0usize;
+        let mut crossing_spans = 0usize;
+        for span in &text.spans {
+            if span.text.trim().is_empty() {
+                continue;
+            }
+            if span.bbox[2] <= mid + margin {
+                left_spans += 1;
+            } else if span.bbox[0] >= mid - margin {
+                right_spans += 1;
+            } else {
+                crossing_spans += 1;
+            }
+        }
+        let two_column = crossing_spans == 0 && left_spans >= 2 && right_spans >= 2;
+        // Bands are (column, y, min_x, max_x, texts).
+        let mut bands: Vec<(u8, f64, f64, f64, Vec<String>)> = Vec::new();
         let mut span_bands: Vec<usize> = Vec::new();
         for span in &text.spans {
             let y = span.bbox[1];
+            let x0 = span.bbox[0];
+            let x1 = span.bbox[2];
             let text = span.text.trim();
             if text.is_empty() {
                 continue;
             }
-            match bands.last_mut() {
-                Some((band_y, items)) if (y - *band_y).abs() <= tolerance => {
-                    items.push(text.to_owned())
+            let col = if two_column && x0 >= mid - margin {
+                1u8
+            } else {
+                0u8
+            };
+            let existing = bands
+                .iter()
+                .rposition(|(c, band_y, _, _, _)| *c == col && (y - *band_y).abs() <= tolerance);
+            let band_index = match existing {
+                Some(index) => {
+                    let (_, _, min_x, max_x, items) = &mut bands[index];
+                    *min_x = (*min_x).min(x0);
+                    *max_x = (*max_x).max(x1);
+                    items.push(text.to_owned());
+                    index
                 }
-                _ => bands.push((y, vec![text.to_owned()])),
-            }
-            span_bands.push(bands.len() - 1);
+                None => {
+                    bands.push((col, y, x0, x1, vec![text.to_owned()]));
+                    bands.len() - 1
+                }
+            };
+            span_bands.push(band_index);
+        }
+        let mut reading_order: Vec<usize> = (0..bands.len()).collect();
+        reading_order.sort_by(|&a, &b| {
+            bands[a]
+                .0
+                .cmp(&bands[b].0)
+                .then(bands[b].1.total_cmp(&bands[a].1))
+        });
+        let mut band_mcid = vec![0u64; bands.len()];
+        for (position, &band_index) in reading_order.iter().enumerate() {
+            band_mcid[band_index] = mcid_index + position as u64;
         }
         if let Some(page_ref) = page_ref {
-            page_span_bands.insert(*page_ref, span_bands);
+            let span_mcids: Vec<u64> = span_bands.iter().map(|&band| band_mcid[band]).collect();
+            page_span_mcids.insert(*page_ref, span_mcids);
         }
 
         // PDF/UA requires /Tabs /S on pages with annotations so keyboard
@@ -135,7 +183,8 @@ pub fn tag_document_pdfua(
 
         let (page_elem_number, page_elem_ref) = allocate(&mut next);
         let mut paragraph_refs = Vec::new();
-        for (_, items) in bands {
+        for &band_index in &reading_order {
+            let (_, _, _, _, items) = &bands[band_index];
             let alt = items.join(" ");
             let (number, reference) = allocate(&mut next);
             let (mcr_number, mcr_ref) = allocate(&mut next);
@@ -284,8 +333,8 @@ pub fn tag_document_pdfua(
         // the paragraph band its span belongs to. If the stream layout does
         // not match the extracted spans one-to-one, fall back to wrapping the
         // whole stream in a single /Document marked-content sequence.
-        let span_bands = page_span_bands.get(&page_ref).cloned().unwrap_or_default();
-        let wrapped = match wrap_text_blocks(&original, &span_bands, &mcids) {
+        let span_mcids = page_span_mcids.get(&page_ref).cloned().unwrap_or_default();
+        let wrapped = match wrap_text_blocks(&original, &span_mcids) {
             Some(per_span) => per_span,
             None => format!(
                 "/Document <</MCID {}>> BDC
@@ -332,8 +381,8 @@ fn find_operator(text: &str, op: &str) -> Option<usize> {
     None
 }
 
-fn wrap_text_blocks(original: &str, span_bands: &[usize], mcids: &[u64]) -> Option<String> {
-    if span_bands.is_empty() {
+fn wrap_text_blocks(original: &str, span_mcids: &[u64]) -> Option<String> {
+    if span_mcids.is_empty() {
         return None;
     }
     let mut out = String::new();
@@ -349,13 +398,12 @@ fn wrap_text_blocks(original: &str, span_bands: &[usize], mcids: &[u64]) -> Opti
         let block_end = start + 2 + end_rel + 2;
         let block = &rest[start..block_end];
         out.push_str(&rest[..start]);
-        let band = *span_bands.get(count)?;
-        let mcid = *mcids.get(band)?;
+        let mcid = *span_mcids.get(count)?;
         out.push_str(&format!("/P <</MCID {mcid}>> BDC\n{block}\nEMC\n"));
         rest = &rest[block_end..];
         count += 1;
     }
-    if count != span_bands.len() {
+    if count != span_mcids.len() {
         return None;
     }
     Some(out)
@@ -593,6 +641,72 @@ mod tests {
                 .all(|i| !i.code.starts_with("pdfua.structure")),
             "{:?}",
             report.issues
+        );
+    }
+    #[test]
+    fn two_column_page_uses_column_reading_order() {
+        let content = b"BT /F1 10 Tf 10 80 Td (L1) Tj ET BT /F1 10 Tf 110 80 Td (R1) Tj ET BT /F1 10 Tf 10 60 Td (L2) Tj ET BT /F1 10 Tf 110 60 Td (R2) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content)),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open(pdf).expect("open");
+        let (updates, _) = tag_document_pdfua(&document, &TagOptions::default()).expect("tag");
+        let saved = crate::incremental_save(&document, &updates, &Dict::new()).expect("save");
+        let reopened = Document::open(saved).expect("reopen");
+        let catalog = reopened.catalog().expect("catalog");
+        let tree = catalog
+            .get("StructTreeRoot")
+            .map(|v| reopened.resolve(v))
+            .and_then(|o| o.as_dict_like().cloned())
+            .expect("tree");
+        let doc_elem = reopened
+            .resolve(tree.get("K").expect("K"))
+            .as_array()
+            .and_then(|a| a.first().cloned())
+            .map(|v| reopened.resolve(&v))
+            .and_then(|o| o.as_dict_like().cloned())
+            .expect("document element");
+        let page_elem = reopened
+            .resolve(doc_elem.get("K").expect("K"))
+            .as_array()
+            .and_then(|a| a.first().cloned())
+            .map(|v| reopened.resolve(&v))
+            .and_then(|o| o.as_dict_like().cloned())
+            .expect("page element");
+        let paragraphs = reopened
+            .resolve(page_elem.get("K").expect("K"))
+            .as_array()
+            .expect("paragraph array")
+            .iter()
+            .map(|v| reopened.resolve(v))
+            .filter_map(|o| o.as_dict_like().cloned())
+            .map(|d| {
+                String::from_utf8_lossy(d.get("Alt").expect("Alt").as_bytes().unwrap_or(b""))
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paragraphs,
+            vec!["L1", "L2", "R1", "R2"],
+            "column reading order"
         );
     }
 }
