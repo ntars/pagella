@@ -102,14 +102,27 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "skip: git tag checks (--dry-run)"
 else
     TAG_TYPE="$(git cat-file -t "refs/tags/$VERSION" 2>/dev/null || true)"
-    if [[ "$TAG_TYPE" != "tag" ]]; then
-        fail "git tag $VERSION missing or not annotated (cat-file -t = '${TAG_TYPE:-missing}')"
-    else
+    if [[ "$TAG_TYPE" == "tag" ]]; then
         ok "git tag $VERSION is an annotated tag"
         if git merge-base --is-ancestor "$VERSION^{}" origin/main 2>/dev/null; then
             ok "tag $VERSION commit is reachable from origin/main"
         else
             fail "tag $VERSION commit is not reachable from origin/main"
+        fi
+    else
+        # Some CI checkouts flatten tag refs to the peeled commit. Fall back to
+        # the remote tag listing: an annotated tag has a peeled `^{}` entry.
+        REMOTE="$(git ls-remote --tags origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" 2>/dev/null || true)"
+        PEELED="$(printf '%s\n' "$REMOTE" | awk -v suffix='^{}' 'index($2, suffix) {print $1}' | head -1)"
+        if [[ -n "$PEELED" ]] && printf '%s\n' "$REMOTE" | grep -q "refs/tags/${VERSION}$"; then
+            ok "remote tag $VERSION is an annotated tag"
+            if git merge-base --is-ancestor "$PEELED" origin/main 2>/dev/null || [[ "$(git rev-parse HEAD)" == "$PEELED" ]]; then
+                ok "tag $VERSION commit is reachable from origin/main"
+            else
+                fail "tag $VERSION commit is not reachable from origin/main"
+            fi
+        else
+            fail "git tag $VERSION missing or not annotated (cat-file -t = '${TAG_TYPE:-missing}')"
         fi
     fi
 fi

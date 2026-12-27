@@ -141,7 +141,7 @@ Verify installation:
 Output:
 
 ```text
-pagella 1.0.0-alpha.5
+pagella 1.0.0-alpha.6
 ```
 
 Upgrade: `git pull && cargo build --release -p pagella-cli`. Uninstall: `cargo clean` and remove the clone. No container image is published.
@@ -157,7 +157,7 @@ cargo run -p pagella-cli -- bench --suite smoke --json
 Expected output (one JSON line; fields abridged):
 
 ```text
-{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.5"}}
+{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.6"}}
 ```
 
 ## Configuration
