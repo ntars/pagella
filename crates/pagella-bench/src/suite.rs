@@ -782,62 +782,179 @@ fn cn() -> Vec<CaseResult> {
 
     let corpus = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/cn/ocr"));
     let golden_path = corpus.join("golden.json");
-    vec![run_case("cn.ocr_scanned_corpus", || {
-        let text = std::fs::read_to_string(&golden_path)
-            .map_err(|e| format!("missing golden corpus: {e}"))?;
-        let golden: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| format!("invalid golden json: {e}"))?;
-        let started = std::time::Instant::now();
-        let mut cases = 0usize;
-        let mut total_chars = 0usize;
-        let mut total_errors = 0usize;
-        for (case_id, entry) in golden.as_object().ok_or("golden is not an object")? {
-            let ref_text: String = entry["lines"]
-                .as_array()
-                .ok_or("lines array missing")?
-                .iter()
-                .filter_map(|v| v.as_str())
-                .collect();
-            let reference: String = ref_text
-                .chars()
-                .filter(|c| *c != ' ' && *c != '\n')
-                .collect();
-            let png = corpus.join(format!("{case_id}.png"));
-            let (w, h, rgb) = pagella_render::png::decode_rgb(
-                &std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?,
+    vec![
+        run_case("cn.ocr_scanned_corpus", || {
+            let text = std::fs::read_to_string(&golden_path)
+                .map_err(|e| format!("missing golden corpus: {e}"))?;
+            let golden: serde_json::Value =
+                serde_json::from_str(&text).map_err(|e| format!("invalid golden json: {e}"))?;
+            let started = std::time::Instant::now();
+            let mut cases = 0usize;
+            let mut total_chars = 0usize;
+            let mut total_errors = 0usize;
+            for (case_id, entry) in golden.as_object().ok_or("golden is not an object")? {
+                let ref_text: String = entry["lines"]
+                    .as_array()
+                    .ok_or("lines array missing")?
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect();
+                let reference: String = ref_text
+                    .chars()
+                    .filter(|c| *c != ' ' && *c != '\n')
+                    .collect();
+                let png = corpus.join(format!("{case_id}.png"));
+                let (w, h, rgb) = pagella_render::png::decode_rgb(
+                    &std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?,
+                )
+                .ok_or("invalid PNG")?;
+                let gray: Vec<u8> = rgb
+                    .chunks_exact(3)
+                    .map(|p| {
+                        ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29)
+                            / 256) as u8
+                    })
+                    .collect();
+                let image = GrayImage::new(w, h, gray).map_err(|e| e.to_string())?;
+                let page = recognize_gray(&image);
+                let got: String = page
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.lines.iter())
+                    .flat_map(|l| l.text.chars())
+                    .filter(|c| *c != ' ' && *c != '\n')
+                    .collect();
+                let cer = character_error_rate(&reference, &got);
+                total_chars += reference.len();
+                total_errors += (cer * reference.len() as f64).round() as usize;
+                cases += 1;
+            }
+            let elapsed = started.elapsed().as_secs_f64();
+            let cer = total_errors as f64 / total_chars.max(1) as f64;
+            let pages_per_sec = cases as f64 / elapsed.max(1e-6);
+            if cer > 0.03 {
+                return Err(format!("CN OCR CER {cer:.4} exceeds 0.03"));
+            }
+            Ok(Some(format!(
+                "cases={cases} CER={cer:.4} pages/s={pages_per_sec:.2}"
+            )))
+        }),
+        run_case("cn.clreq_baseline_20", || {
+            use pagella_typeset::gongwen::{
+                GongwenLayout, GongwenTemplate, PAGE_HEIGHT_PT, PAGE_WIDTH_PT,
+            };
+            let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+            let baseline: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(root.join("corpus/golden-render/clreq/baseline.json"))
+                    .map_err(|e| format!("clreq baseline missing: {e}"))?,
             )
-            .ok_or("invalid PNG")?;
-            let gray: Vec<u8> = rgb
-                .chunks_exact(3)
-                .map(|p| {
-                    ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) / 256)
-                        as u8
-                })
-                .collect();
-            let image = GrayImage::new(w, h, gray).map_err(|e| e.to_string())?;
-            let page = recognize_gray(&image);
-            let got: String = page
-                .blocks
-                .iter()
-                .flat_map(|b| b.lines.iter())
-                .flat_map(|l| l.text.chars())
-                .filter(|c| *c != ' ' && *c != '\n')
-                .collect();
-            let cer = character_error_rate(&reference, &got);
-            total_chars += reference.len();
-            total_errors += (cer * reference.len() as f64).round() as usize;
-            cases += 1;
-        }
-        let elapsed = started.elapsed().as_secs_f64();
-        let cer = total_errors as f64 / total_chars.max(1) as f64;
-        let pages_per_sec = cases as f64 / elapsed.max(1e-6);
-        if cer > 0.03 {
-            return Err(format!("CN OCR CER {cer:.4} exceeds 0.03"));
-        }
-        Ok(Some(format!(
-            "cases={cases} CER={cer:.4} pages/s={pages_per_sec:.2}"
-        )))
-    })]
+            .map_err(|e| format!("clreq baseline json: {e}"))?;
+            let entries = baseline
+                .as_object()
+                .ok_or("clreq baseline is not an object")?;
+            let font = std::fs::read(root.join("assets/fonts/PagellaSelfhosted.ttf"))
+                .map_err(|e| format!("selfhosted font missing: {e}"))?;
+            let mut checked = 0usize;
+            for (sample_id, expected) in entries {
+                let template_name = if sample_id.starts_with("clreq-quote") {
+                    "gongwen-letter"
+                } else if sample_id.starts_with("clreq-indent") {
+                    "gongwen-notice"
+                } else {
+                    sample_id
+                        .rsplit_once('-')
+                        .map(|(prefix, _)| prefix)
+                        .unwrap_or(sample_id.as_str())
+                };
+                let template = match template_name {
+                    "gongwen-notice" => GongwenTemplate::Notice,
+                    "gongwen-bulletin" => GongwenTemplate::Bulletin,
+                    "gongwen-report" => GongwenTemplate::Report,
+                    "gongwen-request" => GongwenTemplate::Request,
+                    "gongwen-reply" => GongwenTemplate::Reply,
+                    "gongwen-letter" => GongwenTemplate::Letter,
+                    "gongwen-minutes" => GongwenTemplate::Minutes,
+                    "gongwen-decision" => GongwenTemplate::Decision,
+                    other => return Err(format!("unknown gongwen template {other}")),
+                };
+                let md_path = root.join("corpus/cn/clreq").join(format!("{sample_id}.md"));
+                let markdown = std::fs::read_to_string(&md_path)
+                    .map_err(|e| format!("{}: {e}", md_path.display()))?;
+                let layout = GongwenLayout::new(template, 1);
+                let mut blocks = Vec::new();
+                let mut reading_order = 0u32;
+                for line in markdown.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    let text = line.strip_prefix("# ").unwrap_or(line);
+                    let size = if line.starts_with("# ") {
+                        layout.title_size
+                    } else {
+                        layout.body_size
+                    };
+                    let y = layout.line_y(reading_order as usize);
+                    let style = pagella_ir::Style {
+                        font_size: size,
+                        ..pagella_ir::Style::default()
+                    };
+                    blocks.push(pagella_ir::Block {
+                        bbox: pagella_ir::Rect::new(
+                            layout.type_area.x,
+                            y - size,
+                            layout.type_area.width,
+                            size * 1.2,
+                        ),
+                        kind: pagella_ir::BlockKind::Text(text.to_owned()),
+                        lines: vec![pagella_ir::Line {
+                            bbox: pagella_ir::Rect::new(
+                                layout.type_area.x,
+                                y - size,
+                                layout.type_area.width,
+                                size * 1.2,
+                            ),
+                            baseline: y,
+                            glyphs: Vec::new(),
+                            text: text.to_owned(),
+                            style,
+                        }],
+                        reading_order,
+                    });
+                    reading_order += 1;
+                }
+                let ir = pagella_ir::Document {
+                    pages: vec![pagella_ir::Page {
+                        width: PAGE_WIDTH_PT,
+                        height: PAGE_HEIGHT_PT,
+                        blocks,
+                        reading_order: (0..reading_order).collect(),
+                    }],
+                    resources: Vec::new(),
+                    annotations: Vec::new(),
+                    source_format: pagella_ir::source::SourceFormat::Md,
+                    losses: pagella_ir::source::ConversionLoss::default(),
+                };
+                let pdf = pagella_write::ir_to_pdf_with_font(&ir, &font)
+                    .map_err(|e| format!("{sample_id}: write: {e}"))?;
+                let doc = pagella_pdf::Document::open(pdf)
+                    .map_err(|e| format!("{sample_id}: open: {e}"))?;
+                let pages = doc
+                    .pages()
+                    .map_err(|e| format!("{sample_id}: pages: {e}"))?;
+                let rendered = pagella_render::render_page(&doc, &pages[0], 72.0)
+                    .map_err(|e| format!("{sample_id}: render: {e}"))?;
+                let png =
+                    pagella_render::png::encode_rgb(rendered.width, rendered.height, &rendered.rgb);
+                use sha2::{Digest, Sha256};
+                let digest: String = Sha256::digest(&png)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if expected.as_str() != Some(digest.as_str()) {
+                    return Err(format!("{sample_id}: baseline mismatch {digest}"));
+                }
+                checked += 1;
+            }
+            Ok(Some(format!("clreq_samples={checked} baseline_match")))
+        }),
+    ]
 }
 
 fn interop() -> Vec<CaseResult> {
@@ -909,6 +1026,22 @@ mod tests {
                 >= 100
         );
         assert!(suite_names().contains(&"typeset"));
+    }
+
+    #[test]
+    fn cn_suite_passes() {
+        let report = run_suite("cn").expect("cn suite registered");
+        assert!(
+            report.cases.iter().all(|case| case.passed),
+            "{:?}",
+            report.cases
+        );
+        assert!(
+            report
+                .cases
+                .iter()
+                .any(|case| case.name == "cn.clreq_baseline_20")
+        );
     }
 
     #[test]
