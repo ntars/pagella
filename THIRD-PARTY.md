@@ -54,6 +54,85 @@ Component data is taken from `cargo metadata` for `Cargo.lock` at the date of th
 
 `cargo deny check licenses` in CI enforces the allowlist in [deny.toml](./deny.toml).
 
+### 2.3 Additional transitive dependencies (Cargo.lock sync 2026-12-27)
+
+| Component | Version | License (elected) | Copyright / authors (as declared) | Repository |
+| --- | --- | --- | --- | --- |
+| `der` | 0.7.9 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats/tree/master/der |
+| `either` | 1.19.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rayon-rs/either |
+| `aes` | 0.8.4 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RustCrypto/block-ciphers |
+| `arbitrary` | 1.5.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-fuzz/arbitrary/ |
+| `autocfg` | 1.5.1 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/cuviper/autocfg |
+| `base64ct` | 1.8.3 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats |
+| `block-padding` | 0.3.3 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RustCrypto/utils |
+| `bumpalo` | 3.20.4 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/fitzgen/bumpalo |
+| `cbc` | 0.1.2 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RustCrypto/block-modes |
+| `cipher` | 0.4.4 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RustCrypto/traits |
+| `const-oid` | 0.9.6 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats/tree/master/const-oid |
+| `crc32fast` | 1.5.6 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/srijs/rust-crc32fast |
+| `crossbeam-deque` | 0.8.8 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/crossbeam-rs/crossbeam |
+| `crossbeam-epoch` | 0.9.21 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/crossbeam-rs/crossbeam |
+| `crossbeam-utils` | 0.8.23 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/crossbeam-rs/crossbeam |
+| `crunchy` | 0.2.4 | see repository (`MIT`) | see repository NOTICE | https://github.com/eira-fransham/crunchy |
+| `derive_arbitrary` | 1.5.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-fuzz/arbitrary |
+| `encoding_rs` | 0.8.35 | see repository (`(Apache-2.0 OR MIT) AND BSD-3-Clause`) | see repository NOTICE | https://github.com/hsivonen/encoding_rs |
+| `equivalent` | 1.0.3 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/indexmap-rs/equivalent |
+| `fax` | 0.3.0 | see repository (`MIT`) | see repository NOTICE | https://github.com/pdf-rs/fax |
+| `flate2` | 1.1.11 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang/flate2-rs |
+| `futures-core` | 0.3.34 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang/futures-rs |
+| `futures-task` | 0.3.34 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang/futures-rs |
+| `futures-util` | 0.3.34 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang/futures-rs |
+| `getrandom` | 0.2.17 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-random/getrandom |
+| `half` | 2.7.1 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/VoidStarKat/half-rs |
+| `hashbrown` | 0.17.2 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang/hashbrown |
+| `indexmap` | 2.14.2 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/indexmap-rs/indexmap |
+| `inout` | 0.1.4 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RustCrypto/utils |
+| `jpeg-decoder` | 0.3.2 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/image-rs/jpeg-decoder |
+| `js-sys` | 0.3.108 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
+| `justbig2` | 0.3.1 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/kihyun1998/justbig2 |
+| `lazy_static` | 1.5.1 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang-nursery/lazy-static.rs |
+| `libm` | 0.2.16 | see repository (`MIT`) | see repository NOTICE | https://github.com/rust-lang/compiler-builtins |
+| `log` | 0.4.35 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-lang/log |
+| `md5` | 0.7.0 | see repository (`Apache-2.0/MIT`) | see repository NOTICE | https://github.com/stainless-steel/md5 |
+| `num-bigint-dig` | 0.8.6 | see repository (`MIT/Apache-2.0`) | see repository NOTICE | https://github.com/dignifiedquire/num-bigint |
+| `num-integer` | 0.1.47 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-num/num-integer |
+| `num-iter` | 0.1.45 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-num/num-iter |
+| `num-traits` | 0.2.19 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-num/num-traits |
+| `pem-rfc7468` | 0.7.0 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats/tree/master/pem-rfc7468 |
+| `pin-project-lite` | 0.2.19 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/taiki-e/pin-project-lite |
+| `pkcs1` | 0.7.5 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats/tree/master/pkcs1 |
+| `pkcs8` | 0.10.2 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats/tree/master/pkcs8 |
+| `ppv-lite86` | 0.2.21 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/cryptocorrosion/cryptocorrosion |
+| `pure_jpeg2k` | 3.1.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/jpfielding/dicos.rs |
+| `rand_chacha` | 0.3.1 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-random/rand |
+| `rand_core` | 0.6.4 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-random/rand |
+| `rand` | 0.8.8 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rust-random/rand |
+| `rayon-core` | 1.13.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rayon-rs/rayon |
+| `rayon` | 1.12.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/rayon-rs/rayon |
+| `roxmltree` | 0.20.0 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RazrFalcon/roxmltree |
+| `rsa` | 0.9.10 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/RustCrypto/RSA |
+| `rustversion` | 1.0.23 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/dtolnay/rustversion |
+| `signature` | 2.2.0 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/traits/tree/master/signature |
+| `simd-adler32` | 0.3.10 | see repository (`MIT`) | see repository NOTICE | https://github.com/mcountryman/simd-adler32 |
+| `slab` | 0.4.12 | see repository (`MIT`) | see repository NOTICE | https://github.com/tokio-rs/slab |
+| `smallvec` | 1.16.6 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/smallvec/smallvec |
+| `spin` | 0.9.9 | see repository (`MIT`) | see repository NOTICE | https://github.com/mvdnes/spin-rs.git |
+| `spki` | 0.7.3 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/formats/tree/master/spki |
+| `subtle` | 2.6.1 | see repository (`BSD-3-Clause`) | see repository NOTICE | https://github.com/dalek-cryptography/subtle |
+| `thiserror-impl` | 2.0.21 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/dtolnay/thiserror |
+| `thiserror` | 2.0.21 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/dtolnay/thiserror |
+| `tokio` | 1.55.0 | see repository (`MIT`) | see repository NOTICE | https://github.com/tokio-rs/tokio |
+| `wasi` | 0.11.1+wasi-snapshot-preview1 | see repository (`Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/bytecodealliance/wasi |
+| `wasm-bindgen-macro-support` | 0.2.131 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support |
+| `wasm-bindgen-macro` | 0.2.131 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro |
+| `wasm-bindgen-shared` | 0.2.131 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared |
+| `wasm-bindgen` | 0.2.131 | see repository (`MIT OR Apache-2.0`) | see repository NOTICE | https://github.com/wasm-bindgen/wasm-bindgen |
+| `zerocopy-derive` | 0.8.66 | see repository (`BSD-2-Clause OR Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/google/zerocopy |
+| `zerocopy` | 0.8.66 | see repository (`BSD-2-Clause OR Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/google/zerocopy |
+| `zeroize` | 1.9.2 | see repository (`Apache-2.0 OR MIT`) | see repository NOTICE | https://github.com/RustCrypto/utils |
+| `zip` | 2.6.1 | see repository (`MIT`) | see repository NOTICE | https://github.com/zip-rs/zip2.git |
+| `zopfli` | 0.8.4 | see repository (`Apache-2.0`) | see repository NOTICE | https://github.com/zopfli-rs/zopfli |
+
 ## 3. License Full-Text Appendix
 
 ### 3.1 MIT License (applies to all components above under the elected MIT option)

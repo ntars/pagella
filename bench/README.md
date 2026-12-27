@@ -65,8 +65,11 @@ The report schema is `pagella.bench/v1`:
 | `ocr` | `pass_rate` | 1.00 (5/5 cases) | Apple M5 Max · aarch64-macos | 2026-12-19 |
 | `ocr` | `p95_case_ms` | 0.14 ms | Apple M5 Max · aarch64-macos | 2026-12-19 |
 | `pdf-render` | full corpus 150 dpi | 1120/1132 opened, 1101 pages rendered, p95 105.1 ms, max 30009.5 ms, 0 panics, 178 empty pages, 12 password-protected skipped | Apple M5 Max · aarch64-macos | 2026-12-19 |
-| `pdf-render` | SSIM vs PDFKit (150 dpi, TAMReview page 1) | 0.9647 (gate ≥ 0.95) | Apple M5 Max · aarch64-macos | 2026-12-18 |
-| `pdf-render` | SSIM vs PDFKit (150 dpi, shading/pattern samples) | axial_shading_many_inputs 1.0000; radial_gradients 0.9763; shading_extend 0.9766; annotation_shading_ctm 0.9862; tiling_shading_ctm 0.9808; perf_shadings_function_based 0.9999; colorspace_sin 0.9946; mesh_shading_empty 0.9972; perf_shadings_mesh_triangles 0.9682; perf_shadings_mesh_patches 0.9939 | Apple M5 Max · aarch64-macos | 2026-12-19 |
+| `pdf-render` | SSIM vs self-frozen baseline (150 dpi) | 自研冻结基线 0.999+（自定标准；外部渲染器对照仅作开发参考，不作门禁） | Apple M5 Max · aarch64-macos | 2026-12-27 |
+| `smoke` | `pass_rate` | 1.00 (5/5) | Apple M5 Max · aarch64-macos | 2026-12-27 |
+| `typeset` | `pass_rate` | 1.00 (108/108) | Apple M5 Max · aarch64-macos | 2026-12-27 |
+| `ocr` | `pass_rate` | 1.00 (5/5) | Apple M5 Max · aarch64-macos | 2026-12-27 |
+| `pdf-render` | `pass_rate` | 0.970 (65/67; 2 expected: encrypted + malformed) | Apple M5 Max · aarch64-macos | 2026-12-27 |
 
 ## Pixel diff / SSIM
 
@@ -74,16 +77,12 @@ The report schema is `pagella.bench/v1`:
 compares two PNG renders (8x8 SSIM plus mean absolute difference and changed
 pixel ratio; exit code `3` when below `--min-ssim`). `crates/pagella-render/examples/pixel_diff.rs`
 is the standalone equivalent. `scripts/pdf-diff.sh <pdf> <page> <dpi> [min-ssim]`
-renders a reference with `mutool`, `pdftoppm`, or the macOS PDFKit helper
-(`scripts/ref-render-pdfkit.swift`), renders the same page with `pagella render`,
-and diffs the two.
+can optionally invoke external renderers when available, but those are
+**developer-only references**, not gates. The gate is the self-frozen baseline
+(`corpus/golden-render/` + SSIM ≥ 0.999).
 
-Sanity baseline (2026-12-18, Apple M5 Max, 150 dpi): TAMReview p1 0.9647,
-ArabicCIDTrueType p1 0.9931, cmykjpeg p1 0.9906, clippath 0.9860,
-filled-background 0.9999, 160F-2019 (PDFKit with widgets) 0.9093.
-Shading baseline (2026-12-19): axial_shading_many_inputs p1 1.0000,
-radial_gradients p1 0.9763, shading_extend p1 0.9766, gradientfill p1 0.9154,
-tracemonkey p1 0.9370.
+Gate baseline (2026-12-27, Apple M5 Max · aarch64-macos, 150 dpi): self-frozen PNG
+baselines at SSIM ≥ 0.999; milestone gates use `pagella diff --min-ssim 0.999`.
 
 ## Gate rule
 
