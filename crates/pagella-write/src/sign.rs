@@ -1395,4 +1395,49 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn two_signatures_append_and_both_verify() {
+        let mut rng = rand::thread_rng();
+        let key1 = RsaPrivateKey::new(&mut rng, 1024).expect("key1");
+        let key2 = RsaPrivateKey::new(&mut rng, 1024).expect("key2");
+        let spki1 = key1
+            .to_public_key()
+            .to_public_key_der()
+            .expect("spki1")
+            .as_bytes()
+            .to_vec();
+        let spki2 = key2
+            .to_public_key()
+            .to_public_key_der()
+            .expect("spki2")
+            .as_bytes()
+            .to_vec();
+        let cert1 = synthetic_certificate(&spki1);
+        let cert2 = synthetic_certificate(&spki2);
+        let der1 = key1.to_pkcs8_der().expect("der1").as_bytes().to_vec();
+        let der2 = key2.to_pkcs8_der().expect("der2").as_bytes().to_vec();
+
+        let document = Document::open(sample_pdf()).expect("open");
+        let signed1 = sign_pdf(&document, &cert1, &der1, false).expect("sign 1");
+        let reopened = Document::open(signed1.clone()).expect("reopen1");
+        let report1 = crate::validate_document(&reopened, "signature").expect("validate1");
+        assert!(report1.is_valid(), "{:?}", report1.issues);
+
+        let signed2 = sign_pdf(&reopened, &cert2, &der2, false).expect("sign 2");
+        let reopened2 = Document::open(signed2.clone()).expect("reopen2");
+        let report2 = crate::validate_document(&reopened2, "signature").expect("validate2");
+        assert!(report2.is_valid(), "{:?}", report2.issues);
+        let catalog = reopened2.catalog().expect("catalog");
+        let acroform = catalog
+            .get("AcroForm")
+            .map(|v| reopened2.resolve(v))
+            .and_then(|o| o.as_dict_like().cloned())
+            .expect("acroform");
+        let fields = acroform
+            .get("Fields")
+            .map(|v| reopened2.resolve(v))
+            .and_then(|o| o.as_array().map(<[Object]>::to_vec))
+            .unwrap_or_default();
+        assert_eq!(fields.len(), 2, "expected two signature fields");
+    }
 }
