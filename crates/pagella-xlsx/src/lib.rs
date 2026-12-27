@@ -250,9 +250,44 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         return Err(XlsxError::NoSheets);
     }
 
+    // Print areas from workbook `definedNames` (`_xlnm.Print_Area`):
+    // sheet index -> (start_row, end_row, start_col, end_col), inclusive.
+    let mut print_areas: BTreeMap<usize, (usize, usize, usize, usize)> = BTreeMap::new();
+    for defined in workbook
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "definedName")
+    {
+        if defined.attribute("name") != Some("_xlnm.Print_Area") {
+            continue;
+        }
+        let sheet_index = defined
+            .attribute("localSheetId")
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let Some(text) = defined.text() else {
+            continue;
+        };
+        let Some((_, range)) = text.rsplit_once('!') else {
+            continue;
+        };
+        let Some((start, end)) = range.split_once(':') else {
+            continue;
+        };
+        let parse = |reference: &str| -> Option<(usize, usize)> {
+            let cleaned: String = reference.chars().filter(|c| *c != '$').collect();
+            parse_cell_ref(&cleaned)
+        };
+        if let (Some((c1, r1)), Some((c2, r2))) = (parse(start), parse(end)) {
+            print_areas.insert(
+                sheet_index,
+                (r1.min(r2), r1.max(r2), c1.min(c2), c1.max(c2)),
+            );
+        }
+    }
+
     let mut pages: Vec<Page> = Vec::new();
 
-    for sheet_name in &sheet_names {
+    for (sheet_index, sheet_name) in sheet_names.iter().enumerate() {
         // Find the sheet's part path via workbook.xml relationships.
         let sheet_path = format!(
             "xl/worksheets/sheet{}.xml",
@@ -415,11 +450,22 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             }
         }
 
-        // Flatten grid into text table rows.
+        // Flatten grid into text table rows, clipped to the print area.
         let mut table_rows: Vec<Vec<String>> = Vec::new();
-        for r in 0..max_row {
+        let (row_start, row_end, col_start, col_end) = print_areas.get(&sheet_index).map_or(
+            (0, max_row.saturating_sub(1), 0, max_col.saturating_sub(1)),
+            |range| {
+                (
+                    range.0.min(max_row.saturating_sub(1)),
+                    range.1.min(max_row.saturating_sub(1)),
+                    range.2.min(max_col.saturating_sub(1)),
+                    range.3.min(max_col.saturating_sub(1)),
+                )
+            },
+        );
+        for r in row_start..=row_end {
             let mut row_cells = Vec::new();
-            for c in 0..max_col {
+            for c in col_start..=col_end {
                 if let Some(value) = grid.get(&(r, c)) {
                     row_cells.push(value.clone());
                 } else {
@@ -711,5 +757,37 @@ mod pagination_and_format_tests {
         assert!(texts.contains("50.00%"), "{texts}");
         assert!(texts.contains("1,234,567.89"), "{texts}");
         assert!(texts.contains("42"), "{texts}");
+    }
+    #[test]
+    fn clips_to_print_area_defined_name() {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Sheet1!$A$1:$B$2</definedName></definedNames></workbook>"#).unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>R1A</t></is></c><c r="B1" t="inlineStr"><is><t>R1B</t></is></c><c r="C1" t="inlineStr"><is><t>OUTSIDE-COL</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>R2A</t></is></c><c r="B2" t="inlineStr"><is><t>R2B</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>OUTSIDE-ROW</t></is></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        let ir = xlsx_to_ir(&buf).expect("print area xlsx");
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(text.contains("R1A") && text.contains("R2B"), "{text}");
+        assert!(
+            !text.contains("OUTSIDE-ROW") && !text.contains("OUTSIDE-COL"),
+            "{text}"
+        );
     }
 }
