@@ -50,5 +50,21 @@ mcp="$(curl -sS -H 'Authorization: Bearer smoke-token' -X POST "http://127.0.0.1
     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')"
 echo "$mcp" | grep -q '"tools"' && echo "ok: /mcp tools/list" || { echo "FAIL: /mcp tools/list"; FAIL=$((FAIL+1)); }
 
+# Concurrency: 20 parallel /health requests.
+seq 1 20 | xargs -P 10 -I{} curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1
+if [[ $? -eq 0 ]]; then echo "ok: 20 concurrent /health"; else echo "FAIL: concurrent /health"; FAIL=$((FAIL+1)); fi
+
+# Invalid JSON body -> 400.
+bad="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer smoke-token' -X POST "http://127.0.0.1:$PORT/tool" -d '{not json')"
+check "invalid JSON -> 400" "400" "$bad"
+
+# Unknown endpoint -> 404.
+nf="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer smoke-token' "http://127.0.0.1:$PORT/nope")"
+check "unknown endpoint -> 404" "404" "$nf"
+
+# Unknown tool -> 400.
+ut="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer smoke-token' -X POST "http://127.0.0.1:$PORT/tool" -d '{"name":"nope","arguments":{}}')"
+check "unknown tool -> 404" "404" "$ut"
+
 echo "serve_smoke: $FAIL failure(s)"
 exit $((FAIL > 0))
