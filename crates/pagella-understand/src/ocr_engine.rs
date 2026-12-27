@@ -241,6 +241,105 @@ pub fn recognize_gray(image: &GrayImage) -> OcrPage {
     }
 }
 
+/// Recognizes a vertical (right-to-left columns, top-to-bottom glyphs) scan.
+#[must_use]
+pub fn recognize_gray_vertical(image: &GrayImage) -> OcrPage {
+    let mask = ink_mask(image);
+    let width = image.width;
+    let height = image.height;
+    // Column projection: right-to-left reading order.
+    let mut col_active = vec![false; width];
+    for (x, slot) in col_active.iter_mut().enumerate() {
+        let count = (0..height).filter(|&y| mask[y * width + x]).count();
+        *slot = count >= 2;
+    }
+    let mut columns: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (x, &active) in col_active.iter().enumerate() {
+        if active {
+            if start.is_none() {
+                start = Some(x);
+            }
+        } else if let Some(s) = start.take() {
+            if x - s >= 8 {
+                columns.push((s, x));
+            }
+        }
+    }
+    if let Some(s) = start
+        && height - s >= 8
+    {
+        columns.push((s, width));
+    }
+    columns.sort_by_key(|c| std::cmp::Reverse(c.0));
+    let mut blocks = Vec::new();
+    for (x0, x1) in columns {
+        let mut row_active = vec![false; height];
+        for (y, slot) in row_active.iter_mut().enumerate() {
+            let count = (x0..x1).filter(|&x| mask[y * width + x]).count();
+            *slot = count >= 1;
+        }
+        let mut cells: Vec<(usize, usize)> = Vec::new();
+        let mut start = None;
+        for (y, &active) in row_active.iter().enumerate() {
+            if active {
+                if start.is_none() {
+                    start = Some(y);
+                }
+            } else if let Some(s) = start.take() {
+                if y - s >= 3 {
+                    cells.push((s, y));
+                }
+            }
+        }
+        if let Some(s) = start
+            && height - s >= 3
+        {
+            cells.push((s, height));
+        }
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (a, b) in cells {
+            if let Some(last) = merged.last_mut()
+                && a <= last.1 + 1
+            {
+                last.1 = b;
+            } else {
+                merged.push((a, b));
+            }
+        }
+        let mut text = String::new();
+        for (y0, y1) in &merged {
+            let observed = normalize_cell(&mask, width, x0, x1, *y0, *y1);
+            let (ch, _) = match_template(&observed);
+            text.push(ch);
+        }
+        if text.is_empty() {
+            continue;
+        }
+        let line = OcrLine {
+            bbox: Rect::new(
+                x0 as f64,
+                merged.first().map_or(0.0, |c| c.0 as f64),
+                (x1 - x0) as f64,
+                (merged.last().map_or(height, |c| c.1) - merged.first().map_or(0, |c| c.0)) as f64,
+            ),
+            text,
+            font_size: (x1 - x0) as f64 * 0.8,
+            font_name: Some("PagellaTemplateOcr".to_owned()),
+            color: Color::default(),
+        };
+        blocks.push(OcrBlock {
+            bbox: line.bbox,
+            kind: crate::OcrBlockKind::Text,
+            lines: vec![line],
+        });
+    }
+    OcrPage {
+        width: width as f64,
+        height: height as f64,
+        blocks,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +394,35 @@ mod tests {
     fn clears_on_blank_image() {
         let image = GrayImage::new(32, 32, vec![255; 32 * 32]).expect("image");
         assert!(recognize_gray(&image).blocks.is_empty());
+    }
+    #[test]
+    fn recognizes_vertical_columns_right_to_left() {
+        let width = 60usize;
+        let height = 80usize;
+        let mut pixels = vec![255u8; width * height];
+        // Right column: "中文", left column: "排版".
+        let columns = [(32usize, "中文"), (4usize, "排版")];
+        for (ox, line) in columns {
+            for (i, ch) in line.chars().enumerate() {
+                let tpl = glyph_template(ch);
+                let oy = 4 + i * 24;
+                for gy in 0..GRID {
+                    for gx in 0..GRID {
+                        if tpl[gy * GRID + gx] {
+                            pixels[(oy + gy) * width + ox + gx] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        let image = GrayImage::new(width, height, pixels).expect("image");
+        let page = recognize_gray_vertical(&image);
+        let text: Vec<&str> = page
+            .blocks
+            .iter()
+            .flat_map(|b| b.lines.iter())
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(text, vec!["中文", "排版"]);
     }
 }

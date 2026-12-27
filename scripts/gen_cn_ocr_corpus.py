@@ -82,6 +82,31 @@ def render_page(lines: list[str], seed: int, seal: bool = True) -> bytes:
     return bytes(rgb)
 
 
+def render_vertical_page(columns: list[str], seed: int) -> bytes:
+    rng = random.Random(seed + 5000)
+    rgb = bytearray([255] * (PAGE_W * PAGE_H * 3))
+    max_rows = max(len(c) for c in columns)
+    pitch = 24
+    for col_idx, col in enumerate(columns):
+        x0 = PAGE_W - MARGIN - (col_idx + 1) * pitch
+        for row, ch in enumerate(col):
+            if ch == " ":
+                continue
+            tpl = glyph_template(ch)
+            y0 = MARGIN + row * pitch
+            for gy in range(G):
+                for gx in range(G):
+                    if tpl[gy][gx]:
+                        py, px = y0 + gy, x0 + gx
+                        if px < PAGE_W and py < PAGE_H:
+                            i = (py * PAGE_W + px) * 3
+                            rgb[i] = rgb[i + 1] = rgb[i + 2] = 0
+    for _ in range(PAGE_W * PAGE_H // 80):
+        i = rng.randrange(0, PAGE_W * PAGE_H) * 3
+        v = rng.randint(200, 245)
+        rgb[i] = rgb[i + 1] = rgb[i + 2] = v
+    return bytes(rgb)
+
 def encode_png(rgb: bytes, width: int, height: int) -> bytes:
     raw = b"".join(b"\x00" + rgb[y * width * 3 : (y + 1) * width * 3] for y in range(height))
 
@@ -151,7 +176,22 @@ def main() -> None:
         (OUT / f"{case_id}.pdf").write_bytes(build_image_pdf(rgb, PAGE_W, PAGE_H))
         golden[case_id] = {"lines": lines}
     (OUT / "golden.json").write_text(json.dumps(golden, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"wrote {len(golden)} synthetic scanned PNG+PDF pages to {OUT}")
+    # Vertical column samples (right-to-left column order).
+    vertical_golden = {}
+    max_chars = (PAGE_H - 2 * MARGIN) // 24
+    for i in range(10):
+        case_id = f"ocr-vertical-{i + 1:03d}"
+        a = "中文排版系统"[:max_chars]
+        b = "研描识别引擎"[:max_chars]
+        columns = [a, b]
+        rgb = render_vertical_page(columns, seed=2000 + i)
+        (OUT / f"{case_id}.png").write_bytes(encode_png(rgb, PAGE_W, PAGE_H))
+        (OUT / f"{case_id}.pdf").write_bytes(build_image_pdf(rgb, PAGE_W, PAGE_H))
+        vertical_golden[case_id] = {"columns": columns}
+    (OUT / "golden_vertical.json").write_text(
+        json.dumps(vertical_golden, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"wrote {len(golden)} horizontal and {len(vertical_golden)} vertical scanned pages to {OUT}")
 
 
 if __name__ == "__main__":

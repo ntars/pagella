@@ -121,7 +121,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "ocr",
-        usage: "pagella ocr <scan.pdf|ocr.json> -o <out.md> [--lang <tag>] [--coordinates] [--json]",
+        usage: "pagella ocr <scan.pdf|scan.png|ocr.json> -o <out.md> [--lang <tag>] [--coordinates] [--vertical] [--json]",
         summary: "Run layout analysis and OCR on scanned documents.",
         milestone: "M5",
         options: &[
@@ -130,6 +130,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             (
                 "--coordinates",
                 "Include HTML bbox comments in Markdown output.",
+            ),
+            (
+                "--vertical",
+                "Recognize vertical right-to-left columns on scanned images.",
             ),
             (
                 "--json",

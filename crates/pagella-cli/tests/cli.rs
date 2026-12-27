@@ -3330,3 +3330,27 @@ fn ocr_recognizes_synthetic_scanned_pdf_and_png() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ocr_vertical_columns_right_to_left() {
+    let dir = std::env::temp_dir().join(format!("pagella-ocr-vertical-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/cn/ocr/ocr-vertical-001.png"
+    );
+    let out = dir.join("vertical.md");
+    let result = pagella(&["ocr", "--vertical", src, "-o", out.to_str().expect("out")]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = std::fs::read_to_string(&out).expect("ocr output");
+    assert!(text.contains("中文排版系统"), "{text}");
+    assert!(text.contains("研描识别引擎"), "{text}");
+    assert!(text.find("中文排版系统").unwrap() < text.find("研描识别引擎").unwrap());
+    let _ = std::fs::remove_dir_all(dir);
+}

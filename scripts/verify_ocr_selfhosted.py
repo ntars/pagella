@@ -57,8 +57,28 @@ def main() -> int:
                 if cer(ref, got) > 0.03:
                     print(f"FAIL {case_id}.{ext}: CER {cer(ref, got):.3f}")
                     failed += 1
+        # Vertical column samples (right-to-left column reading order).
+        vg = json.loads((CORPUS / "golden_vertical.json").read_text(encoding="utf-8"))
+        for case_id, want in vg.items():
+            ref = "".join(want["columns"])
+            src = CORPUS / f"{case_id}.png"
+            out = Path(tmp) / f"{case_id}.md"
+            proc = subprocess.run(
+                [BIN, "ocr", "--vertical", str(src), "-o", str(out)], capture_output=True, text=True
+            )
+            if proc.returncode != 0:
+                print(f"FAIL {case_id}: {proc.stderr.strip()}")
+                failed += 1
+                continue
+            got = "".join("".join(out.read_text(encoding="utf-8").splitlines()).split())
+            err = round(cer(ref, got) * len(ref))
+            total_ref += len(ref)
+            total_err += err
+            if cer(ref, got) > 0.03:
+                print(f"FAIL {case_id}: CER {cer(ref, got):.3f} got {got}")
+                failed += 1
     overall = total_err / max(1, total_ref)
-    print(f"ocr verification: {len(golden)} pages x 2 paths, CER {overall:.4f}, {failed} failures")
+    print(f"ocr verification: {len(golden)} horizontal + {len(vg)} vertical pages, CER {overall:.4f}, {failed} failures")
     return 1 if failed else 0
 
 

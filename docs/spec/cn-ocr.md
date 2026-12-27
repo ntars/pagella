@@ -10,10 +10,10 @@
   来自自研 DOCX 真值 + ASCII + 中文标点，由 `scripts/gen_ocr_charset.py` 生成）。
 - 管线：Otsu 二值化 → 水平行投影 → 垂直字切分 → 18×18 内框归一化 → 汉明距离模板匹配 →
   `OcrPage` / `pagella.ocr/v1`。
-- CLI：`pagella ocr scan.pdf|scan.png -o out.md [--json]`。PDF 无文本层时自动栅格化（72 dpi）走 OCR；
+- CLI：`pagella ocr scan.pdf|scan.png -o out.md [--json] [--vertical]`；`--vertical` 走右→左竖排列识别（`recognize_gray_vertical`）。PDF 无文本层时自动栅格化（72 dpi）走 OCR；
   有文本层时仍走原有文本抽取路径。
 
 ## 自研语料与门禁
 - `corpus/cn/ocr/`：`scripts/gen_cn_ocr_corpus.py` 生成 20 页 PNG + 纯图像 PDF（无文本层，含扫描噪声与红章）+ `golden.json`。
-- `python3 scripts/verify_ocr_selfhosted.py`：20 页 × 2 路径，CER 0.0006（门禁 ≤ 0.03）。
+- `python3 scripts/verify_ocr_selfhosted.py`：20 页横排 × 2 路径 + 10 页竖排，CER 0.0006（门禁 ≤ 0.03）。
 - 限制：仅适用于自研模板字形；其他字体需相应模板集，模型推理（CRNN/CTC）列为后续工作。
