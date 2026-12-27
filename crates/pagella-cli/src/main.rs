@@ -206,7 +206,8 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
         Ok(document) => document,
         Err(pagella_pdf::PdfError::InvalidPassword) => {
             return Err(CliError::Runtime(
-                "incorrect PDF password (or unsupported encryption)".to_owned(),
+                "pagella.crypto: bad password (incorrect PDF password or unsupported encryption)"
+                    .to_owned(),
             ));
         }
         Err(pagella_pdf::PdfError::Encrypted) => {
@@ -397,7 +398,8 @@ fn run_text(args: &[String]) -> Result<u8, CliError> {
         Ok(document) => document,
         Err(pagella_pdf::PdfError::InvalidPassword) => {
             return Err(CliError::Runtime(
-                "incorrect PDF password (or unsupported encryption)".to_owned(),
+                "pagella.crypto: bad password (incorrect PDF password or unsupported encryption)"
+                    .to_owned(),
             ));
         }
         Err(pagella_pdf::PdfError::Encrypted) => {
@@ -3862,7 +3864,8 @@ fn run_validate(args: &[String]) -> Result<u8, CliError> {
         Ok(document) => document,
         Err(pagella_pdf::PdfError::InvalidPassword) => {
             return Err(CliError::Runtime(
-                "incorrect PDF password (or unsupported encryption)".to_owned(),
+                "pagella.crypto: bad password (incorrect PDF password or unsupported encryption)"
+                    .to_owned(),
             ));
         }
         Err(pagella_pdf::PdfError::Encrypted) => {

@@ -290,6 +290,7 @@ pub fn reverse_adapters() -> Vec<JsonArtifactAdapter> {
         JsonArtifactAdapter::new("encoding", "reverse-encoding"),
         JsonArtifactAdapter::new("ofd-roundtrip", "reverse-ofd-roundtrip"),
         JsonArtifactAdapter::new("office", "reverse-office"),
+        JsonArtifactAdapter::new("pdf-crypto", "reverse-pdf-crypto"),
     ]
 }
 

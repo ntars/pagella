@@ -22,6 +22,7 @@ REVERSE_CASES = {
     "reverse-encoding": ("reverse", "encoding", 100),
     "reverse-ofd-roundtrip": ("reverse", "ofd-roundtrip", 20),
     "reverse-office": ("reverse", "office", 30),
+    "reverse-pdf-crypto": ("reverse", "pdf-crypto", 30),
 }
 
 

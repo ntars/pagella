@@ -1,0 +1,212 @@
+{
+  "enc-r2-01.pdf": {
+    "revision": 2,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -4,
+    "text": "Encrypted sample 01 R2"
+  },
+  "enc-r2-02.pdf": {
+    "revision": 2,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -4,
+    "text": "Encrypted sample 02 R2"
+  },
+  "enc-r2-03.pdf": {
+    "revision": 2,
+    "user_password": "",
+    "owner_password": "owner-password1",
+    "permissions": -3904,
+    "text": "Encrypted sample 03 R2"
+  },
+  "enc-r2-04.pdf": {
+    "revision": 2,
+    "user_password": "user-password-01",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 04 R2"
+  },
+  "enc-r2-05.pdf": {
+    "revision": 2,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -44,
+    "text": "Encrypted sample 05 R2"
+  },
+  "enc-r2-06.pdf": {
+    "revision": 2,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 06 R2"
+  },
+  "enc-r3-07.pdf": {
+    "revision": 3,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -4,
+    "text": "Encrypted sample 07 R3"
+  },
+  "enc-r3-08.pdf": {
+    "revision": 3,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -4,
+    "text": "Encrypted sample 08 R3"
+  },
+  "enc-r3-09.pdf": {
+    "revision": 3,
+    "user_password": "",
+    "owner_password": "owner-password1",
+    "permissions": -3904,
+    "text": "Encrypted sample 09 R3"
+  },
+  "enc-r3-10.pdf": {
+    "revision": 3,
+    "user_password": "user-password-01",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 10 R3"
+  },
+  "enc-r3-11.pdf": {
+    "revision": 3,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -44,
+    "text": "Encrypted sample 11 R3"
+  },
+  "enc-r3-12.pdf": {
+    "revision": 3,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 12 R3"
+  },
+  "enc-r4-13.pdf": {
+    "revision": 4,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -4,
+    "text": "Encrypted sample 13 R4"
+  },
+  "enc-r4-14.pdf": {
+    "revision": 4,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -4,
+    "text": "Encrypted sample 14 R4"
+  },
+  "enc-r4-15.pdf": {
+    "revision": 4,
+    "user_password": "",
+    "owner_password": "owner-password1",
+    "permissions": -3904,
+    "text": "Encrypted sample 15 R4"
+  },
+  "enc-r4-16.pdf": {
+    "revision": 4,
+    "user_password": "user-password-01",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 16 R4"
+  },
+  "enc-r4-17.pdf": {
+    "revision": 4,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -44,
+    "text": "Encrypted sample 17 R4"
+  },
+  "enc-r4-18.pdf": {
+    "revision": 4,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 18 R4"
+  },
+  "enc-r5-19.pdf": {
+    "revision": 5,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -4,
+    "text": "Encrypted sample 19 R5"
+  },
+  "enc-r5-20.pdf": {
+    "revision": 5,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -4,
+    "text": "Encrypted sample 20 R5"
+  },
+  "enc-r5-21.pdf": {
+    "revision": 5,
+    "user_password": "",
+    "owner_password": "owner-password1",
+    "permissions": -3904,
+    "text": "Encrypted sample 21 R5"
+  },
+  "enc-r5-22.pdf": {
+    "revision": 5,
+    "user_password": "user-password-01",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 22 R5"
+  },
+  "enc-r5-23.pdf": {
+    "revision": 5,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -44,
+    "text": "Encrypted sample 23 R5"
+  },
+  "enc-r5-24.pdf": {
+    "revision": 5,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 24 R5"
+  },
+  "enc-r6-25.pdf": {
+    "revision": 6,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -4,
+    "text": "Encrypted sample 25 R6"
+  },
+  "enc-r6-26.pdf": {
+    "revision": 6,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -4,
+    "text": "Encrypted sample 26 R6"
+  },
+  "enc-r6-27.pdf": {
+    "revision": 6,
+    "user_password": "",
+    "owner_password": "owner-password1",
+    "permissions": -3904,
+    "text": "Encrypted sample 27 R6"
+  },
+  "enc-r6-28.pdf": {
+    "revision": 6,
+    "user_password": "user-password-01",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 28 R6"
+  },
+  "enc-r6-29.pdf": {
+    "revision": 6,
+    "user_password": "user-password-01",
+    "owner_password": "owner-password1",
+    "permissions": -44,
+    "text": "Encrypted sample 29 R6"
+  },
+  "enc-r6-30.pdf": {
+    "revision": 6,
+    "user_password": "",
+    "owner_password": "",
+    "permissions": -3904,
+    "text": "Encrypted sample 30 R6"
+  }
+}
