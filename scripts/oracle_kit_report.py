@@ -21,7 +21,7 @@ from pathlib import Path
 
 SCHEMA = "pagella-oracle/report@1"
 APP = "pagella"
-VERSION = "1.0.0-alpha.2"
+VERSION = "1.0.0-alpha.3"
 BUILD = "k7-toy-kit"
 
 

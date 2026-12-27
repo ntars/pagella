@@ -8,7 +8,7 @@
   "oracle": {
     "app": "pagella",
     "build": "k7-toy-kit",
-    "version": "1.0.0-alpha.2"
+    "version": "1.0.0-alpha.3"
   },
   "schema": "pagella-oracle/report@1",
   "sha256": "030c166f3fd41b54079f54a732d4eac38d37c2b8c9b696f46de3a460a4326ebd",
