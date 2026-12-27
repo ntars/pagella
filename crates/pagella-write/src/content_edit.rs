@@ -135,6 +135,76 @@ pub fn estimate_text_replacement_fit(
     })
 }
 
+/// Reflows a replacement over multiple lines when it overflows the target width
+/// (W-17 minimal paragraph wrap).
+///
+/// Removes the target text, splits the replacement greedily by characters per
+/// line based on the target's average glyph width, and appends one text block
+/// per line at `line_height = font_size * line_height_factor` below the origin.
+/// Returns the saved PDF bytes and the number of lines placed.
+pub fn reflow_text_replacement(
+    document: &Document,
+    replacement: &TextReplacement,
+    line_height_factor: f64,
+) -> Result<(Vec<u8>, usize), WriteError> {
+    let fit = estimate_text_replacement_fit(document, replacement)?;
+    let target_chars = replacement.target.chars().count().max(1) as f64;
+    let char_width = if fit.target_width > 0.0 {
+        fit.target_width / target_chars
+    } else {
+        fit.font_size * 0.5
+    }
+    .max(0.5);
+    let chars_per_line = ((fit.available_width / char_width).floor() as usize).max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for ch in replacement.replacement.chars() {
+        if current.chars().count() >= chars_per_line {
+            lines.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        return Err(WriteError::Invalid("replacement text is empty".to_owned()));
+    }
+    let (removal_updates, _) = remove_text_bytes(
+        document,
+        &TextRemoval {
+            page: replacement.page,
+            target: replacement.target.clone(),
+        },
+    )?;
+    use crate::incremental_save;
+    let mut bytes = incremental_save(document, &removal_updates, &Dict::new())?;
+    let factor = if line_height_factor.is_finite() && line_height_factor > 0.0 {
+        line_height_factor
+    } else {
+        1.2
+    };
+    for (index, line) in lines.iter().enumerate() {
+        let current_doc = Document::open(bytes.clone())
+            .map_err(|error| WriteError::Invalid(format!("reflow reopen failed: {error}")))?;
+        let (updates, trailer) = add_text_block(
+            &current_doc,
+            &TextBlock {
+                page: replacement.page,
+                position: [
+                    fit.origin[0],
+                    fit.origin[1] - index as f64 * fit.font_size * factor,
+                ],
+                size: fit.font_size,
+                text: line.clone(),
+                color: [0.0, 0.0, 0.0],
+            },
+        )?;
+        bytes = incremental_save(&current_doc, &updates, &trailer)?;
+    }
+    Ok((bytes, lines.len()))
+}
+
 /// Replaces exact string operands while copying `BI ... ID ... EI` inline
 /// image blocks verbatim (W-17).
 fn replace_outside_inline_images(
@@ -1416,6 +1486,50 @@ mod tests {
             pagella_pdf::text_extract::extract_page_text_with_document(&final_doc, &pages[0], 0)
                 .expect("extract");
         assert!(extracted.spans.iter().all(|span| span.text != "Delete me"));
+    }
+
+    #[test]
+    fn reflows_long_replacement_into_multiple_lines() {
+        let document = Document::open(sample_pdf()).expect("open sample");
+        let (updates, trailer) = add_text_block(
+            &document,
+            &TextBlock {
+                page: 0,
+                position: [10.0, 80.0],
+                size: 12.0,
+                text: "Hello".to_owned(),
+                color: [0.0, 0.0, 0.0],
+            },
+        )
+        .expect("add text");
+        let with_text =
+            crate::incremental_save(&document, &updates, &trailer).expect("save initial");
+        let reopened = Document::open(with_text).expect("reopen");
+        let replacement_text = "Hello wonderful world of reflowed text blocks";
+        let (bytes, lines) = reflow_text_replacement(
+            &reopened,
+            &TextReplacement {
+                page: 0,
+                target: "Hello".to_owned(),
+                replacement: replacement_text.to_owned(),
+            },
+            1.2,
+        )
+        .expect("reflow");
+        assert!(lines >= 2, "expected multi-line reflow, got {lines} lines");
+        let final_doc = Document::open(bytes).expect("reopen reflow");
+        let pages = final_doc.pages().expect("pages");
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&final_doc, &pages[0], 0)
+                .expect("extract");
+        let joined: String = extracted
+            .spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join("");
+        assert_eq!(joined.replace(' ', ""), replacement_text.replace(' ', ""));
+        assert!(extracted.spans.len() >= 2);
     }
 
     #[test]

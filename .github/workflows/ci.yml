@@ -82,6 +82,10 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --target wasm32-unknown-unknown
+      - name: Build pagella-wasm and size gate
+        run: |
+          cargo build -p pagella-wasm --target wasm32-unknown-unknown --release
+          bash scripts/wasm_size_gate.sh target/wasm32-unknown-unknown/release/pagella_wasm.wasm
 
   selfhosted:
     runs-on: ubuntu-latest

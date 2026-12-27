@@ -1434,9 +1434,9 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
             "`insert` cannot be combined with other edit operations yet".to_owned(),
         ));
     }
-    if !matches!(reflow.as_str(), "off" | "error" | "shrink") {
+    if !matches!(reflow.as_str(), "off" | "error" | "shrink" | "wrap") {
         return Err(CliError::Usage(
-            "`--reflow` accepts `off`, `error`, or `shrink`".to_owned(),
+            "`--reflow` accepts `off`, `error`, `shrink`, or `wrap`".to_owned(),
         ));
     }
     if has_edits && (rebuild || objstm) {
@@ -1509,7 +1509,12 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
                 fit.predicted_width, fit.available_width
             )));
         }
-        if reflow == "shrink" && fit.as_ref().is_some_and(|fit| fit.overflow) {
+        if reflow == "wrap" {
+            let (bytes, _lines) =
+                pagella_write::reflow_text_replacement(&document, replacement, 1.2)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?;
+            bytes
+        } else if reflow == "shrink" && fit.as_ref().is_some_and(|fit| fit.overflow) {
             let fit = fit.expect("fit checked above");
             let (mut updates, _) = pagella_write::remove_text_bytes(
                 &document,

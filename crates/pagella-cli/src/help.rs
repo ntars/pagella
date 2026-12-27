@@ -159,7 +159,7 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("-o, --output <file>", "Output file."),
             (
                 "--reflow <mode>",
-                "Replacement fit check: off (default), error, or shrink.",
+                "Replacement handling: off (default), error, shrink, or wrap (multi-line reflow).",
             ),
         ],
     },

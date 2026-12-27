@@ -3427,3 +3427,66 @@ fn ocr_marks_red_seal_region_as_image_block() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn edit_reflow_wrap_splits_replacement_over_lines() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-reflow-wrap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let add_ops = dir.join("add.json");
+    let wrap_ops = dir.join("wrap.json");
+    let mid = dir.join("mid.pdf");
+    let out = dir.join("out.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("input");
+    std::fs::write(
+        &add_ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"Hello"}}"#,
+    )
+    .expect("add ops");
+    let first = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        add_ops.to_str().expect("ops"),
+        "-o",
+        mid.to_str().expect("mid"),
+    ]);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let long = "Hello wonderful world of reflowed text blocks";
+    let ops = serde_json::json!({
+        "replace_text": {"page": 1, "target": "Hello", "replacement": long}
+    });
+    std::fs::write(&wrap_ops, ops.to_string()).expect("wrap ops");
+    let second = pagella(&[
+        "edit",
+        mid.to_str().expect("mid"),
+        "--ops",
+        wrap_ops.to_str().expect("ops"),
+        "--reflow",
+        "wrap",
+        "-o",
+        out.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let text = pagella(&["text", out.to_str().expect("out")]);
+    assert_eq!(text.status.code(), Some(0));
+    let joined: String = stdout(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(joined.contains("wonderful world"), "{joined}");
+    let lines = stdout(&text).lines().count();
+    assert!(lines >= 2, "expected wrapped lines, got {lines}");
+    let _ = std::fs::remove_dir_all(dir);
+}
