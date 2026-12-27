@@ -187,13 +187,24 @@ pub fn replace_text_bytes(
                 "content object is not a stream".to_owned(),
             ));
         };
-        if stream.dict.get("Filter").is_some() {
-            return Err(WriteError::Unsupported(
-                "filtered content streams are not supported for text replacement".to_owned(),
-            ));
-        }
-        let mut lexer = Lexer::new(&stream.data);
-        let mut output = Vec::with_capacity(stream.data.len());
+        let decoded;
+        let data: &[u8] = if stream.dict.get("Filter").is_some() {
+            match document.decode_stream_object(&Object::Reference((number, 0))) {
+                Ok(bytes) => {
+                    decoded = bytes;
+                    &decoded
+                }
+                Err(error) => {
+                    return Err(WriteError::Unsupported(format!(
+                        "filtered content stream cannot be decoded: {error}"
+                    )));
+                }
+            }
+        } else {
+            &stream.data
+        };
+        let mut lexer = Lexer::new(data);
+        let mut output = Vec::with_capacity(data.len());
         let mut changed = false;
         while emit_content_token(
             lexer.next_token(),
@@ -213,6 +224,10 @@ pub fn replace_text_bytes(
         }
         replaced_any = true;
         let mut dict = stream.dict.clone();
+        if dict.get("Filter").is_some() {
+            dict.remove("Filter");
+            dict.remove("DecodeParms");
+        }
         dict.insert("Length", Object::Integer(output.len() as i64));
         updates.push(ObjectUpdate {
             number,
@@ -912,5 +927,71 @@ mod tests {
             pagella_pdf::text_extract::extract_page_text_with_document(&final_doc, &pages[0], 0)
                 .expect("extract");
         assert!(extracted.spans.iter().all(|span| span.text != "Delete me"));
+    }
+}
+
+#[cfg(test)]
+mod filtered_stream_tests {
+    use super::*;
+
+    fn flate_pdf() -> Vec<u8> {
+        let content = b"BT /F1 12 Tf 10 70 Td (Hello) Tj ET";
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(content, 6);
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let texts = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+        ];
+        for (index, body) in texts.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        // object 4: compressed content stream (raw bytes)
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
+                compressed.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn replaces_text_in_flate_filtered_stream() {
+        let document = Document::open(flate_pdf()).expect("open");
+        let (updates, _) = replace_text_bytes(
+            &document,
+            &TextReplacement {
+                page: 0,
+                target: "Hello".to_owned(),
+                replacement: "World".to_owned(),
+            },
+        )
+        .expect("filtered replace");
+        let saved = crate::incremental_save(&document, &updates, &Dict::new()).expect("save");
+        let reopened = Document::open(saved).expect("reopen");
+        let pages = reopened.pages().expect("pages");
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&reopened, &pages[0], 0)
+                .expect("extract");
+        assert!(extracted.spans.iter().any(|span| span.text == "World"));
     }
 }

@@ -681,6 +681,7 @@ dependencies = [
 name = "pagella-write"
 version = "1.0.0-alpha.6"
 dependencies = [
+ "miniz_oxide",
  "pagella-gm",
  "pagella-ir",
  "pagella-pdf",
