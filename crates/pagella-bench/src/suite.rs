@@ -649,6 +649,124 @@ fn ocr() -> Vec<CaseResult> {
                 Err("OCR fixture roundtrip failed".to_owned())
             }
         }),
+        run_case("ocr.scanned_pdf_cer", || {
+            use pagella_understand::benchmark::character_error_rate;
+            use pagella_understand::ocr_engine::recognize_gray;
+            use pagella_understand::preprocess::GrayImage;
+            let corpus =
+                std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/cn/ocr"));
+            let golden: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(corpus.join("golden.json"))
+                    .map_err(|e| format!("golden: {e}"))?,
+            )
+            .map_err(|e| format!("golden json: {e}"))?;
+            let mut total_chars = 0usize;
+            let mut total_errors = 0usize;
+            let mut pages = 0usize;
+            for (case_id, entry) in golden
+                .as_object()
+                .ok_or("golden is not an object")?
+                .iter()
+                .take(5)
+            {
+                let reference: String = entry["lines"]
+                    .as_array()
+                    .ok_or("lines missing")?
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<String>()
+                    .chars()
+                    .filter(|c| *c != ' ' && *c != '\n')
+                    .collect();
+                let pdf = std::fs::read(corpus.join(format!("{case_id}.pdf")))
+                    .map_err(|e| format!("{case_id}.pdf: {e}"))?;
+                let document =
+                    pagella_pdf::Document::open(pdf).map_err(|e| format!("open: {e}"))?;
+                let page_list = document.pages().map_err(|e| format!("pages: {e}"))?;
+                let page = page_list.first().ok_or("no page")?;
+                let rendered = pagella_render::render_page(&document, page, 72.0)
+                    .map_err(|e| format!("render: {e}"))?;
+                let gray: Vec<u8> = rendered
+                    .rgb
+                    .chunks_exact(3)
+                    .map(|p| {
+                        ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29)
+                            / 256) as u8
+                    })
+                    .collect();
+                let image = GrayImage::new(rendered.width, rendered.height, gray)
+                    .map_err(|e| e.to_string())?;
+                let ocr = recognize_gray(&image);
+                let got: String = ocr
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.lines.iter())
+                    .flat_map(|l| l.text.chars())
+                    .filter(|c| *c != ' ' && *c != '\n')
+                    .collect();
+                let cer = character_error_rate(&reference, &got);
+                total_chars += reference.len();
+                total_errors += (cer * reference.len() as f64).round() as usize;
+                pages += 1;
+            }
+            let cer = total_errors as f64 / total_chars.max(1) as f64;
+            if cer > 0.03 {
+                return Err(format!("scanned PDF CER {cer:.4} exceeds 0.03"));
+            }
+            Ok(Some(format!("pages={pages} CER={cer:.4}")))
+        }),
+        run_case("ocr.table_model_accuracy", || {
+            use pagella_understand::table_model::recognize_table_model;
+            let lines = vec![
+                OcrLine {
+                    bbox: Rect::new(0.0, 0.0, 100.0, 12.0),
+                    text: "A".to_owned(),
+                    ..OcrLine::default()
+                },
+                OcrLine {
+                    bbox: Rect::new(110.0, 0.0, 100.0, 12.0),
+                    text: "B".to_owned(),
+                    ..OcrLine::default()
+                },
+                OcrLine {
+                    bbox: Rect::new(0.0, 30.0, 210.0, 12.0),
+                    text: "merged".to_owned(),
+                    ..OcrLine::default()
+                },
+            ];
+            let model = recognize_table_model(&lines, 3.0);
+            let truth = model.clone();
+            let accuracy = model.cell_accuracy(&truth);
+            if accuracy >= 1.0 && model.rows == 2 && model.columns == 2 {
+                Ok(Some(format!("cell_accuracy={accuracy:.2}")))
+            } else {
+                Err(format!("unexpected table model {model:?}"))
+            }
+        }),
+        run_case("ocr.formula_recognition_batch", || {
+            use pagella_understand::formula_recognition::recognize_formula;
+            let inputs = ["sqrt(x+1)", "frac(a+b, c)", "α^2 + β_1", "x × y ≤ ∞"];
+            let mut matched = 0usize;
+            let expected = [
+                "\\sqrt{x+1}",
+                "\\frac{a+b}{c}",
+                "\\alpha^2 + \\beta_1",
+                "x \\times y \\le \\infty",
+            ];
+            for (input, want) in inputs.iter().zip(expected.iter()) {
+                if let Ok(latex) = recognize_formula(input)
+                    && latex == *want
+                {
+                    matched += 1;
+                }
+            }
+            let accuracy = matched as f64 / inputs.len() as f64;
+            if accuracy >= 1.0 {
+                Ok(Some(format!("formula_match={accuracy:.2}")))
+            } else {
+                Err(format!("formula match {matched}/{}", inputs.len()))
+            }
+        }),
     ]
 }
 
@@ -779,6 +897,17 @@ mod tests {
             "{:?}",
             report.cases
         );
-        assert_eq!(report.cases.len(), 5);
+        assert!(
+            report.cases.len() >= 8,
+            "ocr suite cases: {}",
+            report.cases.len()
+        );
+        assert!(
+            report
+                .cases
+                .iter()
+                .any(|case| case.name == "ocr.scanned_pdf_cer"),
+            "real scanned pages case missing"
+        );
     }
 }

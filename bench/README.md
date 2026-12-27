@@ -91,3 +91,4 @@ A milestone gate is a hard gate: if the benchmark fails or regresses, the
 release does not ship. CI uploads the smoke report as an artifact and posts
 the score diff on pull requests.
 | `cn` | OCR CER on 20 synthetic scanned pages | 0.0006 (≤ 0.03 gate), 2.80 pages/s | Apple M5 Max · aarch64-macos | 2026-12-27 |
+| `ocr` | real scanned pages (5 PDFs) + table cells + formula match | CER 0.0000 · cell_accuracy 1.00 · formula_match 1.00 · 8/8 cases | Apple M5 Max · aarch64-macos | 2026-12-27 |

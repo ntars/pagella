@@ -1646,9 +1646,10 @@ fn bench_ocr_suite_outputs_json_report() {
     let value: serde_json::Value =
         serde_json::from_str(stdout(&report).trim()).expect("bench JSON");
     assert_eq!(value["suite"], "ocr");
-    assert_eq!(value["cases"].as_array().expect("cases").len(), 5);
+    let cases = value["cases"].as_array().expect("cases").len();
+    assert!(cases >= 8, "ocr suite cases: {cases}");
     assert_eq!(value["metrics"][1]["name"], "cases_passed");
-    assert_eq!(value["metrics"][1]["value"], 5.0);
+    assert_eq!(value["metrics"][1]["value"], cases as f64);
 }
 
 #[test]

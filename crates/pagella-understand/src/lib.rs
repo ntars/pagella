@@ -18,6 +18,7 @@ pub mod ocr_engine;
 pub mod preprocess;
 pub mod quant;
 pub mod reading_order;
+pub mod table_model;
 pub mod table_structure;
 pub mod tensor;
 
@@ -167,12 +168,23 @@ pub fn ocr_to_ir(pages: &[OcrPage]) -> IrDocument {
                     source: *source,
                     raw: raw.clone(),
                 }),
-                OcrBlockKind::Table { rows, columns, .. } => BlockKind::Table {
-                    rows: *rows,
-                    columns: *columns,
-                    row_spans: Vec::new(),
-                    column_widths: Vec::new(),
-                },
+                OcrBlockKind::Table { rows, columns, .. } => {
+                    let model = crate::table_model::recognize_table_model(&block.lines, 3.0);
+                    let (row_spans, column_widths) = if model.rows == *rows
+                        && model.columns == *columns
+                        && !model.cells.is_empty()
+                    {
+                        (model.ir_row_spans(), model.column_widths.clone())
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
+                    BlockKind::Table {
+                        rows: *rows,
+                        columns: *columns,
+                        row_spans,
+                        column_widths,
+                    }
+                }
             };
             blocks.push(Block {
                 bbox: block.bbox,
