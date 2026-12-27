@@ -3268,6 +3268,36 @@ fn run_reverse(args: &[String]) -> Result<u8, CliError> {
         );
         return Ok(EXIT_SUCCESS);
     }
+    if lower.ends_with(".caj") || lower.ends_with(".kdh") {
+        let caj = pagella_caj::parse_caj(&data)
+            .map_err(|error| CliError::Runtime(format!("CAJ parse failed: {error}")))?;
+        let toc: Vec<serde_json::Value> = caj
+            .pages
+            .iter()
+            .map(|page| {
+                serde_json::json!({
+                    "number": page.number,
+                    "offset": page.offset,
+                    "length": page.length,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "schema": "pagella.reverse/v1",
+            "kind": "caj",
+            "version": caj.version,
+            "flags": caj.flags,
+            "pages": toc,
+            "metadata": pagella_caj::metadata_json(&caj),
+            "text_length": caj.text.chars().count(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string(&payload)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        );
+        return Ok(EXIT_SUCCESS);
+    }
     if lower.ends_with(".ofd") {
         let package = pagella_ofd::OfdPackage::parse(&data)
             .map_err(|error| CliError::Runtime(format!("OFD parse failed: {error}")))?;

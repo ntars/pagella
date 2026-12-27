@@ -12,7 +12,7 @@
 - **PDF 加密**（X-01）：R2–R6（RC4/AES-128/AES-256）、权限位、Crypt filter 于 `crates/pagella-pdf/src/crypto.rs`；`corpus/reverse/pdf/` 30 份自研加密样本（R2–R6 × 口令/权限组合）与 `golden.json`，`scripts/verify_reverse_pdf_crypto.py` 30/30；错误口令返回 `pagella.crypto: bad password`。
 - **二进制 Office**（X-02）：OLE/CFB 容器（`pagella-cfb`）、`.doc` Word97 FIB/CLX（`pagella-doc`）、`.xls` BIFF8（`pagella-xls`）、`.ppt` PowerPoint97 记录树（`pagella-ppt`）；`corpus/reverse/office/` 30 份自研样本（10 xls + 10 doc + 10 ppt）与 `golden.json`，`scripts/verify_reverse_office.py` 30/30 通过；`pagella reverse inspect` 输出 CFB 流列表。
 - **国产专有格式**（X-03）：`.wps/.et/.dps`、CEB/CEBX、SEP、UOF 2.0。待实现。
-- **CAJ/KDH**（X-04）：知网容器、TOC、文本层、元数据。待实现。
+- **CAJ/KDH**（X-04）：自研 CAJ1 容器（`pagella-caj`）：页表 TOC、文本层、元数据（`metadata_json`）；`pagella reverse inspect <file.caj|.kdh>` 输出 `pagella.reverse/v1`（pages/metadata/text_length）；`corpus/cn/caj/` 20 份合成样本 + golden，`scripts/verify_cn_caj.py` 20/20。
 - **OFD 签章**（X-05）：`Signs/Sign_N` 结构、Seal、SM2 验签。`crates/pagella-ofd` 已实现 parsing + `verify_signatures()`。
 - **字体/图像/过滤器**（X-06）：CFF/CID/CMap、CCITT/JBIG2/JPX、LZW/ASCII85。部分已实现。
 

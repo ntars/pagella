@@ -35,8 +35,25 @@ def main() -> int:
             if text.returncode != 0 or lacking:
                 print(f"FAIL {case_id}: missing {lacking[:2]}")
                 failed += 1
-            else:
-                print(f"ok {case_id}")
+                continue
+            inspect = subprocess.run(
+                [BIN, "reverse", "inspect", str(src)], capture_output=True, text=True
+            )
+            if inspect.returncode != 0:
+                print(f"FAIL {case_id}: inspect: {inspect.stderr.strip()}")
+                failed += 1
+                continue
+            report = json.loads(inspect.stdout)
+            if (
+                report.get("schema") != "pagella.reverse/v1"
+                or report.get("kind") != "caj"
+                or len(report.get("pages") or []) != want.get("pages")
+                or report.get("metadata") != want.get("metadata")
+            ):
+                print(f"FAIL {case_id}: reverse inspect mismatch: {report}")
+                failed += 1
+                continue
+            print(f"ok {case_id}")
     print(f"caj verification: {len(golden)} cases, {failed} failures")
     return 1 if failed else 0
 

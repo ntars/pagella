@@ -47,7 +47,12 @@ def main() -> None:
         text = title + "\n" + "\n".join(paragraphs) + "\n"
         meta = {"title": title, "journal": truth.get("category", ""), "year": "2026", "pages": "2"}
         (OUT / f"{case_id}.caj").write_bytes(build_caj(text, meta, 2))
-        golden[case_id] = {"title": title, "text": text}
+        golden[case_id] = {
+            "title": title,
+            "text": text,
+            "metadata": {**meta, "title": title},
+            "pages": 2,
+        }
     (OUT / "golden.json").write_text(json.dumps(golden, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"wrote 20 CAJ samples + golden.json to {OUT}")
 
