@@ -364,6 +364,35 @@ fn run_text(args: &[String]) -> Result<u8, CliError> {
         input.ok_or_else(|| CliError::Usage("`text` requires an input PDF path".to_owned()))?;
     let bytes = fs::read(&input)
         .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
+    // Plain-text input (.txt / .gb18030 / .gbk): decode GB18030/GBK to UTF-8
+    // (K-05). Valid UTF-8 input passes through unchanged.
+    let ext = Path::new(&input)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !bytes.starts_with(b"%PDF-") && matches!(ext.as_str(), "txt" | "gb18030" | "gbk" | "gb2312")
+    {
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text.to_owned(),
+            Err(_) => pagella_encoding::decode_gb18030_str(&bytes)
+                .map_err(|error| CliError::Runtime(format!("decoding {input}: {error}")))?,
+        };
+        if json_output {
+            let payload = serde_json::json!({
+                "schema": "pagella.text/v1",
+                "encoding": "gb18030",
+                "pages": [{"page": 1, "spans": [{"text": text}]}],
+            });
+            println!("{payload}");
+        } else {
+            print!("{text}");
+            if !text.ends_with('\n') {
+                println!();
+            }
+        }
+        return Ok(EXIT_SUCCESS);
+    }
     let document = match pagella_pdf::Document::open_with_password(bytes, password.as_deref()) {
         Ok(document) => document,
         Err(pagella_pdf::PdfError::InvalidPassword) => {
@@ -2680,6 +2709,43 @@ fn run_math(args: &[String]) -> Result<u8, CliError> {
     Ok(EXIT_SUCCESS)
 }
 
+/// Builds a single-page IR document from plain text (one block per line).
+fn plain_text_to_ir(text: &str) -> pagella_ir::Document {
+    let mut blocks = Vec::new();
+    let mut reading_order = 0u32;
+    for line in text.lines().map(str::trim_end) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let y = 72.0 + reading_order as f64 * 18.0;
+        blocks.push(pagella_ir::Block {
+            bbox: pagella_ir::Rect::new(72.0, y, 450.0, 14.0),
+            kind: pagella_ir::BlockKind::Text(line.to_owned()),
+            lines: vec![pagella_ir::Line {
+                bbox: pagella_ir::Rect::new(72.0, y, 450.0, 14.0),
+                baseline: y + 11.0,
+                glyphs: Vec::new(),
+                text: line.to_owned(),
+                style: pagella_ir::Style::default(),
+            }],
+            reading_order,
+        });
+        reading_order += 1;
+    }
+    pagella_ir::Document {
+        pages: vec![pagella_ir::Page {
+            width: 595.0,
+            height: 842.0,
+            blocks,
+            reading_order: (0..reading_order).collect(),
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Md,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    }
+}
+
 fn run_convert(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
@@ -2795,6 +2861,15 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("PPT conversion failed: {error}")))?;
             (ir, std::collections::HashMap::new())
         }
+        "txt" | "gb18030" | "gbk" => {
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(value) => value.to_owned(),
+                Err(_) => pagella_encoding::decode_gb18030_str(&bytes).map_err(|error| {
+                    CliError::Runtime(format!("GB18030 decoding failed: {error}"))
+                })?,
+            };
+            (plain_text_to_ir(&text), std::collections::HashMap::new())
+        }
         "json" => {
             let value: serde_json::Value = serde_json::from_slice(&bytes)
                 .map_err(|error| CliError::Usage(format!("invalid OCR JSON: {error}")))?;
@@ -2813,7 +2888,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         }
         other => {
             return Err(CliError::Usage(format!(
-                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, xls, caj, kdh, json, or pdf)"
+                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, xls, caj, kdh, txt, gb18030, gbk, json, or pdf)"
             )));
         }
     };

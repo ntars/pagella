@@ -286,4 +286,27 @@ mod tests {
         }
         assert_eq!(checked, 23940);
     }
+    #[test]
+    fn golden_table_matches_decode_and_encode() {
+        let table = include_str!("../../../corpus/cn/encoding/golden_table.tsv");
+        let mut checked = 0usize;
+        for line in table.lines() {
+            let Some((code, hex)) = line.split_once('\t') else {
+                continue;
+            };
+            let cp = u32::from_str_radix(code.trim_start_matches("U+"), 16).expect("code point");
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
+                .collect();
+            let decoded = decode_gb18030_str(&bytes).expect("decode");
+            assert_eq!(
+                decoded.chars().collect::<Vec<_>>(),
+                vec![char::from_u32(cp).expect("char")]
+            );
+            assert_eq!(encode_gb18030_str(&decoded), bytes);
+            checked += 1;
+        }
+        assert!(checked > 24000, "checked {checked}");
+    }
 }

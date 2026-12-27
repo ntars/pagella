@@ -3534,3 +3534,42 @@ fn invoice_extract_reads_scanned_png_and_pdf() {
         assert_eq!(value["total"], "113.00");
     }
 }
+
+#[test]
+fn text_and_convert_read_gb18030_plain_text() {
+    let dir = std::env::temp_dir().join(format!("pagella-gb18030-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/cn/encoding/sample-001.txt"
+    );
+    let text = pagella(&["text", src]);
+    assert_eq!(
+        text.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert!(
+        stdout(&text).contains("中原能源集团培训计划安排"),
+        "{}",
+        stdout(&text)
+    );
+    let pdf = dir.join("out.pdf");
+    let convert = pagella(&["convert", src, "-o", pdf.to_str().expect("pdf")]);
+    assert_eq!(
+        convert.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&convert.stderr)
+    );
+    let extracted = pagella(&["text", pdf.to_str().expect("pdf")]);
+    assert_eq!(extracted.status.code(), Some(0));
+    assert!(
+        stdout(&extracted).contains("中原能源集团培训计划安排"),
+        "{}",
+        stdout(&extracted)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

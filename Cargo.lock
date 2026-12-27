@@ -689,6 +689,7 @@ dependencies = [
  "pagella-cfb",
  "pagella-doc",
  "pagella-docx",
+ "pagella-encoding",
  "pagella-epub",
  "pagella-gm",
  "pagella-interop",

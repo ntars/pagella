@@ -26,3 +26,11 @@
 
 - GB 18030-2022 映射数据按公开国家标准映射生成自研数据（生成脚本可复现）。
 - 缺字 fallback 链（宋→Serif CJK、黑→Sans CJK、仿宋→FangSong、楷→Kai）与 CFF 子集仍待做。
+
+
+## 自研编码语料与 CLI（K-05）
+
+- `scripts/gen_cn_encoding_corpus.py`：`corpus/cn/encoding/golden_table.tsv`（全部 23,940 条两字节映射 + 四字节区间边界，共 24,318 条）+ 100 份 GB18030 纯文本样本 `sample-NNN.txt` 与 `golden.json`。
+- `cargo test -p pagella-encoding golden_table_matches_decode_and_encode` 全量核对解码/回编码一致。
+- CLI：`pagella text file.txt|file.gb18030|file.gbk` 按 GB18030 解码输出 UTF-8（`--json` 输出 `pagella.text/v1`）；`pagella convert file.gb18030 -o out.pdf` 经 IR 生成 PDF，`pagella text out.pdf` 无损。
+- `scripts/verify_cn_encoding_corpus.py`：100 份样本 × 2 路径（直接解码 + 转 PDF 回抽），0 failures。
