@@ -238,6 +238,15 @@ fn hex_value(byte: u8) -> u8 {
 }
 
 fn ascii85_decode(data: &[u8]) -> Result<Vec<u8>, PdfError> {
+    // PDF allows an optional leading `<~` marker (ISO 32000-1 §7.4.3).
+    let mut start = 0usize;
+    while start < data.len() && data[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    if data.get(start) == Some(&b'<') && data.get(start + 1) == Some(&b'~') {
+        start += 2;
+    }
+    let data = &data[start..];
     let mut out = Vec::new();
     let mut group = [0u8; 5];
     let mut count = 0usize;
@@ -416,6 +425,11 @@ mod tests {
             b"Hello World!"
         );
         assert_eq!(ascii85_decode(b"z~>").unwrap(), vec![0, 0, 0, 0]);
+        // Optional `<~` prefix inside a PDF stream.
+        assert_eq!(
+            ascii85_decode(b"<~87cURD]i,\"Ebo80~>").unwrap(),
+            b"Hello World!"
+        );
     }
 
     #[test]

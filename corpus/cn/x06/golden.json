@@ -1,0 +1,122 @@
+{
+  "x06-001": {
+    "filter": "/ASCIIHexDecode",
+    "text": "Filter sample 001"
+  },
+  "x06-002": {
+    "filter": "/ASCII85Decode",
+    "text": "Filter sample 002"
+  },
+  "x06-003": {
+    "filter": "/RunLengthDecode",
+    "text": "Filter sample 003"
+  },
+  "x06-004": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 004"
+  },
+  "x06-005": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 005"
+  },
+  "x06-006": {
+    "filter": "[/ASCIIHexDecode /FlateDecode]",
+    "text": "Filter sample 006"
+  },
+  "x06-007": {
+    "filter": "[/ASCII85Decode /FlateDecode]",
+    "text": "Filter sample 007"
+  },
+  "x06-008": {
+    "filter": "/ASCIIHexDecode",
+    "text": "Filter sample 008"
+  },
+  "x06-009": {
+    "filter": "/ASCII85Decode",
+    "text": "Filter sample 009"
+  },
+  "x06-010": {
+    "filter": "/RunLengthDecode",
+    "text": "Filter sample 010"
+  },
+  "x06-011": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 011"
+  },
+  "x06-012": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 012"
+  },
+  "x06-013": {
+    "filter": "[/ASCIIHexDecode /FlateDecode]",
+    "text": "Filter sample 013"
+  },
+  "x06-014": {
+    "filter": "[/ASCII85Decode /FlateDecode]",
+    "text": "Filter sample 014"
+  },
+  "x06-015": {
+    "filter": "/ASCIIHexDecode",
+    "text": "Filter sample 015"
+  },
+  "x06-016": {
+    "filter": "/ASCII85Decode",
+    "text": "Filter sample 016"
+  },
+  "x06-017": {
+    "filter": "/RunLengthDecode",
+    "text": "Filter sample 017"
+  },
+  "x06-018": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 018"
+  },
+  "x06-019": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 019"
+  },
+  "x06-020": {
+    "filter": "[/ASCIIHexDecode /FlateDecode]",
+    "text": "Filter sample 020"
+  },
+  "x06-021": {
+    "filter": "[/ASCII85Decode /FlateDecode]",
+    "text": "Filter sample 021"
+  },
+  "x06-022": {
+    "filter": "/ASCIIHexDecode",
+    "text": "Filter sample 022"
+  },
+  "x06-023": {
+    "filter": "/ASCII85Decode",
+    "text": "Filter sample 023"
+  },
+  "x06-024": {
+    "filter": "/RunLengthDecode",
+    "text": "Filter sample 024"
+  },
+  "x06-025": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 025"
+  },
+  "x06-026": {
+    "filter": "/FlateDecode",
+    "text": "Filter sample 026"
+  },
+  "x06-027": {
+    "filter": "[/ASCIIHexDecode /FlateDecode]",
+    "text": "Filter sample 027"
+  },
+  "x06-028": {
+    "filter": "[/ASCII85Decode /FlateDecode]",
+    "text": "Filter sample 028"
+  },
+  "x06-029": {
+    "filter": "/ASCIIHexDecode",
+    "text": "Filter sample 029"
+  },
+  "x06-030": {
+    "filter": "/ASCII85Decode",
+    "text": "Filter sample 030"
+  }
+}
