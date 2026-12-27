@@ -450,6 +450,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-caj"
+version = "1.0.0-alpha.6"
+dependencies = [
+ "pagella-ir",
+ "serde_json",
+]
+
+[[package]]
 name = "pagella-cfb"
 version = "1.0.0-alpha.6"
 
@@ -459,6 +467,7 @@ version = "1.0.0-alpha.6"
 dependencies = [
  "jpeg-decoder",
  "pagella-bench",
+ "pagella-caj",
  "pagella-cfb",
  "pagella-doc",
  "pagella-docx",

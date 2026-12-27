@@ -20,6 +20,7 @@ pagella-xls.workspace = true
 pagella-doc.workspace = true
 pagella-ppt.workspace = true
 pagella-invoice.workspace = true
+pagella-caj.workspace = true
 pagella-license.workspace = true
 pagella-interop.workspace = true
 pagella-wps.workspace = true

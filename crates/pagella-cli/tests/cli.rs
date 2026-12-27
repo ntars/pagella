@@ -3203,3 +3203,30 @@ fn vertical_pdf_renders_columns_and_extracts_text() {
     assert!(joined.contains('天'), "extracted text: {joined:?}");
     assert!(joined.contains('张'), "extracted text: {joined:?}");
 }
+
+#[test]
+fn convert_caj_reads_synthetic_container() {
+    let dir = std::env::temp_dir().join(format!("pagella-caj-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/cn/caj/caj-001.caj"
+    );
+    let out = dir.join("caj.pdf");
+    let result = pagella(&["convert", src, "-o", out.to_str().expect("out")]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", out.to_str().expect("out")]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(
+        stdout(&text).contains("中原能源集团培训计划安排"),
+        "{}",
+        stdout(&text)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

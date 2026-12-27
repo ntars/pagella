@@ -2583,6 +2583,11 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("UOF conversion failed: {error}")))?;
             (ir, std::collections::HashMap::new())
         }
+        "caj" | "kdh" => {
+            let ir = pagella_caj::caj_to_ir(&bytes)
+                .map_err(|error| CliError::Runtime(format!("CAJ conversion failed: {error}")))?;
+            (ir, std::collections::HashMap::new())
+        }
         "wps" | "et" | "dps" => {
             let ir = pagella_wps::wps_to_ir(&bytes)
                 .map_err(|error| CliError::Runtime(format!("WPS conversion failed: {error}")))?;
@@ -2621,7 +2626,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         }
         other => {
             return Err(CliError::Usage(format!(
-                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, xls, json, or pdf)"
+                "unsupported convert input extension `{other}` (expected docx, doc, epub, ofd, xlsx, pptx, ppt, uof, wps, et, dps, xls, caj, kdh, json, or pdf)"
             )));
         }
     };
