@@ -44,3 +44,14 @@ The name was adopted on 2026-12-18 after collision checks. Alternatives retained
 | Issue/PR templates | `.github/ISSUE_TEMPLATE/*.yml`, `.github/PULL_REQUEST_TEMPLATE.md` |
 | Crates | `pagella-<layer>` under `crates/pagella-<layer>/` |
 | Version strings | Pure `major.minor.patch` for releases; `-alpha.N`, `-beta.N`, `-rc.N` for pre-releases; tags carry no `v` prefix |
+
+## 5. Namespace / Registration Decisions (R-03, 2026-12-27)
+
+| Item | Status | Detail |
+| --- | --- | --- |
+| GitHub org `pagella` | 不做 | Repository remains `ntars/pagella`; no org migration planned |
+| crates.io `pagella` | 阻塞（凭据） | Publishing requires a crates.io API token not available in this workspace |
+| npm `pagella` | 不做 | No JS package is published; reserved for a future WASM package (W-15) |
+| PyPI `pagella` | 不做 | No Python package is published (project is no-Python by design) |
+| `pagella.dev` / `pagella.io` domains | 阻塞（凭据/外部） | Domain registration requires an external registrar account |
+| Trademark search | 阻塞（人工） | Formal trademark search/registration needs a human legal review |
