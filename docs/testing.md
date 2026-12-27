@@ -62,3 +62,14 @@ make cleanroom
 make goal-gate
 make verify-claims
 ```
+
+## Fuzz targets (W-19)
+
+`fuzz/fuzz_targets/` 共 8 个：`pdf_lexer`、`pdf_page_tree`、`pdf_content`、`ir`、`ofd_package`、`docx_package`、`epub_package`、`write_ops`；
+`nightly-fuzz.yml` 矩阵覆盖全部 8 个 target。本地 `cargo check --manifest-path fuzz/Cargo.toml` 通过。
+1h 持续运行记录待 nightly 跑后补充。
+
+## 性能与内存基线（W-18）
+
+`python3 scripts/bench_gate.py`：100 页文本 PDF 的 text/info/render 计时与 max RSS；
+2026-12-27 实测：text 9.21ms、render 36.24ms、info 5.41ms，max RSS 9.88MB。
