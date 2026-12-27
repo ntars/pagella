@@ -146,7 +146,7 @@ pub fn adapter_names() -> Vec<&'static str> {
 /// Suite names available in this build.
 #[must_use]
 pub fn suite_names() -> Vec<&'static str> {
-    vec!["smoke", "office"]
+    vec!["smoke", "office", "cn", "reverse"]
 }
 
 fn smoke_adapter(id: &'static str) -> impl OracleAdapter {
@@ -198,6 +198,12 @@ pub fn run_suite(suite: &str) -> Result<Vec<Report>, OracleError> {
 pub fn run_suite_with_root(suite: &str, root: &Path) -> Result<Vec<Report>, OracleError> {
     if suite == "office" {
         return adapters::run_office_suite(root);
+    }
+    if suite == "cn" {
+        return adapters::run_cn_suite(root);
+    }
+    if suite == "reverse" {
+        return adapters::run_reverse_suite(root);
     }
     if suite != "smoke" {
         return Err(OracleError::UnknownSuite(suite.to_owned()));
@@ -371,5 +377,19 @@ mod tests {
         assert_eq!(reports.len(), 3);
         assert!(reports.iter().all(|report| report.verdict == "pass"));
         assert!(reports[0].sha256.len() == 64);
+    }
+    #[test]
+    fn cn_and_reverse_suites_read_corpus_artifacts() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let cn = run_suite_with_root("cn", &root.join("corpus")).expect("cn suite");
+        assert_eq!(cn.len(), 7);
+        assert!(cn.iter().all(|report| report.verdict == "pass"), "{cn:?}");
+        assert!(cn.iter().any(|report| report.case_id == "cn-ocr"));
+        let reverse = run_suite_with_root("reverse", &root.join("corpus")).expect("reverse suite");
+        assert_eq!(reverse.len(), 4);
+        assert!(
+            reverse.iter().all(|report| report.verdict == "pass"),
+            "{reverse:?}"
+        );
     }
 }

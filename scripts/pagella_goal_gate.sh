@@ -23,14 +23,17 @@ fi
 
 echo "=== U3: CN typeset ==="
 if cargo test -p pagella-typeset >/tmp/gg_typeset.log 2>&1 && grep -q 'test result: ok' /tmp/gg_typeset.log \
-    && cargo run -q -p pagella-cli -- bench --suite cn --json >/tmp/gg_cn_bench.log 2>&1; then
+    && cargo run -q -p pagella-cli -- bench --suite cn --json >/tmp/gg_cn_bench.log 2>&1 \
+    && cargo run -q -p pagella-cli -- oracle run --suite cn --json >/tmp/gg_cn_oracle.log 2>&1; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U4: Reverse suite ==="
-if cargo test -p pagella-pdf >/tmp/gg_pdf.log 2>&1 && grep -q 'test result: ok' /tmp/gg_pdf.log; then
+if cargo test -p pagella-pdf >/tmp/gg_pdf.log 2>&1 && grep -q 'test result: ok' /tmp/gg_pdf.log \
+    && cargo run -q -p pagella-cli -- reverse inspect corpus/cn/caj/caj-001.caj >/tmp/gg_reverse.log 2>&1 \
+    && cargo run -q -p pagella-cli -- oracle run --suite reverse --json >/tmp/gg_reverse_oracle.log 2>&1; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1

@@ -62,3 +62,14 @@ impl OracleAdapter for MyAdapter {
 ```
 
 报告格式与判读见 [oracle-report.md](oracle-report.md)。
+
+
+## 套件列表（U3/U4）
+
+`pagella oracle list` 现输出：`smoke`、`office`、`cn`、`reverse`。
+
+- `cn`：K-07/K-01…K-05/编码/clreq 自研语料计数度量（7 用例：caj/invoice/license/ocr/x06/encoding/clreq），
+  数据来自 `corpus/oracle/cn-*.json` 与 `corpus/cn/suite/<case>/actual.json`（`scripts/gen_oracle_cn_artifacts.py` 生成）。
+- `reverse`：逆向自研语料度量（4 用例：caj/x06/encoding/ofd-roundtrip），
+  数据来自 `corpus/oracle/reverse-*.json` 与 `corpus/reverse/suite/<case>/actual.json`。
+- 两者已接入 `scripts/pagella_goal_gate.sh` 的 U3/U4。

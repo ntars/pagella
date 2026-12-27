@@ -266,3 +266,92 @@ pub fn run_office_suite_with_script(
     }
     Ok(reports)
 }
+
+/// Chinese-customisation suite adapters (U3): corpus counts per cn domain.
+#[must_use]
+pub fn cn_adapters() -> Vec<JsonArtifactAdapter> {
+    vec![
+        JsonArtifactAdapter::new("caj", "cn-caj"),
+        JsonArtifactAdapter::new("invoice", "cn-invoice"),
+        JsonArtifactAdapter::new("license", "cn-license"),
+        JsonArtifactAdapter::new("ocr", "cn-ocr"),
+        JsonArtifactAdapter::new("x06", "cn-x06"),
+        JsonArtifactAdapter::new("encoding", "cn-encoding"),
+        JsonArtifactAdapter::new("clreq", "cn-clreq"),
+    ]
+}
+
+/// Reverse-engineering suite adapters (U4): self-authored reverse corpora.
+#[must_use]
+pub fn reverse_adapters() -> Vec<JsonArtifactAdapter> {
+    vec![
+        JsonArtifactAdapter::new("caj", "reverse-caj"),
+        JsonArtifactAdapter::new("x06", "reverse-x06"),
+        JsonArtifactAdapter::new("encoding", "reverse-encoding"),
+        JsonArtifactAdapter::new("ofd-roundtrip", "reverse-ofd-roundtrip"),
+    ]
+}
+
+fn run_artifact_suite(
+    root: &Path,
+    suite: &str,
+    adapters: Vec<JsonArtifactAdapter>,
+) -> Result<Vec<Report>, OracleError> {
+    let oracle = OracleInfo {
+        app: "pagella-oracle".to_owned(),
+        version: "1".to_owned(),
+        build: format!("{suite}-artifacts"),
+    };
+    let mut reports = Vec::new();
+    for adapter in adapters {
+        let case = root.join(suite).join("suite").join(adapter.case_id());
+        let case = if case.is_dir() {
+            case
+        } else {
+            root.join("cn").join("suite").join(adapter.case_id())
+        };
+        adapter.prepare(&case)?;
+        let golden = read_artifact(
+            &root
+                .join("oracle")
+                .join(format!("{}.json", adapter.case_id())),
+        )?;
+        let actual = adapter.run(&case)?;
+        let metrics = adapter.diff(&golden, &actual)?;
+        let actual_bytes = std::fs::read(case.join("actual.json"))
+            .map_err(|_| OracleError::MissingField("actual.json".to_owned()))?;
+        let sha256 = sha2::Sha256::digest(&actual_bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let passed = metrics
+            .values
+            .values()
+            .all(|value| value.is_finite() && *value <= 1e-6);
+        reports.push(Report {
+            schema: REPORT_SCHEMA,
+            suite: suite.to_owned(),
+            case_id: adapter.case_id().to_owned(),
+            sha256,
+            oracle: oracle.clone(),
+            metrics,
+            verdict: if passed {
+                "pass".to_owned()
+            } else {
+                "fail".to_owned()
+            },
+            tolerance: 1e-6,
+        });
+    }
+    Ok(reports)
+}
+
+/// Runs the cn customisation suite over a corpus root.
+pub fn run_cn_suite(root: &Path) -> Result<Vec<Report>, OracleError> {
+    run_artifact_suite(root, "cn", cn_adapters())
+}
+
+/// Runs the reverse-engineering suite over a corpus root.
+pub fn run_reverse_suite(root: &Path) -> Result<Vec<Report>, OracleError> {
+    run_artifact_suite(root, "reverse", reverse_adapters())
+}
