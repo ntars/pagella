@@ -3907,4 +3907,69 @@ mod tests {
             report.issues
         );
     }
+    fn pdfx_sample(transparent: bool) -> Vec<u8> {
+        let content: &[u8] = if transparent {
+            b"q /GS1 gs BT /F1 12 Tf 10 70 Td (Hello) Tj ET Q"
+        } else {
+            b"BT /F1 12 Tf 10 70 Td (Hello) Tj ET"
+        };
+        let icc = [b'A'; 128];
+        // Place "acsp" at offset 32 to match the ICC check.
+        let mut icc = icc.to_vec();
+        icc[32..36].copy_from_slice(b"acsp");
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [6 0 R] >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS1 10 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content)).into_bytes(),
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /Test /FontDescriptor 7 0 R >>".to_vec(),
+            b"<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (sRGB) /DestOutputProfile 8 0 R >>".to_vec(),
+            b"<< /Type /FontDescriptor /FontName /Test /FontFile2 9 0 R >>".to_vec(),
+            format!("<< /Length {} /N 4 >>\nstream\n{}\nendstream", icc.len(), String::from_utf8_lossy(&icc)).into_bytes(),
+            b"<< /Length 4 >>\nstream\nTTF!\nendstream".to_vec(),
+            if transparent {
+                b"<< /Type /ExtGState /ca 0.5 >>".to_vec()
+            } else {
+                b"<< /Type /ExtGState /ca 1 >>".to_vec()
+            },
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn pdfx_profile_accepts_compliant_and_rejects_transparency() {
+        let document = Document::open(pdfx_sample(false)).expect("compliant pdfx");
+        let report = validate_document(&document, "pdfx").expect("validate");
+        assert!(report.is_valid(), "{:?}", report.issues);
+        let transparent = Document::open(pdfx_sample(true)).expect("transparent pdfx");
+        let report = validate_document(&transparent, "pdfx").expect("validate");
+        assert!(!report.is_valid());
+        assert!(
+            report.issues.iter().any(|i| i.code == "pdfx.transparency"),
+            "{:?}",
+            report.issues
+        );
+    }
 }

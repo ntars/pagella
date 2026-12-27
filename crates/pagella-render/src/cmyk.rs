@@ -93,4 +93,25 @@ mod tests {
         halftone_rgb(&mut rgb, 8, 8, 4.0, 45.0);
         assert!(rgb.iter().all(|v| *v == 0 || *v == 255));
     }
+    #[test]
+    fn halftone_is_deterministic_and_cmyk_separation_is_monotonic() {
+        let w = 40usize;
+        let h = 30usize;
+        let gradient: Vec<u8> = (0..w * h)
+            .flat_map(|i| {
+                let v = ((i % w) * 255 / (w - 1)) as u8;
+                [v, v, v]
+            })
+            .collect();
+        let mut a = gradient.clone();
+        let mut b = gradient;
+        halftone_rgb(&mut a, w, h, 4.0, 45.0);
+        halftone_rgb(&mut b, w, h, 4.0, 45.0);
+        assert_eq!(a, b);
+        let stats = crate::diff::compare_rgb(w, h, &a, &b, 0).expect("diff stats");
+        assert_eq!(stats.mean_abs_diff, 0.0);
+        assert_eq!(stats.ssim, 1.0);
+        let cmyk = rgb_to_cmyk(&[64, 128, 192]);
+        assert!(cmyk[0] > cmyk[1] && cmyk[1] > 0 && cmyk[2] == 0 && cmyk[3] > 0);
+    }
 }
