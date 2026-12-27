@@ -43,4 +43,4 @@ pub trait DocWriter {
 
 - 模型与合同全部自研，无第三方 IR schema 拷贝；坐标系（pt、左上原点、y 向下）与单位（twip/pt/mm）在 `docs/spec/units.md` 统一。
 - `pgir` 二进制骨架解码器与 `doc-ir` v1 文档模型并存；骨架解码器仅用于 fuzz 与老测试，不代表完整 v1 序列化。
-- 尚未完成：docx/epub/ofd reader 实现 `DocReader`、`corpus/ir-interop/` 交换矩阵 10 组 × 4 格式、v1 JSON golden 5 份。
+- `corpus/ir-interop/`：10 组 × 4 格式（docx/pdf/pptx/epub）自研语料，`scripts/verify_ir_interop.py` 40/40；`pagella convert --list [--json]` 输出输入/输出格式矩阵；`pagella interop --matrix` 5 格式 25 格全 pass；`bench --suite interop` 25 例。

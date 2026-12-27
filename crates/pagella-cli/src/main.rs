@@ -2751,10 +2751,20 @@ fn plain_text_to_ir(text: &str) -> pagella_ir::Document {
 fn run_convert(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
+    let mut list = false;
+    let mut json = false;
     let mut index = 0usize;
     while index < args.len() {
         let arg = &args[index];
         match arg.as_str() {
+            "--list" => {
+                list = true;
+                index += 1;
+            }
+            "--json" => {
+                json = true;
+                index += 1;
+            }
             "-o" | "--output" => {
                 output = Some(option_value(args, index, arg)?);
                 index += 2;
@@ -2785,6 +2795,29 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 )));
             }
         }
+    }
+    if list {
+        const INPUTS: &[&str] = &[
+            "docx", "doc", "epub", "ofd", "xlsx", "pptx", "ppt", "uof", "wps", "et", "dps", "ceb",
+            "cebx", "sep", "xls", "caj", "kdh", "txt", "gb18030", "gbk", "json", "pdf",
+        ];
+        const OUTPUTS: &[&str] = &["pdf", "docx", "pptx", "epub", "ofd", "uof"];
+        if json {
+            let payload = serde_json::json!({
+                "schema": "pagella.convert-matrix/v1",
+                "inputs": INPUTS,
+                "outputs": OUTPUTS,
+            });
+            println!(
+                "{}",
+                serde_json::to_string(&payload)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?
+            );
+        } else {
+            println!("inputs: {}", INPUTS.join(", "));
+            println!("outputs: {}", OUTPUTS.join(", "));
+        }
+        return Ok(EXIT_SUCCESS);
     }
     let input =
         input.ok_or_else(|| CliError::Usage("`convert` requires an input file".to_owned()))?;

@@ -3573,3 +3573,31 @@ fn text_and_convert_read_gb18030_plain_text() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn convert_list_prints_input_output_matrix() {
+    let list = pagella(&["convert", "--list"]);
+    assert_eq!(list.status.code(), Some(0));
+    let text = stdout(&list);
+    assert!(text.contains("docx"), "{text}");
+    assert!(text.contains("ofd"), "{text}");
+    assert!(text.contains("uof"), "{text}");
+    let json = pagella(&["convert", "--list", "--json"]);
+    assert_eq!(json.status.code(), Some(0));
+    let value: serde_json::Value = serde_json::from_str(stdout(&json).trim()).expect("json");
+    assert_eq!(value["schema"], "pagella.convert-matrix/v1");
+    assert!(
+        value["inputs"]
+            .as_array()
+            .expect("inputs")
+            .iter()
+            .any(|v| v == "ceb")
+    );
+    assert!(
+        value["outputs"]
+            .as_array()
+            .expect("outputs")
+            .iter()
+            .any(|v| v == "uof")
+    );
+}

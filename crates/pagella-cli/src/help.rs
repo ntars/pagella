@@ -102,12 +102,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "convert",
-        usage: "pagella convert <in> -o <out.pdf|out.docx|out.pptx|out.epub|out.ofd|out.uof>",
+        usage: "pagella convert <in> -o <out.pdf|out.docx|out.pptx|out.epub|out.ofd|out.uof> | pagella convert --list [--json]",
         summary: "Convert DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / CEB / SEP / CAJ input to PDF, DOCX, PPTX, EPUB, OFD or UOF.",
         milestone: "M3",
         options: &[
             ("-o, --output <file>", "Output file."),
             ("--lang <tag>", "OCR language hint (M5)."),
+            (
+                "--list [--json]",
+                "Print the supported input/output format matrix.",
+            ),
         ],
     },
     CommandSpec {
