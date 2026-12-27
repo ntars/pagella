@@ -31,8 +31,8 @@ pub use forms::{
     FormField, RichTextRun, fill_form, fill_form_multi, parse_rich_text_runs, read_form_fields,
 };
 pub use from_ir::{
-    ir_to_pdf, ir_to_pdf_with_cff_font, ir_to_pdf_with_font, ir_to_pdf_with_font_and_images,
-    ir_to_pdf_with_images,
+    ir_to_pdf, ir_to_pdf_vertical, ir_to_pdf_with_cff_font, ir_to_pdf_with_font,
+    ir_to_pdf_with_font_and_images, ir_to_pdf_with_images,
 };
 pub use sign::{sign_pdf, sign_pdf_pss_with_digest, sign_pdf_with_digest};
 pub use sign_gm::sign_pdf_gm;

@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Release gate
+        run: bash scripts/release_check.sh "${GITHUB_REF_NAME}"
       - name: Extract release notes from CHANGELOG.md
         run: |
           bash scripts/release-notes.sh "${GITHUB_REF_NAME}" > RELEASE_NOTES.md

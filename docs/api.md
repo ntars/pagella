@@ -2,7 +2,7 @@
 
 > What this file solves: Documents the public `pagella` CLI surface, exit codes, and the current library crate boundaries so callers do not depend on internal details.
 
-Status: M1 (`1.0.0-alpha.2`). The CLI contract below is stable; library crates are pre-freeze until M3 and may change without notice. See [architecture.md](./architecture.md) for goals and boundaries.
+Status: pre-release `1.0.0-alpha.2` (Updated: 2026-12-27). The CLI contract below is stable; library APIs may still change until the next freeze. See [architecture.md](./architecture.md) for goals and boundaries.
 
 ## 1. Command-Line Interface
 
@@ -11,21 +11,34 @@ pagella <command> [options]
 pagella --version | --help
 ```
 
-| Command | Milestone | Status | Synopsis | Purpose |
-| --- | --- | --- | --- | --- |
-| `render` | M1 | In development | `pagella render <in.pdf> -o <out-dir> [--dpi <n>] [--page <n>]` | Rasterize PDF pages to images |
-| `convert` | M3 | Stub | `pagella convert <in> -o <out.pdf>` | Convert DOCX / EPUB / OFD / scanned input to PDF |
-| `ocr` | M5 | Stub | `pagella ocr <scan.pdf> -o <out.md> [--lang <tag>]` | Layout analysis and OCR on scanned documents |
-| `edit` | M2 | Stub | `pagella edit <in.pdf> --ops <edit.json> -o <out.pdf>` | Apply structured edits to a PDF |
-| `sign` | M2 | Stub | `pagella sign <in.pdf> --cert <key.p12> -o <out.pdf>` | Apply a PAdES digital signature |
-| `validate` | M2 | Stub | `pagella validate <in.pdf> --profile <name>` | Validate against a conformance profile |
-| `merge` | M2 | Stub | `pagella merge <a.pdf> <b.pdf> ... -o <out.pdf>` | Merge several PDFs into one |
-| `split` | M2 | Stub | `pagella split <in.pdf> --pages <range> -o <out-dir>` | Split a PDF into page ranges |
-| `models` | M5 | Stub | `pagella models pull <name>` | Manage local OCR / layout model weights |
-| `bench` | M0 | Working | `pagella bench --suite <name> [--json] [--pretty] [--list]` | Run a benchmark suite and print metrics |
-| `serve` | M6+ | Stub | `pagella serve [--port <port>]` | Optional localhost-only HTTP/JSON service |
-
-Run `pagella <command> --help` for the authoritative option list. Commands marked Stub exit with an explicit not-yet-implemented message and a non-zero code.
+| Command | Milestone | Status | Purpose |
+| --- | --- | --- | --- |
+| `render` | M1 | Working | Rasterize PDF pages to images |
+| `info` | M1 | Working | Print PDF version, page geometry, encryption and metadata |
+| `text` | M1 | Working | Extract text runs with page-space coordinates |
+| `diff` | M1 | Working | Compare two rendered PNG images (SSIM/pixel diff) |
+| `convert` | M3 | Working | Convert DOCX/XLSX/PPTX/XLS/DOC/PPT/EPUB/OFD/UOF/WPS to PDF/DOCX/PPTX/EPUB/OFD |
+| `math` | M4 | Working | Typeset LaTeX/OMML formula to PDF |
+| `ocr` | M5 | Working (text layer) | Layout analysis and OCR on documents |
+| `edit` | M2 | Working | Apply structured edits to a PDF |
+| `sign` | M2 | Working (RSA + `--gm`) | PAdES / GM PDF signature |
+| `tag` | M2 | Working | PDF/UA structure tree and accessibility entries |
+| `validate` | M2 | Working | Validate against `basic|pdfa|pdfua|signature|gm|gongwen|ofd11` |
+| `merge` / `split` | M2 | Working | Merge or split PDFs |
+| `models` | M5 | Working | Manage local OCR/layout model weights |
+| `bench` | M0 | Working | Run a benchmark suite |
+| `oracle` | M0 | Working | Oracle adapters and corpus verification |
+| `sbom` | M0 | Working | Generate CycloneDX SBOM |
+| `typeset` | K-01 | Working | GB/T 9704-2012 official document typesetting |
+| `reverse` | X-01 | Working | Inspect PDF encryption/structure and OFD/CFB structure |
+| `license` | K-04 | Working | Extract electronic license fields |
+| `invoice` | K-04 | Working | Extract VAT e-invoice fields |
+| `interop` | N-02 | Working | N×N exchange matrix (`--matrix`) |
+| `gm` | K-03 | Working | SM2/SM3/SM4 and RFC 3161 time-stamp utilities |
+| `ofd` | K-03 | Working | OFD SM2 signing and verification |
+| `serve` | M6+ | Working | Optional localhost-only HTTP/JSON service |
+| `help` | M0 | Working | Print help for a command |
+Run `pagella <command> --help` for the authoritative option list.
 
 ### 1.1 Exit Codes
 

@@ -1,5 +1,7 @@
 # Pagella Release Process
 
+> Updated: 2026-12-27
+
 > What this file solves: Defines the version numbers, tag format, changelog rules, pre-release checks, release workflow, and rollback procedure for Pagella.
 
 ## 1. Version Rules
@@ -37,6 +39,19 @@ git push origin 1.0.0-alpha.2
 - Tags matching `[0-9]*.[0-9]*.[0-9]*` trigger `.github/workflows/release.yml`, which extracts release notes with `scripts/release-notes.sh` and builds release artifacts.
 - Pre-release tags are marked as pre-releases on GitHub.
 - Release notes must match the changelog; do not invent numbers not backed by recorded gates.
+
+## 4.1 Release Gate Script
+
+`scripts/release_check.sh <version> [--dry-run]` validates, before tagging:
+
+- version has no `v` prefix and is valid semantic version;
+- version equals `Cargo.toml` workspace version and `pagella --version`;
+- `CHANGELOG.md` has the matching section (or non-empty `[Unreleased]` for pre-release);
+- `scripts/release-notes.sh <version>` produces non-empty notes;
+- git tag exists, is annotated (`git cat-file -t` = `tag`), and its commit is
+  reachable from `origin/main` (skipped with `--dry-run`).
+
+Local dry-run: `make release-check VERSION=1.0.0-alpha.2`.
 
 ## 5. Post-Release Verification
 

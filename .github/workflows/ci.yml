@@ -83,6 +83,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --target wasm32-unknown-unknown
 
+  selfhosted:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p pagella-cli
+      - run: python3 scripts/verify_selfhosted_corpus.py --format all --batch first --limit 5 --json
+
   claims:
     runs-on: ubuntu-latest
     steps:
@@ -107,7 +116,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+      - run: cargo llvm-cov --workspace --lcov --output-path lcov.info --fail-under-lines 60
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-lcov

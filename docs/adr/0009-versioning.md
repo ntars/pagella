@@ -32,7 +32,7 @@ machine-checkable.
 
 ## Consequences
 
-- The M0 skeleton is published on the pre-release channel as `1.0.0-alpha.1`.
+- The first public preview is published on the pre-release channel as `1.0.0-alpha.1`.
 - `scripts/release-notes.sh` extracts the matching section (or `[Unreleased]`
   for pre-releases) for GitHub Releases.
 - Version bumps are mechanical and reviewed in one place.

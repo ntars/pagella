@@ -1,5 +1,7 @@
 # CJK 字体度量验证
 
+> Updated: 2026-12-27
+
 ## 真实字体夹具
 
 `crates/pagella-typeset/tests/fixtures/noto-sans-cjk-sc-subset.otf` 是从

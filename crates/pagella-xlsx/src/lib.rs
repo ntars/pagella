@@ -297,9 +297,15 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
 
         let _header_row_count = if table_rows.is_empty() { 0 } else { 1 };
         blocks.push(Block {
-            bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 20.0),
+            bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 14.0),
             kind: BlockKind::Text(format!("Sheet: {sheet_name}")),
-            lines: Vec::new(),
+            lines: vec![Line {
+                bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 14.0),
+                baseline: 72.0 + reading_order as f64 * 30.0 + 11.0,
+                glyphs: Vec::new(),
+                text: format!("Sheet: {sheet_name}"),
+                style: Style::default(),
+            }],
             reading_order,
         });
         reading_order += 1;

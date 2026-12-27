@@ -1,6 +1,6 @@
 # Pagella Architecture
 
-> Status: M0 skeleton (2026-12-18). This document is the working version of
+> Status: living document, Updated: 2026-12-27. This document is the working version of
 > the project brief; milestone details live in the project checklist.
 
 ## 1. One-sentence goal

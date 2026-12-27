@@ -312,6 +312,144 @@ fn build_pdf(
     serialize_objects(&bodies)
 }
 
+/// Writes a PDF from IR with vertical (top-to-bottom, right-to-left) text.
+///
+/// Each IR page becomes one PDF page whose text is laid out in vertical
+/// columns via [`pagella_typeset::place_vertical_columns`] and painted with
+/// [`write_vertical_glyph_content`]. The embedded font program is the same
+/// subset TrueType font as [`ir_to_pdf_with_font`].
+pub fn ir_to_pdf_vertical(document: &IrDocument, font_data: &[u8]) -> Result<Vec<u8>, WriteError> {
+    let embedded = prepare_embedded_font(document, font_data)?;
+    build_vertical_pdf(document, &embedded)
+}
+
+fn vertical_content_for_page(page: &pagella_ir::Page, embedded: &EmbeddedFont) -> Vec<u8> {
+    use pagella_typeset::{
+        BreakUnit, KinsokuConfig, LineBreakConfig, VerticalLayoutOptions, break_units_vertical,
+        place_vertical_columns,
+    };
+    let mut text = String::new();
+    for block in &page.blocks {
+        match &block.kind {
+            BlockKind::Text(value) => text.push_str(value),
+            _ => {
+                for line in &block.lines {
+                    text.push_str(&line.text);
+                }
+            }
+        }
+    }
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let font_size = 16.0f64;
+    let margin = 48.0f64;
+    let units: Vec<BreakUnit> = text
+        .chars()
+        .filter(|ch| *ch != '\n' && *ch != '\r')
+        .map(|ch| BreakUnit {
+            ch,
+            width: font_size,
+        })
+        .collect();
+    let line_config = LineBreakConfig {
+        max_width: 100.0,
+        first_indent: 0.0,
+        mode: pagella_typeset::BreakMode::Greedy,
+        kinsoku: KinsokuConfig::default(),
+    };
+    let column_height = (page.height - margin * 2.0).max(font_size);
+    let lines = break_units_vertical(&units, column_height, &line_config);
+    let placements = place_vertical_columns(
+        &lines,
+        &units,
+        VerticalLayoutOptions {
+            start_x: page.width - margin,
+            top_y: margin,
+            font_size,
+            column_gap: 4.0,
+            baseline_ratio: 0.88,
+        },
+    );
+    let style = Style {
+        font_size,
+        ..Style::default()
+    };
+    write_vertical_glyph_content(&placements, &style, page.height, Some(embedded))
+}
+
+fn build_vertical_pdf(
+    document: &IrDocument,
+    embedded: &EmbeddedFont,
+) -> Result<Vec<u8>, WriteError> {
+    let page_count = document.pages.len().max(1);
+    let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(8 + page_count * 2);
+    bodies.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
+    let page_start = 8usize;
+    let kids = (0..page_count)
+        .map(|index| format!("{} 0 R", page_start + index * 2))
+        .collect::<Vec<_>>()
+        .join(" ");
+    bodies.push(format!("<< /Type /Pages /Kids [{kids}] /Count {page_count} >>").into_bytes());
+    bodies.push(
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /PagellaEmbedded /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 6 0 R >>"
+            .to_vec(),
+    );
+    let bbox = embedded.bbox;
+    bodies.push(
+        format!(
+            "<< /Type /FontDescriptor /FontName /PagellaEmbedded /Flags 32 /FontBBox [{} {} {} {}] /ItalicAngle 0 /Ascent {} /Descent {} /CapHeight {} /StemV 80 /FontFile2 5 0 R >>",
+            bbox[0], bbox[1], bbox[2], bbox[3], embedded.ascent, embedded.descent, embedded.cap_height
+        )
+        .into_bytes(),
+    );
+    let mut font_stream = format!(
+        "<< /Length {} /Length1 {} >>\nstream\n",
+        embedded.subset.len(),
+        embedded.subset.len()
+    )
+    .into_bytes();
+    font_stream.extend_from_slice(&embedded.subset);
+    font_stream.extend_from_slice(b"\nendstream");
+    bodies.push(font_stream);
+    let cmap = build_tounicode(embedded);
+    let mut cmap_stream = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+    cmap_stream.extend_from_slice(cmap.as_bytes());
+    cmap_stream.extend_from_slice(b"\nendstream");
+    bodies.push(cmap_stream);
+    let widths = embedded
+        .widths
+        .iter()
+        .map(|(gid, width)| format!("{gid} [{width:.1}]"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    bodies.push(
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PagellaEmbedded /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 4 0 R /CIDToGIDMap /Identity /DW 1000 /W [{widths}] >>"
+        )
+        .into_bytes(),
+    );
+    for index in 0..page_count {
+        let source = document.pages.get(index);
+        let (width, height) = source
+            .map(|page| (page.width, page.height))
+            .unwrap_or((595.0, 842.0));
+        let content = source
+            .map(|page| vertical_content_for_page(page, embedded))
+            .unwrap_or_default();
+        let content_number = page_start + index * 2 + 1;
+        let page_body = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_number} 0 R >>"
+        );
+        bodies.push(page_body.into_bytes());
+        let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        stream.extend_from_slice(&content);
+        stream.extend_from_slice(b"\nendstream");
+        bodies.push(stream);
+    }
+    serialize_objects(&bodies)
+}
+
 fn serialize_objects(bodies: &[Vec<u8>]) -> Result<Vec<u8>, WriteError> {
     let mut output = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::with_capacity(bodies.len());

@@ -13,14 +13,14 @@
 - [语料治理](./corpus-governance.md)：来源、许可、哈希、脱敏与审计命令。
 - [自研语料与真值体系](./corpus-selfhosted.md)：自研中文语料生成器、自研字体与真值机。
 - [CJK 字体度量验证](./typeset-metrics.md)：真实 OFL 字体夹具、推进断言与可复现子集化命令。
-- [Oracle 真值机](./oracle.md)：Windows COM 真值流程与许可边界。
+- [Oracle 真值机](./oracle.md)：自研语料 + 自研真值流程与许可边界。
 - [Oracle 报告 schema](./oracle-report.md)：`pagella-oracle/report@1` 字段。
 - [ADR 索引](./adr/README.md)：不可逆决定。
 
 ## 当前状态
 
-`1.0.0-alpha.2`（未发布）。渲染与基准可用；转换、OCR、编辑、签章与服务按里程碑推进。
-质量门禁：fmt、clippy `-D warnings`、`cargo test --workspace`、wasm32 编译检查。
+`1.0.0-alpha.2`（未发布，Updated: 2026-12-27）。核心能力可用：PDF/OFD/DOCX/XLSX/PPTX/EPUB/XLS/DOC/PPT/UOF/WPS 读取与转换，PDF 渲染/写入/签章/PDF-UA 标注，公文版式与 clreq 排版，国密 SM2/SM3/SM4，电子发票/证照字段抽取；扫描件 OCR、CAJ/KDH、CEB/CEBX/SEP 与 CFF 子集仍在补齐。
+质量门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（57 块 / 461 tests）、`make check-wasm`、`scripts/cleanroom_check.sh`、`scripts/pagella_goal_gate.sh`、`scripts/verify_claims.sh`。
 
 ## 原则
 

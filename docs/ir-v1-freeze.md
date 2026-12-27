@@ -1,8 +1,10 @@
 # Document IR v1 freeze review
 
-Status: **review complete — tag pending** (`IR_SCHEMA_VERSION` remains `0` until the
-release owner creates the `ir-v1` tag; this repository's automation policy forbids
-commits/tags without an explicit request).
+> Updated: 2026-12-27
+
+Status: **frozen — `IR_SCHEMA_VERSION = 1`** (2026-12-26). The in-tree schema
+version and golden snapshots are frozen; creating the git `ir-v1` tag remains an
+operator step (automation performs no commits/tags without an explicit request).
 
 This review records the M3 document-IR surface and the compatibility rules that
 apply after the `ir-v1` tag is created. The normative field descriptions remain in
@@ -32,7 +34,7 @@ apply after the `ir-v1` tag is created. The normative field descriptions remain 
 3. Reading order semantics stay: non-empty `Page.reading_order` is a permutation of
    block indexes; empty means physical block order.
 4. Coordinates stay PDF points, origin top-left, `y` growing downward.
-5. The M0 skeleton wire format stays bounded and panic-free for arbitrary input;
+5. The PGIR wire format stays bounded and panic-free for arbitrary input;
    adding rich fields to the wire format requires a new schema version.
 
 ## 3. Golden snapshots

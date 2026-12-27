@@ -51,17 +51,18 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 
 | Limitation | Scope of Impact | Temporary Workaround |
 | --- | --- | --- |
-| Most engines are M0 stubs | Only `render` is a M1 preview; conversion, OCR, editing and signing are unavailable | Use `render` for simple PDFs; track milestones |
+| Some legacy/proprietary formats still incomplete | Full OFD 1.1 feature set, CAJ/KDH, CEB/CEBX/SEP and real scanned-page OCR are in progress | Use the supported formats listed in `docs/api.md` |
 | Not published to registries | No `cargo install`, prebuilt binaries, or packages yet | Build from source (see Installation) |
-| CJK typesetting and OCR not implemented (M4 / M5) | Chinese layout and scanned-document work is unavailable | None; follow the roadmap |
+| Scanned-page OCR is still heuristic | Text-layer PDFs work; pure image scans are in progress | Use text-layer PDFs where possible |
 
 ## Core Features
 
-- **CLI contract (M0)**: running `pagella --help` or any subcommand `--help` prints usage and exits with the documented code (`0` success, `1` runtime, `2` usage, `3` validation).
-- **Benchmark harness (M0)**: running `pagella bench --suite smoke --json` executes the smoke suite and emits one `pagella.bench/v1` JSON report with machine info and metrics.
-- **Corpus tooling (M0)**: running `pagella-corpus verify|add|scan|stats` checks document hashes against `corpus/manifest.json` and scans for PII before registration.
-- **PDF rasterization and writing (M1 preview / M2 planned)**: `pagella render in.pdf -o out/ --dpi 72` emits PNG pages; `edit|merge|split|sign|validate` remain planned for M2.
-- **Chinese typesetting, math and OCR (planned, M4/M5)**: clreq line breaking and OMML/LaTeX math; `pagella ocr` for scanned documents.
+- **CLI contract**: `pagella --help` and per-command help print usage; exit codes are `0` success, `1` runtime, `2` usage, `3` validation.
+- **Formats**: DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS read; PDF, DOCX, PPTX, EPUB and OFD write; PDF rasterization and diff.
+- **Chinese typesetting**: clreq kinsoku rules, punctuation compression, vertical columns, ruby annotation, GB/T 9704-2012 official-document layout (`typeset`).
+- **Security**: SM2/SM3/SM4 (pure Rust), GM CMS, PDF GM signing, OFD SM2 signing/verification, RFC 3161 time-stamp structures.
+- **Understanding**: layout analysis, OCR for text-layer PDFs, invoice / e-license field extraction.
+- **Benchmark harness**: `pagella bench --suite smoke|pdf-render|typeset|ocr --json` emits `pagella.bench/v1` reports.
 
 ## Key Features
 
@@ -110,6 +111,12 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 | Runtime deps | `sha2` | 0.10.9 | Corpus file hashing |
 | Runtime deps | `miniz_oxide` | 0.9.1 | Deflate decoding in PDF streams |
 | Runtime deps | `ttf-parser` | 0.25.1 | TrueType/OpenType font parsing and metrics |
+| Runtime deps | `rsa` | 0.9.10 | RSA/PSS PDF signatures |
+| Runtime deps | `aes` / `cbc` | 0.8 | AES decryption for PDF encryption |
+| Runtime deps | `zip` | 2.6.1 | OOXML/OFD/EPUB container reading |
+| Runtime deps | `roxmltree` | 0.20 | XML parsing for OOXML/OFD/EPUB |
+| Runtime deps | `encoding_rs` / `md5` | — | Encoding helpers |
+| Runtime deps | `jpeg-decoder` / `justbig2` / `pure_jpeg2k` | — | Image decoding in PDF |
 
 For full license texts, copyright notices and transitive dependencies, see [THIRD-PARTY.md](./THIRD-PARTY.md).
 
@@ -174,18 +181,23 @@ The M0 public surface is the `pagella` CLI. Library crates are pre-1.0 and pre-f
 pagella <command> [options]
 ```
 
-| Command | Milestone | M0 status | Purpose |
+| Command | Milestone | Status | Purpose |
 | --- | --- | --- | --- |
-| `render` | M1 | Preview (PNG) | Rasterize PDF pages to images |
-| `convert` | M3 | Stub | Convert DOCX / EPUB / OFD / scanned input to PDF |
-| `ocr` | M5 | Stub | Layout analysis and OCR on scanned documents |
-| `edit` | M2 | Stub | Apply structured edits to a PDF |
-| `sign` | M2 | Stub | Apply a PAdES digital signature |
-| `validate` | M2 | Stub | Validate against a conformance profile |
-| `merge` / `split` | M2 | Stub | Merge or split PDFs |
-| `models` | M5 | Stub | Manage local OCR / layout model weights |
+| `render` | M1 | Working | Rasterize PDF pages to images |
+| `info` / `text` / `diff` | M1 | Working | Inspect, extract text, diff renders |
+| `convert` | M3 | Working | Convert formats to PDF/DOCX/PPTX/EPUB/OFD |
+| `ocr` | M5 | Working (text layer) | Layout analysis and OCR |
+| `edit` | M2 | Working | Apply structured edits to a PDF |
+| `sign` | M2 | Working (RSA + `--gm`) | PAdES and GM PDF signatures |
+| `tag` / `validate` | M2 | Working | PDF/UA tagging and profile validation |
+| `merge` / `split` | M2 | Working | Merge or split PDFs |
+| `math` / `typeset` | M4 | Working | Formula and GB/T 9704-2012 typesetting |
+| `gm` / `ofd` | K-03 | Working | SM2/SM3/SM4 utilities, OFD signing/verification |
+| `reverse` / `invoice` / `license` / `interop` | K/X/N | Working | Structure/encryption inspection, field extraction, exchange matrix |
+| `models` | M5 | Working | Local OCR / layout model weights |
 | `bench` | M0 | Working | Run a benchmark suite and print metrics |
-| `serve` | M6+ | Stub | Optional localhost-only HTTP/JSON service |
+| `oracle` / `sbom` | M0 | Working | Oracle reports and CycloneDX SBOM |
+| `serve` | M6+ | Working | Optional localhost-only HTTP/JSON service |
 
 Exit codes:
 
@@ -226,7 +238,7 @@ Data collection and storage: none. Pagella has no telemetry and no network calls
 
 Transport encryption: not applicable; the CLI is local. The planned `serve` command will bind to localhost only.
 
-Known risks: engines other than `render` are stubs, and the pre-release PDF renderer has not passed the M1 pixel-diff, corpus and fuzz gates; do not process untrusted production documents with this build.
+Known risks: this is a pre-release build; some format paths (full OFD 1.1, CAJ/KDH, scanned-page OCR) are still in progress; do not process untrusted production documents without isolated testing.
 
 Vulnerability reporting channel: open a private report through GitHub Security Advisories at <https://github.com/ntars/pagella/security/advisories/new>. See [SECURITY.md](./SECURITY.md) for the security policy.
 
@@ -247,7 +259,8 @@ Explicitly unsupported: 32-bit and big-endian targets, GPUs, non-Standard PDF se
 
 | Issue Description | Scope of Impact | Temporary Workaround | Tracking Link |
 | --- | --- | --- | --- |
-| Document engines return explicit stub errors outside `bench` and `help` | All format commands | Use `bench` and CLI contract tests | [Roadmap](#future-roadmap) |
+| Legacy/proprietary formats (CAJ/KDH, CEB/CEBX/SEP) not yet read | `convert` on those inputs | Convert via OFD/PDF/XLSX/PPTX/DOCX | [Roadmap](#future-roadmap) |
+| Scanned-page OCR is heuristic | Pure image PDFs | Use text-layer PDFs | [Roadmap](#future-roadmap) |
 
 **Current Limitations**
 
@@ -255,14 +268,14 @@ The document IR is not frozen (M3); library APIs may change without notice. Corp
 
 **Unimplemented Features**
 
-| Feature | Reason Not Implemented | Planned Status |
+| Feature | Status | Planned Status |
 | --- | --- | --- |
-| PDF rasterization (`render`) | M1 pixel-diff and fuzz gates not yet passed | Preview available |
-| PDF write, edit, sign, validate | Scheduled for M2 | Planned |
-| DOCX / EPUB / OFD readers and convert | Scheduled for M3; IR freezes first | Planned |
-| clreq Chinese typesetting and math | Scheduled for M4 | Planned |
-| OCR, layout, tables, formulas | Scheduled for M5 | Planned |
-| `serve`, PDF/UA, OFD write, RIP, WASM bindings | Scheduled for M6+ | Planned |
+| Full OFD 1.1 feature set (templates, composites, seals with 骑缝章) | Partial | In progress |
+| CAJ/KDH, CEB/CEBX/SEP readers | Not started | In progress |
+| Scanned-page OCR (image → text) | Heuristic | In progress |
+| CFF large-charset subsetting, RIP/CMYK, PAdES LTV | Not started | Planned |
+| WASM bindings and browser demo | Compile check only | Planned |
+| Reproducible release artifacts | Not published | Pending registry workflow |
 
 ## Changelog
 
@@ -274,12 +287,10 @@ Version changes follow Semantic Versioning and the Keep a Changelog structure; f
 
 | Planned Item | Status | Target Version |
 | --- | --- | --- |
-| M1: PDF read + rasterization (`render`), pixel-diff and fuzz gates | Preview in progress | 1.0.0-alpha.2 |
-| M2: PDF write, edit, forms, PAdES signing, validation | Planned | 1.0.0-alpha.3 |
-| M3: doc-ir freeze + DOCX / EPUB / OFD read, basic `convert` | Planned | 1.0.0-beta.1 |
-| M4: clreq typesetting, CJK font metrics, OMML math | Planned | 1.0.0-beta.2 |
-| M5: OCR, layout, table and formula recognition | Planned | 1.0.0-rc.1 |
-| M6+: PDF/UA, OFD write/sign, RIP, `serve`, WASM bindings | Planned | 1.0.0 |
+| M1–M4: PDF read/render/write, IR, convert, typesetting | Implemented (pre-release) | 1.0.0-alpha.x |
+| M5: OCR, layout, table/formula recognition | Text-layer path implemented; scanned OCR in progress | 1.0.0-beta.x |
+| M6+: PDF/UA, OFD write/sign, RIP, `serve`, WASM bindings | Partial (tagging, OFD write/sign, serve) | 1.0.0 |
+| 信创: musl static, LoongArch, 麒麟/UOS verification | In progress | 1.0.0 |
 
 ## Contributing
 

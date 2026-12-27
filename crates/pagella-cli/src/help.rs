@@ -98,8 +98,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "convert",
-        usage: "pagella convert <in> -o <out.pdf|out.docx|out.pptx>",
-        summary: "Convert DOCX / XLSX / PPTX / EPUB / OFD / scanned input to PDF, DOCX or PPTX.",
+        usage: "pagella convert <in> -o <out.pdf|out.docx|out.pptx|out.epub|out.ofd>",
+        summary: "Convert DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS input to PDF, DOCX, PPTX, EPUB or OFD.",
         milestone: "M3",
         options: &[
             ("-o, --output <file>", "Output file."),

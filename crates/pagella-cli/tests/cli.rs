@@ -3132,3 +3132,74 @@ fn ofd_sign_and_verify_smoke() {
     assert_eq!(report["signatures"][0]["status"], "Valid");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn vertical_pdf_renders_columns_and_extracts_text() {
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/PagellaSelfhosted.ttf"
+    ))
+    .expect("selfhosted font");
+    let mut text = String::new();
+    for _ in 0..4 {
+        text.push_str("天地玄黄宇宙洪荒日月盈昃辰宿列张");
+    }
+    let document = pagella_ir::Document {
+        pages: vec![pagella_ir::Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![pagella_ir::Block {
+                bbox: pagella_ir::Rect::new(72.0, 72.0, 450.0, 700.0),
+                kind: pagella_ir::BlockKind::Text(text.clone()),
+                lines: Vec::new(),
+                reading_order: 0,
+            }],
+            reading_order: vec![0],
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Unknown,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    };
+    let pdf = pagella_write::ir_to_pdf_vertical(&document, &font).expect("vertical pdf");
+    let opened = pagella_pdf::Document::open(pdf.clone()).expect("open vertical pdf");
+    let pages = opened.pages().expect("pages");
+    assert_eq!(pages.len(), 1);
+    let rendered = pagella_render::render_page(&opened, &pages[0], 72.0).expect("render");
+    let mut ink_count = 0usize;
+    let mut min_x = usize::MAX;
+    let mut max_x = 0usize;
+    for y in 0..rendered.height {
+        for x in 0..rendered.width {
+            let idx = (y * rendered.width + x) * 3;
+            if rendered.rgb[idx] < 128 && rendered.rgb[idx + 1] < 128 && rendered.rgb[idx + 2] < 128
+            {
+                ink_count += 1;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+            }
+        }
+    }
+    assert!(
+        ink_count > 100,
+        "vertical text must paint ink, got {ink_count}"
+    );
+    // Text starts at the right margin and flows down the rightmost columns.
+    assert!(
+        min_x > rendered.width / 2,
+        "ink should be on the right half: min_x={min_x} width={}",
+        rendered.width
+    );
+    // Multiple columns: ink spans more than one column width.
+    assert!(
+        max_x - min_x > 20,
+        "ink should span columns: {min_x}..{max_x}"
+    );
+    // Text extraction sees the glyph characters.
+    let extracted =
+        pagella_pdf::text_extract::extract_page_text_with_document(&opened, &pages[0], 0)
+            .expect("extract");
+    let joined: String = extracted.spans.iter().map(|s| s.text.clone()).collect();
+    assert!(joined.contains('天'), "extracted text: {joined:?}");
+    assert!(joined.contains('张'), "extracted text: {joined:?}");
+}

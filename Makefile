@@ -1,4 +1,4 @@
-.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims ci
+.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims release-check ci
 
 fmt:
 	cargo fmt --all -- --check
@@ -32,5 +32,8 @@ goal-gate:
 
 verify-claims:
 	bash scripts/verify_claims.sh
+
+release-check:
+	bash scripts/release_check.sh "$(VERSION)" --dry-run
 
 ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims

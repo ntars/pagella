@@ -1,6 +1,6 @@
 # Pagella document IR
 
-Status: **pre-freeze specification** (`IR_SCHEMA_VERSION = 0`, `pagella-ir`).
+Status: **frozen v1** (`IR_SCHEMA_VERSION = 1`, `pagella-ir`; Updated: 2026-12-27).
 The model is frozen at M3 after the golden snapshots and review; until then
 additive changes are allowed. The v1 freeze review is recorded in
 [`ir-v1-freeze.md`](ir-v1-freeze.md); the `ir-v1` tag remains pending the

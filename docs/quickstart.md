@@ -1,5 +1,7 @@
 # 快速开始
 
+> Updated: 2026-12-27
+
 ## 构建
 
 需要 Rust 1.85+（见 `rust-toolchain.toml`）。

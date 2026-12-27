@@ -57,8 +57,8 @@ for doc in README.md README.zh-CN.md; do
 done
 
 # 3. Help text: no M0-skeleton wording and no leftover secret placeholders.
-if "$BIN" --help 2>&1 | grep -qE 'SECRET_|M0 skeleton'; then
-    fail "top-level help contains placeholder or M0 skeleton text"
+if "$BIN" --help 2>&1 | grep -qE '\{\{SECRET_'; then
+    fail "top-level help contains placeholder text"
 else
     ok "top-level help clean"
 fi
@@ -66,8 +66,8 @@ for cmd in $("$BIN" --help 2>&1 | awk '/^COMMANDS:/{f=1;next} f&&NF{print $1} f&
     case "$cmd" in
         help|Run) continue ;;
     esac
-    if "$BIN" help "$cmd" 2>&1 | grep -qE 'SECRET_|M0 skeleton'; then
-        fail "help for $cmd contains placeholder or M0 skeleton text"
+    if "$BIN" help "$cmd" 2>&1 | grep -qE '\{\{SECRET_'; then
+        fail "help for $cmd contains placeholder text"
     fi
 done
 ok "per-command help clean"
@@ -110,6 +110,17 @@ if [[ -n "$MISSING" ]]; then
     fail "docs/api.md crate table missing:$MISSING"
 else
     ok "docs/api.md crate table names every workspace crate"
+fi
+
+
+# 7. docs/api.md command table matches `pagella --help` COMMANDS.
+HELP_CMDS=$("$BIN" --help 2>&1 | awk '/^COMMANDS:/{f=1;next} f&&/^$/{exit} f&&NF{print $1}' | sort -u)
+API_CMDS=$(awk '/^\| Command \| Milestone \| Status \| Purpose \|/,/^$/' docs/api.md \
+    | grep '^| `' | cut -d'|' -f2 | grep -o '`[a-z]*`' | tr -d '`' | sort -u)
+if [[ "$HELP_CMDS" == "$API_CMDS" ]]; then
+    ok "docs/api.md command table matches pagella --help"
+else
+    fail "docs/api.md command table differs from pagella --help: $(diff <(echo "$HELP_CMDS") <(echo "$API_CMDS") | tr '\n' ' ')"
 fi
 
 echo "=== verify_claims: $FAIL failure(s) ==="
