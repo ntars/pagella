@@ -441,4 +441,55 @@ mod tests {
         let encoded = [0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01];
         assert_eq!(lzw_decode(&encoded, true).unwrap(), b"-----A---B");
     }
+    #[test]
+    fn decode_stream_chains_ascii_hex_then_flate() {
+        let original = b"chained filter content";
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(original, 6);
+        let mut hex = String::new();
+        for b in &compressed {
+            hex.push_str(&format!("{b:02X}"));
+        }
+        let mut dict = Dict::new();
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("FlateDecode".to_owned()),
+            ]),
+        );
+        let decoded = decode_stream(&dict, hex.as_bytes()).unwrap();
+        assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn decode_stream_applies_tiff_predictor() {
+        // TIFF predictor 2 (horizontal differencing): row of 3 bytes.
+        let data = vec![10u8, 1, 2];
+        let mut params = Dict::new();
+        params.insert("Predictor", Object::Integer(2));
+        params.insert("Colors", Object::Integer(1));
+        params.insert("BitsPerComponent", Object::Integer(8));
+        params.insert("Columns", Object::Integer(3));
+        let decoded = apply_predictor(data, Some(&params)).unwrap();
+        assert_eq!(decoded, vec![10, 11, 13]);
+    }
+
+    #[test]
+    fn decode_stream_rejects_unknown_and_image_filters() {
+        let mut dict = Dict::new();
+        dict.insert("Filter", Object::Name("NopeDecode".to_owned()));
+        assert!(decode_stream(&dict, b"x").is_err());
+        let mut image_dict = Dict::new();
+        image_dict.insert("Filter", Object::Name("DCTDecode".to_owned()));
+        assert!(decode_stream(&image_dict, b"x").is_err());
+    }
+
+    #[test]
+    fn decode_stream_handles_crypt_and_empty_filters() {
+        let dict = Dict::new();
+        assert_eq!(decode_stream(&dict, b"raw").unwrap(), b"raw");
+        let mut crypt = Dict::new();
+        crypt.insert("Filter", Object::Name("Crypt".to_owned()));
+        assert_eq!(decode_stream(&crypt, b"raw").unwrap(), b"raw");
+    }
 }
