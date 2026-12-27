@@ -520,6 +520,8 @@ impl LatexParser {
             "matrix" => ("", ""),
             "pmatrix" => ("(", ")"),
             "bmatrix" => ("[", "]"),
+            "aligned" | "align" | "align*" | "split" | "gathered" => ("", ""),
+            "cases" => ("{", ""),
             other => {
                 return Err(MathError::Latex(format!(
                     "unsupported LaTeX environment `{other}`"
@@ -1852,7 +1854,7 @@ mod tests {
     #[test]
     fn rejects_unsupported_or_unterminated_latex_environment() {
         assert!(matches!(
-            parse_latex(r"\begin{cases} a \end{cases}"),
+            parse_latex(r"\begin{tikzpicture} a \end{tikzpicture}"),
             Err(MathError::Latex(_))
         ));
         assert!(matches!(

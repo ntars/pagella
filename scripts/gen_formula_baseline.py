@@ -34,6 +34,15 @@ def cases() -> list[tuple[str, str]]:
         else:
             src = rf"\begin{{matrix}} {v} & {v+1} \\ {v+2} & {v+3} \end{{matrix}}"
         out.append((f"formula-{index:03d}", src))
+    # Multi-line aligned/cases environments (W-08 multi-line capability).
+    multiline = [
+        r"\begin{aligned} a &= b + c \\ d &= e \end{aligned}",
+        r"\begin{cases} x & x > 0 \\ -x & x \le 0 \end{cases}",
+        r"\begin{align} a & = b \\ c & = d \end{align}",
+        r"\begin{aligned} x &= 1 \\ y &= 2 \\ z &= 3 \end{aligned}",
+    ]
+    for index, src in enumerate(multiline):
+        out.append((f"formula-multiline-{index:02d}", src))
     return out
 
 
