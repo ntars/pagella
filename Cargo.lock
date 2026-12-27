@@ -561,6 +561,7 @@ name = "pagella-cli"
 version = "1.0.0-alpha.6"
 dependencies = [
  "jpeg-decoder",
+ "p256",
  "pagella-bench",
  "pagella-caj",
  "pagella-cfb",
@@ -585,6 +586,7 @@ dependencies = [
  "pagella-write",
  "pagella-xls",
  "pagella-xlsx",
+ "rand",
  "serde_json",
  "zip",
 ]

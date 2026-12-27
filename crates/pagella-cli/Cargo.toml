@@ -45,3 +45,5 @@ path = "src/main.rs"
 [dev-dependencies]
 jpeg-decoder.workspace = true
 zip.workspace = true
+p256.workspace = true
+rand.workspace = true
