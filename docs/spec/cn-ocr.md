@@ -18,3 +18,9 @@
 - `python3 scripts/verify_ocr_selfhosted.py`：20 页横排 × 2 路径 + 10 页竖排 + 50 页 bulk 抽样，CER 0.0002（门禁 ≤ 0.03）；`--bulk-limit 0` 校验全部 500 页。
 - `corpus/cn/ocr/bulk/`：`scripts/gen_cn_ocr_bulk.py` 生成 500 页合成扫描页（行抖动 ±1px、扫描噪声、红章），`golden_bulk.json` 真值。
 - 限制：仅适用于自研模板字形；其他字体需相应模板集，模型推理（CRNN/CTC）列为后续工作。
+
+## 红章区域检测
+
+`pagella_understand::ocr_engine::detect_red_seals(rgb, w, h)` 用「红色主导（R≥150 且 R−max(G,B)>40）」像素做连通域标记，
+返回面积 ≥20px 的红章外接框；CLI `ocr` 将其作为 `OcrBlockKind::Image { resource: Some("seal"), alt: Some("red seal") }` 附在页面块末尾，
+在 `pagella.ocr/v1` JSON 中表现为 `{"kind":"image","alt":"red seal"}`。

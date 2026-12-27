@@ -3398,3 +3398,32 @@ fn edit_text_block_utf8_with_embedded_font() {
     assert!(stdout(&text).contains("中文排版"), "{}", stdout(&text));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ocr_marks_red_seal_region_as_image_block() {
+    let dir = std::env::temp_dir().join(format!("pagella-ocr-seal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/cn/ocr/ocr-001.png"
+    );
+    let out = dir.join("seal.json");
+    let result = pagella(&["ocr", src, "-o", out.to_str().expect("out"), "--json"]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).expect("json")).expect("parse json");
+    let blocks = value["pages"][0]["blocks"].as_array().expect("blocks");
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block["kind"] == "image" && block["alt"] == "red seal"),
+        "seal block missing: {value}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

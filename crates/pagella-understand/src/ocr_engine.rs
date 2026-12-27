@@ -241,6 +241,74 @@ pub fn recognize_gray(image: &GrayImage) -> OcrPage {
     }
 }
 
+/// Bounding boxes of red seal regions (saturated red pixels, 8-bit RGB input).
+///
+/// Used to annotate scanned pages with seal image blocks ("红章").
+#[must_use]
+pub fn detect_red_seals(rgb: &[u8], width: usize, height: usize) -> Vec<Rect> {
+    if width == 0 || height == 0 || rgb.len() < width.saturating_mul(height).saturating_mul(3) {
+        return Vec::new();
+    }
+    let mut mask = vec![false; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let i = (y * width + x) * 3;
+            let (r, g, b) = (rgb[i], rgb[i + 1], rgb[i + 2]);
+            let red_dominant = r >= 150 && i32::from(r) - i32::from(g.max(b)) > 40;
+            mask[y * width + x] = red_dominant;
+        }
+    }
+    // 4-connected component labeling.
+    let mut visited = vec![false; width * height];
+    let mut rects = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..mask.len() {
+        if !mask[start] || visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        stack.push(start);
+        let mut min_x = width;
+        let mut max_x = 0usize;
+        let mut min_y = height;
+        let mut max_y = 0usize;
+        let mut count = 0usize;
+        while let Some(index) = stack.pop() {
+            let (x, y) = (index % width, index / width);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            count += 1;
+            let neighbours = [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ];
+            for (nx, ny) in neighbours {
+                if nx >= width || ny >= height {
+                    continue;
+                }
+                let n = ny * width + nx;
+                if mask[n] && !visited[n] {
+                    visited[n] = true;
+                    stack.push(n);
+                }
+            }
+        }
+        if count >= 20 && (max_x - min_x) >= 4 && (max_y - min_y) >= 4 {
+            rects.push(Rect::new(
+                min_x as f64,
+                min_y as f64,
+                (max_x - min_x + 1) as f64,
+                (max_y - min_y + 1) as f64,
+            ));
+        }
+    }
+    rects
+}
+
 /// Recognizes a vertical (right-to-left columns, top-to-bottom glyphs) scan.
 #[must_use]
 pub fn recognize_gray_vertical(image: &GrayImage) -> OcrPage {
@@ -424,5 +492,22 @@ mod tests {
             .map(|l| l.text.as_str())
             .collect();
         assert_eq!(text, vec!["中文", "排版"]);
+    }
+    #[test]
+    fn detects_red_seal_region() {
+        let width = 60usize;
+        let height = 60usize;
+        let mut rgb = vec![255u8; width * height * 3];
+        for y in 10..30 {
+            for x in 40..58 {
+                let i = (y * width + x) * 3;
+                rgb[i] = 220;
+                rgb[i + 1] = 60;
+                rgb[i + 2] = 60;
+            }
+        }
+        let seals = detect_red_seals(&rgb, width, height);
+        assert_eq!(seals.len(), 1);
+        assert_eq!(seals[0], Rect::new(40.0, 10.0, 18.0, 20.0));
     }
 }

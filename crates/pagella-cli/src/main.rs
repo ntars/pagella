@@ -2333,11 +2333,25 @@ fn ocr_pages_from_rgb(
         gray.push(y);
     }
     match pagella_understand::preprocess::GrayImage::new(width, height, gray) {
-        Ok(image) => vec![if vertical {
-            pagella_understand::ocr_engine::recognize_gray_vertical(&image)
-        } else {
-            pagella_understand::ocr_engine::recognize_gray(&image)
-        }],
+        Ok(image) => {
+            let mut page = if vertical {
+                pagella_understand::ocr_engine::recognize_gray_vertical(&image)
+            } else {
+                pagella_understand::ocr_engine::recognize_gray(&image)
+            };
+            // Annotate red seal regions ("红章") as image blocks.
+            for rect in pagella_understand::ocr_engine::detect_red_seals(rgb, width, height) {
+                page.blocks.push(pagella_understand::OcrBlock {
+                    bbox: rect,
+                    kind: pagella_understand::OcrBlockKind::Image {
+                        resource: Some("seal".to_owned()),
+                        alt: Some("red seal".to_owned()),
+                    },
+                    lines: Vec::new(),
+                });
+            }
+            vec![page]
+        }
         Err(_) => Vec::new(),
     }
 }
