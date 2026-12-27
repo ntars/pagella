@@ -21,6 +21,7 @@ REVERSE_CASES = {
     "reverse-x06": ("reverse", "x06", 30),
     "reverse-encoding": ("reverse", "encoding", 100),
     "reverse-ofd-roundtrip": ("reverse", "ofd-roundtrip", 20),
+    "reverse-office": ("reverse", "office", 30),
 }
 
 

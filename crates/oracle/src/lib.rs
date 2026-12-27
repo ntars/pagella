@@ -386,7 +386,7 @@ mod tests {
         assert!(cn.iter().all(|report| report.verdict == "pass"), "{cn:?}");
         assert!(cn.iter().any(|report| report.case_id == "cn-ocr"));
         let reverse = run_suite_with_root("reverse", &root.join("corpus")).expect("reverse suite");
-        assert_eq!(reverse.len(), 4);
+        assert_eq!(reverse.len(), 5);
         assert!(
             reverse.iter().all(|report| report.verdict == "pass"),
             "{reverse:?}"
