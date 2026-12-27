@@ -47,17 +47,21 @@ else
 fi
 
 echo "=== U6: Workflow + make ci ==="
-if cargo fmt --all -- --check >/tmp/gg_fmt.log 2>&1 && cargo clippy --workspace --all-targets -- -D warnings >/tmp/gg_clippy.log 2>&1; then
+if cargo fmt --all -- --check >/tmp/gg_fmt.log 2>&1 \
+    && cargo clippy --workspace --all-targets -- -D warnings >/tmp/gg_clippy.log 2>&1 \
+    && bash scripts/workflows_cn.sh >/tmp/gg_workflows.log 2>&1; then
     echo "PASS"
 else
-    echo "FAIL"; FAIL=1
+    echo "FAIL"; tail -5 /tmp/gg_workflows.log 2>/dev/null || true; FAIL=1
 fi
 
 echo "=== U7: Sensitivity gate ==="
-if [ -f scripts/oracle_sensitivity.py ] && python3 scripts/oracle_sensitivity.py >/tmp/gg_sens.log 2>&1; then
+if bash scripts/oracle_sensitivity.sh >/tmp/gg_sens.log 2>&1 \
+    && cargo run -q -p pagella-oracle --example oracle-external-demo >/tmp/gg_demo.log 2>&1 \
+    && bash scripts/verify_oracle_kit.sh >/tmp/gg_kit.log 2>&1; then
     echo "PASS"
 else
-    echo "FAIL"; tail -5 /tmp/gg_sens.log 2>/dev/null || true; FAIL=$((FAIL+1))
+    echo "FAIL"; tail -5 /tmp/gg_sens.log /tmp/gg_demo.log /tmp/gg_kit.log 2>/dev/null || true; FAIL=$((FAIL+1))
 fi
 
 echo "=== Result: $FAIL failure(s) ==="
