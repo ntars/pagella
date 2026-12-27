@@ -195,7 +195,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "validate",
-        usage: "pagella validate <in.pdf|in.ofd> --profile <pdfa|pdfua|signature|gm|gongwen|ofd11> [--json] [--password <pw>]",
+        usage: "pagella validate <in.pdf|in.ofd> --profile <pdfa|pdfua|signature|gm|gongwen|pdfx|ofd11> [--json] [--password <pw>]",
         summary: "Validate a document against a conformance profile.",
         milestone: "M2",
         options: &[

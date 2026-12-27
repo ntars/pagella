@@ -79,6 +79,7 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
     let mut password: Option<String> = None;
     let mut output_format = "png".to_owned();
     let mut jpeg_quality: u8 = 85;
+    let mut halftone: Option<(f64, f64)> = None;
     let mut index = 0usize;
 
     while index < args.len() {
@@ -90,9 +91,9 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
             }
             "--format" => {
                 let value = option_value(args, index, arg)?;
-                if value != "png" && value != "jpeg" && value != "raw" {
+                if value != "png" && value != "jpeg" && value != "raw" && value != "cmyk" {
                     return Err(CliError::Usage(format!(
-                        "invalid `--format` value `{value}` (expected png, jpeg, or raw)"
+                        "invalid `--format` value `{value}` (expected png, jpeg, raw, or cmyk)"
                     )));
                 }
                 output_format = value;
@@ -100,13 +101,29 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
             }
             other if other.starts_with("--format=") => {
                 let value = &other["--format=".len()..];
-                if value != "png" && value != "jpeg" && value != "raw" {
+                if value != "png" && value != "jpeg" && value != "raw" && value != "cmyk" {
                     return Err(CliError::Usage(format!(
-                        "invalid `--format` value `{value}` (expected png, jpeg, or raw)"
+                        "invalid `--format` value `{value}` (expected png, jpeg, raw, or cmyk)"
                     )));
                 }
                 output_format = value.to_owned();
                 index += 1;
+            }
+            "--halftone" => {
+                let value = option_value(args, index, arg)?;
+                let cell: f64 = value.split(',').next().unwrap_or("").parse().map_err(|_| {
+                    CliError::Usage(format!("invalid `--halftone` value `{value}`"))
+                })?;
+                let angle: f64 = value
+                    .split(',')
+                    .nth(1)
+                    .unwrap_or("45")
+                    .parse()
+                    .map_err(|_| {
+                        CliError::Usage(format!("invalid `--halftone` value `{value}`"))
+                    })?;
+                halftone = Some((cell, angle));
+                index += 2;
             }
             "--quality" => {
                 let value = option_value(args, index, arg)?;
@@ -235,23 +252,23 @@ fn run_render(args: &[String]) -> Result<u8, CliError> {
             );
         }
         let encode_start = std::time::Instant::now();
+        let mut rgb = image.rgb.clone();
+        if let Some((cell, angle)) = halftone {
+            pagella_render::cmyk::halftone_rgb(&mut rgb, image.width, image.height, cell, angle);
+        }
         let (path, encoded): (PathBuf, Vec<u8>) = match output_format.as_str() {
-            "raw" => (
-                out_dir.join(format!("page-{number:04}.rgb")),
-                image.rgb.clone(),
+            "raw" => (out_dir.join(format!("page-{number:04}.rgb")), rgb.clone()),
+            "cmyk" => (
+                out_dir.join(format!("page-{number:04}.cmyk")),
+                pagella_render::cmyk::rgb_to_cmyk(&rgb),
             ),
             "jpeg" => (
                 out_dir.join(format!("page-{number:04}.jpg")),
-                pagella_render::jpeg::encode_rgb(
-                    image.width,
-                    image.height,
-                    &image.rgb,
-                    jpeg_quality,
-                ),
+                pagella_render::jpeg::encode_rgb(image.width, image.height, &rgb, jpeg_quality),
             ),
             _ => (
                 out_dir.join(format!("page-{number:04}.png")),
-                pagella_render::png::encode_rgb(image.width, image.height, &image.rgb),
+                pagella_render::png::encode_rgb(image.width, image.height, &rgb),
             ),
         };
         if std::env::var_os("PAGELLA_PROFILE").is_some() {

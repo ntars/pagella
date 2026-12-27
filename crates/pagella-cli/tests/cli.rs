@@ -3230,3 +3230,54 @@ fn convert_caj_reads_synthetic_container() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn render_cmyk_halftone_and_pdfx_profile() {
+    let dir = std::env::temp_dir().join(format!("pagella-cmyk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pdf = dir.join("plain.pdf");
+    std::fs::write(&pdf, sample_pdf_bytes()).expect("pdf");
+    let out = dir.join("out");
+    let result = pagella(&[
+        "render",
+        pdf.to_str().expect("pdf"),
+        "-o",
+        out.to_str().expect("out"),
+        "--dpi",
+        "72",
+        "--format",
+        "cmyk",
+        "--halftone",
+        "4,45",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let cmyk = out.join("page-0001.cmyk");
+    let bytes = std::fs::read(&cmyk).expect("cmyk output");
+    assert!(!bytes.is_empty());
+    // 4 bytes per pixel.
+    assert_eq!(bytes.len() % 4, 0);
+    // pdfx profile is accepted and validates an OutputIntent-less PDF as invalid.
+    let validate = pagella(&[
+        "validate",
+        pdf.to_str().expect("pdf"),
+        "--profile",
+        "pdfx",
+        "--json",
+    ]);
+    assert_eq!(
+        validate.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&validate.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(stdout(&validate).trim()).expect("json");
+    assert_eq!(report["profile"], "pdfx");
+    assert_eq!(report["valid"], false);
+    let _ = std::fs::remove_dir_all(dir);
+}

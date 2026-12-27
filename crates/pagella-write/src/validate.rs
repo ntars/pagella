@@ -104,7 +104,7 @@ pub fn validate_document(
     let profile = profile.to_ascii_lowercase();
     if !matches!(
         profile.as_str(),
-        "pdfa" | "pdfua" | "signature" | "gm" | "gongwen" | "basic"
+        "pdfa" | "pdfua" | "signature" | "gm" | "gongwen" | "pdfx" | "basic"
     ) {
         return Err(WriteError::Invalid(format!(
             "unknown validation profile `{profile}` (expected pdfa, pdfua, signature, gm, or basic)"
@@ -121,6 +121,7 @@ pub fn validate_document(
         "signature" => validate_signature(document, &mut report),
         "gm" => validate_gm(document, &mut report),
         "gongwen" => validate_gongwen(document, &mut report),
+        "pdfx" => validate_pdfx(document, &mut report),
         _ => {}
     }
     Ok(report)
@@ -2022,6 +2023,152 @@ fn table_has_row(document: &Document, dict: &Dict, depth: usize) -> bool {
         }
     }
     false
+}
+
+fn validate_pdfx(document: &Document, report: &mut ValidationReport) {
+    let Ok(catalog) = document.catalog() else {
+        return;
+    };
+    // PDF/X requires an OutputIntent.
+    let has_output_intent = catalog
+        .get("OutputIntents")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_array().map(<[Object]>::to_vec))
+        .is_some_and(|items| !items.is_empty());
+    if !has_output_intent {
+        error(
+            report,
+            "pdfx.output_intent",
+            "PDF/X requires a non-empty /OutputIntents array in the catalog",
+        );
+    }
+    let pages = document.pages().unwrap_or_default();
+    for page in &pages {
+        let scope = format!("page {}", page.index + 1);
+        if let Some(group) = page.dict.get("Group") {
+            let group = document.resolve(group);
+            let subtype = group
+                .as_dict_like()
+                .and_then(|dict| dict.get_name("S"))
+                .unwrap_or("");
+            if subtype == "Transparency" {
+                error(
+                    report,
+                    "pdfx.transparency",
+                    format!("{scope} has a transparency group (not allowed in PDF/X)"),
+                );
+            }
+        }
+        let mut visited = HashSet::new();
+        check_pdfx_resources(document, &page.resources, report, &scope, 0, &mut visited);
+    }
+}
+
+fn check_pdfx_resources(
+    document: &Document,
+    resources: &Dict,
+    report: &mut ValidationReport,
+    scope: &str,
+    depth: usize,
+    visited: &mut HashSet<u32>,
+) {
+    if depth > 8 {
+        return;
+    }
+    // Embedded fonts are required.
+    let mut fonts_visited = HashSet::new();
+    check_resource_fonts(document, resources, report, scope, 0, &mut fonts_visited);
+    // Transparency in ExtGState is not allowed.
+    if let Some(extgstates) = resources
+        .get("ExtGState")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_dict_like().cloned())
+    {
+        for (name, value) in extgstates.entries() {
+            let Some(state) = document.resolve(value).as_dict_like().cloned() else {
+                continue;
+            };
+            let state_scope = format!("{scope} ExtGState /{name}");
+            for key in ["CA", "ca"] {
+                if let Some(alpha) = state.get(key) {
+                    let alpha = document.resolve(alpha).as_f64().unwrap_or(1.0);
+                    if alpha < 1.0 {
+                        error(
+                            report,
+                            "pdfx.transparency",
+                            format!("{state_scope} /{key} alpha {alpha} is transparent"),
+                        );
+                    }
+                }
+            }
+            if let Some(mask) = state.get("SMask") {
+                let is_none = document.resolve(mask).as_name() == Some("None");
+                if !is_none {
+                    error(
+                        report,
+                        "pdfx.transparency",
+                        format!("{state_scope} uses a soft mask"),
+                    );
+                }
+            }
+            if let Some(blend) = state.get("BM") {
+                let normal = document.resolve(blend).as_name() == Some("Normal");
+                if !normal {
+                    error(
+                        report,
+                        "pdfx.transparency",
+                        format!("{state_scope} uses a non-Normal blend mode"),
+                    );
+                }
+            }
+        }
+    }
+    if let Some(xobjects) = resources
+        .get("XObject")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_dict_like().cloned())
+    {
+        for (name, reference) in xobjects.entries() {
+            if let Object::Reference((number, _)) = reference {
+                if !visited.insert(*number) {
+                    continue;
+                }
+            }
+            let resolved = document.resolve(reference);
+            let Some(stream) = resolved.as_stream() else {
+                continue;
+            };
+            if stream.dict.get("Group").is_some() {
+                let group = document.resolve(stream.dict.get("Group").unwrap_or(&Object::Null));
+                let subtype = group
+                    .as_dict_like()
+                    .and_then(|dict| dict.get_name("S"))
+                    .unwrap_or("");
+                if subtype == "Transparency" {
+                    error(
+                        report,
+                        "pdfx.transparency",
+                        format!("{scope} XObject /{name} has a transparency group"),
+                    );
+                }
+            }
+            if let Some(nested) = stream
+                .dict
+                .get("Resources")
+                .map(|entry| document.resolve(entry))
+                .and_then(|entry| entry.as_dict_like().cloned())
+            {
+                check_pdfx_resources(
+                    document,
+                    &nested,
+                    report,
+                    &format!("{scope} XObject /{name}"),
+                    depth + 1,
+                    visited,
+                );
+            }
+        }
+    }
 }
 
 fn validate_gongwen(document: &Document, report: &mut ValidationReport) {

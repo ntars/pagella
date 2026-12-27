@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod canvas;
+pub mod cmyk;
 pub mod diff;
 pub mod fallback_font;
 pub mod image;
