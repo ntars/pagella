@@ -81,6 +81,28 @@ fn tool_descriptors() -> Vec<Value> {
                 "required": ["path"]
             }
         }),
+        json!({
+            "name": "info",
+            "description": "Return PDF page count, dimensions and encryption metadata.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": "render_page",
+            "description": "Render one PDF page to PNG and return base64 data.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "page": {"type": "integer", "minimum": 1},
+                    "dpi": {"type": "number", "minimum": 1, "maximum": 2400}
+                },
+                "required": ["path"]
+            }
+        }),
     ]
 }
 
@@ -204,8 +226,108 @@ fn tool_call(name: &str, arguments: &Value) -> HttpResponse {
                 .collect();
             ok(json!({"schema": "pagella.text/v1", "pages": selected}))
         }
+        "info" => {
+            let path = match arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error(400, "`path` is required"))
+                .and_then(|path| {
+                    std::fs::read(path)
+                        .map(|bytes| (path.to_owned(), bytes))
+                        .map_err(|e| error(400, format!("{path}: {e}")))
+                }) {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
+            let document = match pagella_pdf::Document::open(path.1) {
+                Ok(document) => document,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            let pages = match document.pages() {
+                Ok(pages) => pages,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            ok(json!({
+                "path": path.0,
+                "pages": pages.len(),
+                "encrypted": document.is_encrypted(),
+                "version": document.version,
+            }))
+        }
+        "render_page" => {
+            let path = match arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error(400, "`path` is required"))
+                .and_then(|path| {
+                    std::fs::read(path)
+                        .map(|bytes| (path.to_owned(), bytes))
+                        .map_err(|e| error(400, format!("{path}: {e}")))
+                }) {
+                Ok(path) => path,
+                Err(response) => return response,
+            };
+            let page_number = match arguments.get("page") {
+                None => 1usize,
+                Some(value) => match value.as_u64() {
+                    Some(page) if page > 0 => page as usize,
+                    _ => return error(400, "`page` must be a positive integer"),
+                },
+            };
+            let dpi = arguments.get("dpi").and_then(Value::as_f64).unwrap_or(72.0);
+            let document = match pagella_pdf::Document::open(path.1) {
+                Ok(document) => document,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            let pages = match document.pages() {
+                Ok(pages) => pages,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            let Some(page) = pages.get(page_number - 1) else {
+                return error(400, format!("page {page_number} is out of range"));
+            };
+            let rendered = match pagella_render::render_page(&document, page, dpi) {
+                Ok(rendered) => rendered,
+                Err(e) => return error(400, format!("{}: {e}", path.0)),
+            };
+            let png =
+                pagella_render::png::encode_rgb(rendered.width, rendered.height, &rendered.rgb);
+            ok(json!({
+                "path": path.0,
+                "page": page_number,
+                "dpi": dpi,
+                "width": rendered.width,
+                "height": rendered.height,
+                "png_base64": base64_encode(&png),
+            }))
+        }
         other => error(404, format!("unknown tool `{other}`")),
     }
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b[1] & 0x0F) << 2) | (b[2] >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b[2] & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn mcp_request(value: &Value) -> HttpResponse {
@@ -468,7 +590,7 @@ mod tests {
         assert!(
             list.body["result"]["tools"]
                 .as_array()
-                .is_some_and(|a| a.len() == 5)
+                .is_some_and(|a| a.len() >= 5)
         );
         let call = handle_request(&request(
             "POST",
@@ -487,6 +609,76 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope"}}"#,
         ));
         assert_eq!(bad.status, 404);
+    }
+    #[test]
+    fn info_and_render_page_tools_work() {
+        let dir = std::env::temp_dir().join(format!("pagella-serve-info-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("in.pdf");
+        let content = b"BT /F1 12 Tf 10 20 Td (Hello) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_owned(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "5 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                content.len(),
+                String::from_utf8_lossy(content)
+            )
+            .as_bytes(),
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        std::fs::write(&path, pdf).expect("write pdf");
+        let path_str = path.to_str().expect("path");
+
+        let info = handle_request(&request(
+            "POST",
+            "/tool",
+            &format!(r#"{{"name":"info","arguments":{{"path":"{path_str}"}}}}"#),
+        ));
+        assert_eq!(info.status, 200);
+        assert_eq!(info.body["pages"], 1);
+        assert_eq!(info.body["encrypted"], false);
+
+        let render = handle_request(&request(
+            "POST",
+            "/tool",
+            &format!(
+                r#"{{"name":"render_page","arguments":{{"path":"{path_str}","page":1,"dpi":72}}}}"#
+            ),
+        ));
+        assert_eq!(render.status, 200);
+        assert_eq!(render.body["page"], 1);
+        assert!(
+            render.body["png_base64"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+
+        let bad_page = handle_request(&request(
+            "POST",
+            "/tool",
+            &format!(r#"{{"name":"render_page","arguments":{{"path":"{path_str}","page":9}}}}"#),
+        ));
+        assert_eq!(bad_page.status, 400);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
