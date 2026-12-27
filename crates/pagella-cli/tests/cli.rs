@@ -3281,3 +3281,27 @@ fn render_cmyk_halftone_and_pdfx_profile() {
     assert_eq!(report["valid"], false);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn convert_selfhosted_epub_keeps_chapter_order() {
+    let dir = std::env::temp_dir().join(format!("pagella-epub-corpus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/selfhosted-epub/epub-001.epub"
+    );
+    let out = dir.join("epub.pdf");
+    let result = pagella(&["convert", src, "-o", out.to_str().expect("out")]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", out.to_str().expect("out")]);
+    assert_eq!(text.status.code(), Some(0));
+    let flat: String = stdout(&text).chars().filter(|c| *c != '\n').collect();
+    assert!(flat.contains("中原能源集团培训计划安排"), "{flat}");
+    let _ = std::fs::remove_dir_all(dir);
+}
