@@ -103,7 +103,9 @@ fn cli_sign_ecdsa_and_validate() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut rng = rand::thread_rng();
-    let key = SigningKey::random(&mut rng);
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rng, &mut seed);
+    let key = SigningKey::from_slice(&seed).expect("valid p-256 scalar");
     let cert_path = dir.join("cert.der");
     let key_path = dir.join("key.der");
     let in_pdf = dir.join("in.pdf");

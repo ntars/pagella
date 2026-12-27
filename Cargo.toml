@@ -71,7 +71,7 @@ pagella-understand = { path = "crates/pagella-understand", version = "1.0.0-alph
 serde_json = "1.0.157"
 sha2 = "0.10.9"
 rsa = { version = "0.9.10", features = ["sha2", "getrandom"] }
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 rand = "0.8.8"
 miniz_oxide = "0.9.1"
 ttf-parser = "0.25.1"

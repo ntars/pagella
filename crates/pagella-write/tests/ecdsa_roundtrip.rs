@@ -101,7 +101,9 @@ fn sample_pdf() -> Vec<u8> {
 #[test]
 fn ecdsa_signed_pdf_validates_and_tamper_is_detected() {
     let mut rng = rand::thread_rng();
-    let key = SigningKey::random(&mut rng);
+    let mut seed = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rng, &mut seed);
+    let key = SigningKey::from_slice(&seed).expect("valid p-256 scalar");
     let cert = self_signed_cert("Pagella ECDSA Test", &key);
     let key_der = key.to_pkcs8_der().expect("pkcs8").as_bytes().to_vec();
 
