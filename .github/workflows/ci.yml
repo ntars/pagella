@@ -130,6 +130,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run smoke benchmark
         run: cargo run -p pagella-cli -- bench --suite smoke --json > bench-smoke.json
+      - name: Performance / memory gate (W-18)
+        run: cargo build -p pagella-cli && python3 scripts/bench_gate.py --json > bench-perf.json
+      - name: Formula render baseline (W-08)
+        run: python3 scripts/verify_formula_baseline.py
+      - name: clreq render baseline (W-07)
+        run: python3 scripts/verify_clreq_baseline.py
       - name: Validate corpus manifest
         run: cargo run -p pagella-bench --bin pagella-corpus -- stats > /dev/null
       - uses: actions/upload-artifact@v4

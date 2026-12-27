@@ -36,4 +36,7 @@ verify-claims:
 release-check:
 	bash scripts/release_check.sh "$(VERSION)" --dry-run
 
+perf-gate:
+	python3 scripts/bench_gate.py --json
+
 ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims
