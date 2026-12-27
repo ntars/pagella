@@ -78,3 +78,9 @@ make verify-claims
 
 `SERVE_SMOKE_DURATION=60 bash scripts/serve_smoke.sh`：2026-12-27 实测 60s 长跑、5425 次 /health 请求、0 失败；
 同时覆盖无 token 401、20 并发、非法 JSON 400、未知端点/工具 404、/tool 与 /mcp。
+
+## Fuzz 运行记录（W-19，2026-12-27）
+
+- nightly 工具链 `1.103.0-nightly` 安装完成；`cargo fuzz` 8 个 target 可构建。
+- `write_ops` 20s smoke：271,244 runs，0 crash，cov 292 ft 471。
+- 1h 运行：`cd fuzz && RUSTUP_TOOLCHAIN=nightly cargo fuzz run write_ops -- -max_total_time=3600` 于 2026-12-27 23:21 启动（记录完成后补最终 run 数）。
