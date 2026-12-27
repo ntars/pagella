@@ -89,6 +89,125 @@ fn column_letters_to_index(letters: &str) -> usize {
     }) - 1
 }
 
+/// Parsed subset of an Excel number format.
+#[derive(Debug, Clone, Copy, Default)]
+struct NumberFormat {
+    decimals: usize,
+    percent: bool,
+    thousands: bool,
+}
+
+fn parse_number_format(code: &str) -> NumberFormat {
+    let fmt = code.split(';').next().unwrap_or(code);
+    let percent = fmt.contains('%');
+    let thousands = fmt.contains(',');
+    let decimals = match fmt.find('.') {
+        Some(dot) => fmt[dot + 1..]
+            .chars()
+            .take_while(|c| *c == '0' || *c == '#')
+            .count(),
+        None => 0,
+    };
+    NumberFormat {
+        decimals,
+        percent,
+        thousands,
+    }
+}
+
+fn format_number(raw: &str, fmt: &NumberFormat) -> String {
+    let Ok(value) = raw.trim().parse::<f64>() else {
+        return raw.to_owned();
+    };
+    let scaled = if fmt.percent { value * 100.0 } else { value };
+    let mut text = format!("{scaled:.decimals$}", decimals = fmt.decimals);
+    if fmt.thousands {
+        let (int_part, frac_part) = match text.split_once('.') {
+            Some((i, f)) => (i.to_owned(), Some(f.to_owned())),
+            None => (text.clone(), None),
+        };
+        let negative = int_part.starts_with('-');
+        let digits = int_part.trim_start_matches('-');
+        let mut grouped = String::new();
+        for (i, ch) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                grouped.push(',');
+            }
+            grouped.push(ch);
+        }
+        text = format!(
+            "{}{}{}",
+            if negative { "-" } else { "" },
+            grouped,
+            frac_part.map(|f| format!(".{f}")).unwrap_or_default()
+        );
+    }
+    if fmt.percent {
+        text.push('%');
+    }
+    text
+}
+
+fn builtin_number_format(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0 => "General",
+        1 => "0",
+        2 => "0.00",
+        3 => "#,##0",
+        4 => "#,##0.00",
+        9 => "0%",
+        10 => "0.00%",
+        11 => "0.00E+00",
+        _ => return None,
+    })
+}
+
+fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<NumberFormat> {
+    let Ok(xml) = read_part(archive, "xl/styles.xml") else {
+        return Vec::new();
+    };
+    let Ok(doc) = Document::parse(&xml) else {
+        return Vec::new();
+    };
+    let mut custom: BTreeMap<u32, String> = BTreeMap::new();
+    for num_fmt in doc
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "numFmt")
+    {
+        if let (Some(id), Some(code)) = (
+            num_fmt
+                .attribute("numFmtId")
+                .and_then(|v| v.parse::<u32>().ok()),
+            num_fmt.attribute("formatCode"),
+        ) {
+            custom.insert(id, code.to_owned());
+        }
+    }
+    let mut formats = Vec::new();
+    for xf in doc.descendants().filter(|node| {
+        node.is_element() && node.tag_name().name() == "xf" && node.parent().is_some()
+    }) {
+        // Only cellXfs entries count; restrict to descendants of cellXfs.
+        let in_cell_xfs = xf
+            .ancestors()
+            .any(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "cellXfs");
+        if !in_cell_xfs {
+            continue;
+        }
+        let num_fmt_id = xf
+            .attribute("numFmtId")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        let code = custom
+            .get(&num_fmt_id)
+            .map(String::as_str)
+            .or_else(|| builtin_number_format(num_fmt_id))
+            .unwrap_or("General");
+        formats.push(parse_number_format(code));
+    }
+    formats
+}
+
 /// Read an XLSX workbook into an IR document.
 pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
     let mut archive =
@@ -115,6 +234,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         Err(_) => Vec::new(),
     };
 
+    // Number formats per cell style index (cellXfs).
+    let style_formats = load_style_formats(&mut archive);
+
     let mut sheet_names = Vec::new();
     for sheet in workbook
         .descendants()
@@ -128,8 +250,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         return Err(XlsxError::NoSheets);
     }
 
-    let mut blocks = Vec::new();
-    let mut reading_order = 0u32;
+    let mut pages: Vec<Page> = Vec::new();
 
     for sheet_name in &sheet_names {
         // Find the sheet's part path via workbook.xml relationships.
@@ -202,6 +323,10 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 };
                 max_col = max_col.max(col + 1);
                 let cell_type = cell.attribute("t").unwrap_or("n");
+                let style_index = cell
+                    .attribute("s")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
                 if let Some(formula_text) = cell
                     .descendants()
                     .find(|node| node.is_element() && node.tag_name().name() == "f")
@@ -223,12 +348,23 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                         .and_then(|index| index.trim().parse::<usize>().ok())
                         .and_then(|index| shared_strings.get(index).cloned())
                         .unwrap_or_default(),
-                    _ => cell
-                        .descendants()
-                        .find(|node| node.is_element() && node.tag_name().name() == "v")
-                        .and_then(|node| node.text())
-                        .unwrap_or("")
-                        .to_owned(),
+                    _ => {
+                        let raw = cell
+                            .descendants()
+                            .find(|node| node.is_element() && node.tag_name().name() == "v")
+                            .and_then(|node| node.text())
+                            .unwrap_or("")
+                            .to_owned();
+                        let is_numeric = cell_type == "n" || cell_type.is_empty();
+                        if is_numeric
+                            && let Some(fmt) = style_formats.get(style_index)
+                            && !raw.trim().is_empty()
+                        {
+                            format_number(&raw, fmt)
+                        } else {
+                            raw
+                        }
+                    }
                 };
                 grid.insert((row_idx, col), value);
             }
@@ -295,64 +431,101 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             }
         }
 
-        let _header_row_count = if table_rows.is_empty() { 0 } else { 1 };
-        blocks.push(Block {
-            bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 14.0),
-            kind: BlockKind::Text(format!("Sheet: {sheet_name}")),
-            lines: vec![Line {
-                bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 14.0),
-                baseline: 72.0 + reading_order as f64 * 30.0 + 11.0,
-                glyphs: Vec::new(),
-                text: format!("Sheet: {sheet_name}"),
-                style: Style::default(),
-            }],
-            reading_order,
-        });
-        reading_order += 1;
-
-        blocks.push(Block {
-            bbox: Rect::new(
-                72.0,
-                72.0 + reading_order as f64 * 30.0,
-                500.0,
-                20.0 * table_rows.len().max(1) as f64,
-            ),
-            kind: BlockKind::Table {
-                rows: table_rows.len(),
-                columns: table_rows.first().map_or(0, |r| r.len()),
-                row_spans: row_spans.clone(),
-                column_widths: col_widths.values().cloned().collect(),
-            },
-            lines: Vec::new(),
-            reading_order,
-        });
-        reading_order += 1;
-
-        // Append row text lines.
-        for row in &table_rows {
+        // Pagination: explicit `<rowBreaks>` plus a default of 40 rows per page.
+        let mut breaks: Vec<usize> = sheet_doc
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "brk")
+            .filter_map(|node| node.attribute("id").and_then(|v| v.parse::<usize>().ok()))
+            .collect();
+        breaks.sort_unstable();
+        let rows_per_page = 40usize;
+        let mut chunk_starts = vec![0usize];
+        for (row_number, _) in table_rows.iter().enumerate() {
+            let after_row = row_number + 1;
+            if after_row < table_rows.len()
+                && (breaks.contains(&after_row) || after_row % rows_per_page == 0)
+            {
+                chunk_starts.push(after_row);
+            }
+        }
+        if table_rows.is_empty() {
+            chunk_starts = vec![0];
+        }
+        for chunk_index in 0..chunk_starts.len() {
+            let start = chunk_starts[chunk_index];
+            let end = chunk_starts
+                .get(chunk_index + 1)
+                .copied()
+                .unwrap_or(table_rows.len());
+            let chunk_rows = if start >= end {
+                &table_rows[0..0]
+            } else {
+                &table_rows[start..end]
+            };
+            let mut blocks: Vec<Block> = Vec::new();
+            let mut reading_order = 0u32;
+            let page_title = if chunk_starts.len() > 1 && chunk_index > 0 {
+                format!("Sheet: {sheet_name} (page {})", chunk_index + 1)
+            } else {
+                format!("Sheet: {sheet_name}")
+            };
             blocks.push(Block {
-                bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 12.0, 500.0, 12.0),
-                kind: BlockKind::Text(row.join("\t")),
+                bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 14.0),
+                kind: BlockKind::Text(page_title.clone()),
                 lines: vec![Line {
-                    bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 12.0, 500.0, 12.0),
-                    baseline: 72.0 + reading_order as f64 * 12.0 + 10.0,
+                    bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 30.0, 500.0, 14.0),
+                    baseline: 72.0 + reading_order as f64 * 30.0 + 11.0,
                     glyphs: Vec::new(),
-                    text: row.join("\t"),
+                    text: page_title.clone(),
                     style: Style::default(),
                 }],
                 reading_order,
             });
             reading_order += 1;
+            blocks.push(Block {
+                bbox: Rect::new(
+                    72.0,
+                    72.0 + reading_order as f64 * 30.0,
+                    500.0,
+                    20.0 * chunk_rows.len().max(1) as f64,
+                ),
+                kind: BlockKind::Table {
+                    rows: chunk_rows.len(),
+                    columns: table_rows.first().map_or(0, |r| r.len()),
+                    row_spans: row_spans[start.min(row_spans.len())..end.min(row_spans.len())]
+                        .to_vec(),
+                    column_widths: col_widths.values().cloned().collect(),
+                },
+                lines: Vec::new(),
+                reading_order,
+            });
+            reading_order += 1;
+            for row in chunk_rows {
+                blocks.push(Block {
+                    bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 12.0, 500.0, 12.0),
+                    kind: BlockKind::Text(row.join("\t")),
+                    lines: vec![Line {
+                        bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 12.0, 500.0, 12.0),
+                        baseline: 72.0 + reading_order as f64 * 12.0 + 10.0,
+                        glyphs: Vec::new(),
+                        text: row.join("\t"),
+                        style: Style::default(),
+                    }],
+                    reading_order,
+                });
+                reading_order += 1;
+            }
+            pages.push(Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: (0..reading_order).collect(),
+            });
         }
     }
 
     Ok(IrDocument {
-        pages: vec![Page {
-            width: 595.0,
-            height: 842.0,
-            blocks,
-            reading_order: (0..reading_order).collect(),
-        }],
+        pages,
         resources: Vec::new(),
         annotations: Vec::new(),
         source_format: SourceFormat::Xlsx,
@@ -455,5 +628,88 @@ mod formula_tests {
         assert!(joined.contains("Widget"), "{joined}");
         assert!(joined.contains("5"), "SUM should be 5: {joined}");
         assert!(joined.contains("6"), "B1*C1 should be 6: {joined}");
+    }
+}
+
+#[cfg(test)]
+mod pagination_and_format_tests {
+    use super::*;
+
+    fn package(sheet_inner: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(sheet_inner.as_bytes()).unwrap();
+            for (name, data) in extra {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn paginates_long_sheets_and_respects_row_breaks() {
+        let mut rows = String::new();
+        for r in 1..=45 {
+            rows.push_str(&format!(
+                r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>Row{r}</t></is></c></row>"#
+            ));
+        }
+        let sheet = format!(
+            r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#
+        );
+        let ir = xlsx_to_ir(&package(&sheet, &[])).expect("paged xlsx");
+        assert!(
+            ir.pages.len() >= 2,
+            "expected multiple pages, got {}",
+            ir.pages.len()
+        );
+        let first_text = format!("{:?}", ir.pages[0].blocks[0].kind);
+        assert!(first_text.contains("Sheet: Sheet1"));
+        let second_text = format!("{:?}", ir.pages[1].blocks[0].kind);
+        assert!(second_text.contains("page 2"), "{second_text}");
+
+        // Explicit row break after row 5.
+        let mut rows = String::new();
+        for r in 1..=12 {
+            rows.push_str(&format!(
+                r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>Row{r}</t></is></c></row>"#
+            ));
+        }
+        let sheet = format!(
+            r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData><rowBreaks count="1" manualBreakCount="1"><brk id="5" max="16383" man="1"/></rowBreaks></worksheet>"#
+        );
+        let ir = xlsx_to_ir(&package(&sheet, &[])).expect("break xlsx");
+        assert_eq!(ir.pages.len(), 2, "explicit break should give 2 pages");
+    }
+
+    #[test]
+    fn applies_number_formats_from_styles() {
+        let styles = r##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00"/></numFmts><cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="2"/><xf numFmtId="10"/><xf numFmtId="164"/></cellXfs></styleSheet>"##;
+        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>1234.567</v></c><c r="B1" s="2"><v>0.5</v></c><c r="C1" s="3"><v>1234567.891</v></c><c r="D1" s="0"><v>42</v></c></row></sheetData></worksheet>"#;
+        let ir = xlsx_to_ir(&package(sheet, &[("xl/styles.xml", styles)])).expect("styled xlsx");
+        let texts: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(texts.contains("1234.57"), "{texts}");
+        assert!(texts.contains("50.00%"), "{texts}");
+        assert!(texts.contains("1,234,567.89"), "{texts}");
+        assert!(texts.contains("42"), "{texts}");
     }
 }
