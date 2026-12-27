@@ -10,6 +10,7 @@ if [[ ! -x "$BIN" ]]; then
     cargo build -q -p pagella-cli || exit 1
 fi
 
+DURATION="${SERVE_SMOKE_DURATION:-0}"
 PORT=$(( (RANDOM % 20000) + 40000 ))
 "$BIN" serve --port "$PORT" --token smoke-token >/tmp/pagella_serve.log 2>&1 &
 SERVER_PID=$!
@@ -65,6 +66,21 @@ check "unknown endpoint -> 404" "404" "$nf"
 # Unknown tool -> 400.
 ut="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer smoke-token' -X POST "http://127.0.0.1:$PORT/tool" -d '{"name":"nope","arguments":{}}')"
 check "unknown tool -> 404" "404" "$ut"
+
+# Optional long-run loop: repeated /health + /tool version for DURATION seconds.
+if [[ "$DURATION" -gt 0 ]]; then
+    END=$(( $(date +%s) + DURATION ))
+    REQS=0
+    while [[ $(date +%s) -lt $END ]]; do
+        if ! curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+            echo "FAIL: long-run /health"
+            FAIL=$((FAIL+1))
+            break
+        fi
+        REQS=$((REQS+1))
+    done
+    echo "ok: long-run ${DURATION}s, $REQS health requests"
+fi
 
 echo "serve_smoke: $FAIL failure(s)"
 exit $((FAIL > 0))

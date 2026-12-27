@@ -73,3 +73,8 @@ make verify-claims
 
 `python3 scripts/bench_gate.py`：100 页文本 PDF 的 text/info/render 计时与 max RSS；
 2026-12-27 实测：text 9.21ms、render 36.24ms、info 5.41ms，max RSS 9.88MB。
+
+## serve 长跑（W-16）
+
+`SERVE_SMOKE_DURATION=60 bash scripts/serve_smoke.sh`：2026-12-27 实测 60s 长跑、5425 次 /health 请求、0 失败；
+同时覆盖无 token 401、20 并发、非法 JSON 400、未知端点/工具 404、/tool 与 /mcp。

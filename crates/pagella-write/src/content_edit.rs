@@ -135,6 +135,73 @@ pub fn estimate_text_replacement_fit(
     })
 }
 
+/// Replaces exact string operands while copying `BI ... ID ... EI` inline
+/// image blocks verbatim (W-17).
+fn replace_outside_inline_images(
+    data: &[u8],
+    target: &[u8],
+    replacement: &[u8],
+) -> (Vec<u8>, bool) {
+    let mut output = Vec::with_capacity(data.len());
+    let mut changed = false;
+    let mut cursor = 0usize;
+    while let Some(bi) = find_word(data, cursor, b"BI") {
+        let Some(id) = find_word(data, bi + 2, b"ID") else {
+            break;
+        };
+        let Some(ei) = find_word(data, id + 2, b"EI") else {
+            break;
+        };
+        replace_segment(
+            &data[cursor..bi],
+            &mut output,
+            target,
+            replacement,
+            &mut changed,
+        );
+        output.extend_from_slice(&data[bi..ei + 2]);
+        cursor = ei + 2;
+    }
+    replace_segment(
+        &data[cursor..],
+        &mut output,
+        target,
+        replacement,
+        &mut changed,
+    );
+    (output, changed)
+}
+
+fn find_word(data: &[u8], from: usize, word: &[u8]) -> Option<usize> {
+    if from >= data.len() {
+        return None;
+    }
+    let mut pos = from;
+    while let Some(rel) = data[pos..].windows(word.len()).position(|w| w == word) {
+        let start = pos + rel;
+        let before_ok = start == 0 || data[start - 1].is_ascii_whitespace();
+        let after = start + word.len();
+        let after_ok =
+            after >= data.len() || data[after].is_ascii_whitespace() || data[after] == b'/';
+        if before_ok && after_ok {
+            return Some(start);
+        }
+        pos = start + 1;
+    }
+    None
+}
+
+fn replace_segment(
+    segment: &[u8],
+    output: &mut Vec<u8>,
+    target: &[u8],
+    replacement: &[u8],
+    changed: &mut bool,
+) {
+    let mut lexer = Lexer::new(segment);
+    while emit_content_token(lexer.next_token(), output, target, replacement, changed) {}
+}
+
 /// Replaces exact PDF string operands in unfiltered page content streams.
 ///
 /// This supports simple text operators and refuses filtered content streams or
@@ -203,22 +270,11 @@ pub fn replace_text_bytes(
         } else {
             &stream.data
         };
-        let mut lexer = Lexer::new(data);
-        let mut output = Vec::with_capacity(data.len());
-        let mut changed = false;
-        while emit_content_token(
-            lexer.next_token(),
-            &mut output,
+        let (output, changed) = replace_outside_inline_images(
+            data,
             replacement.target.as_bytes(),
             replacement.replacement.as_bytes(),
-            &mut changed,
-        ) {}
-        let content = String::from_utf8_lossy(&output);
-        if content.contains(" BI ") || content.contains(" ID ") {
-            return Err(WriteError::Unsupported(
-                "inline images are not supported for text replacement".to_owned(),
-            ));
-        }
+        );
         if !changed {
             continue;
         }
@@ -993,5 +1049,66 @@ mod filtered_stream_tests {
             pagella_pdf::text_extract::extract_page_text_with_document(&reopened, &pages[0], 0)
                 .expect("extract");
         assert!(extracted.spans.iter().any(|span| span.text == "World"));
+    }
+    fn inline_image_pdf() -> Vec<u8> {
+        let content = b"q BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x01\x02\x03 EI Q BT /F1 12 Tf 10 70 Td (Hello) Tj ET";
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        let texts = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+        ];
+        for (index, body) in texts.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!("4 0 obj\n<< /Length {} >>\nstream\n", content.len()).as_bytes(),
+        );
+        pdf.extend_from_slice(content);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        );
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn preserves_inline_image_bytes_during_text_replacement() {
+        let document = Document::open(inline_image_pdf()).expect("open");
+        let (updates, _) = replace_text_bytes(
+            &document,
+            &TextReplacement {
+                page: 0,
+                target: "Hello".to_owned(),
+                replacement: "World".to_owned(),
+            },
+        )
+        .expect("replace with inline image");
+        let saved = crate::incremental_save(&document, &updates, &Dict::new()).expect("save");
+        let reopened = Document::open(saved).expect("reopen");
+        let pages = reopened.pages().expect("pages");
+        let stream = reopened
+            .decode_stream_object(&pages[0].dict.get("Contents").expect("contents").clone())
+            .expect("decode");
+        assert!(
+            stream.windows(4).any(|w| w == [0, 1, 2, 3]),
+            "inline image bytes lost"
+        );
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&reopened, &pages[0], 0)
+                .expect("extract");
+        assert!(extracted.spans.iter().any(|s| s.text == "World"));
     }
 }
