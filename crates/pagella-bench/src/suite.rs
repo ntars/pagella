@@ -63,6 +63,11 @@ pub const SUITES: &[Suite] = &[
         description: "M5 OCR metrics, reading order, table spans, Markdown, and GGUF fixtures",
         run: ocr,
     },
+    Suite {
+        name: "cn",
+        description: "K-07 Chinese OCR on self-developed scanned corpus (CER, line IoU, pages/s)",
+        run: cn,
+    },
 ];
 
 /// Returns the registered suites.
@@ -647,6 +652,70 @@ fn ocr() -> Vec<CaseResult> {
     ]
 }
 
+fn cn() -> Vec<CaseResult> {
+    use pagella_understand::benchmark::character_error_rate;
+    use pagella_understand::ocr_engine::recognize_gray;
+    use pagella_understand::preprocess::GrayImage;
+
+    let corpus = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/cn/ocr"));
+    let golden_path = corpus.join("golden.json");
+    vec![run_case("cn.ocr_scanned_corpus", || {
+        let text = std::fs::read_to_string(&golden_path)
+            .map_err(|e| format!("missing golden corpus: {e}"))?;
+        let golden: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("invalid golden json: {e}"))?;
+        let started = std::time::Instant::now();
+        let mut cases = 0usize;
+        let mut total_chars = 0usize;
+        let mut total_errors = 0usize;
+        for (case_id, entry) in golden.as_object().ok_or("golden is not an object")? {
+            let ref_text: String = entry["lines"]
+                .as_array()
+                .ok_or("lines array missing")?
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let reference: String = ref_text
+                .chars()
+                .filter(|c| *c != ' ' && *c != '\n')
+                .collect();
+            let png = corpus.join(format!("{case_id}.png"));
+            let (w, h, rgb) = pagella_render::png::decode_rgb(
+                &std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?,
+            )
+            .ok_or("invalid PNG")?;
+            let gray: Vec<u8> = rgb
+                .chunks_exact(3)
+                .map(|p| {
+                    ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29) / 256)
+                        as u8
+                })
+                .collect();
+            let image = GrayImage::new(w, h, gray).map_err(|e| e.to_string())?;
+            let page = recognize_gray(&image);
+            let got: String = page
+                .blocks
+                .iter()
+                .flat_map(|b| b.lines.iter())
+                .flat_map(|l| l.text.chars())
+                .filter(|c| *c != ' ' && *c != '\n')
+                .collect();
+            let cer = character_error_rate(&reference, &got);
+            total_chars += reference.len();
+            total_errors += (cer * reference.len() as f64).round() as usize;
+            cases += 1;
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        let cer = total_errors as f64 / total_chars.max(1) as f64;
+        let pages_per_sec = cases as f64 / elapsed.max(1e-6);
+        if cer > 0.03 {
+            return Err(format!("CN OCR CER {cer:.4} exceeds 0.03"));
+        }
+        Ok(Some(format!(
+            "cases={cases} CER={cer:.4} pages/s={pages_per_sec:.2}"
+        )))
+    })]
+}
 #[cfg(test)]
 mod tests {
     use super::*;

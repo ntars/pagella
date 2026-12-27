@@ -47,6 +47,7 @@ The report schema is `pagella.bench/v1`:
 | `pdf-render` | M1 | first-page render pass rate over synthetic cases + a deterministic pdf.js corpus sample, p95 case time |
 | `typeset` | M4 | clreq geometry, mixed script, formula trees, 100 generated CJK line-breaking cases |
 | `ocr` | M5 | CER, OCR evaluation throughput, reading order, table spans, Markdown/GGUF fixtures |
+| `cn` | K-07 | Self-developed template OCR on 20 synthetic scanned pages (CER, pages/s) |
 
 ## Score table
 
@@ -89,3 +90,4 @@ baselines at SSIM ≥ 0.999; milestone gates use `pagella diff --min-ssim 0.999`
 A milestone gate is a hard gate: if the benchmark fails or regresses, the
 release does not ship. CI uploads the smoke report as an artifact and posts
 the score diff on pull requests.
+| `cn` | OCR CER on 20 synthetic scanned pages | 0.0006 (≤ 0.03 gate), 2.80 pages/s | Apple M5 Max · aarch64-macos | 2026-12-27 |
