@@ -430,17 +430,15 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             .filter(|node| node.is_element() && node.tag_name().name() == "mergeCell")
         {
             let ref_text = merge.attribute("ref").unwrap_or("");
-            if let Some((start_col, start_row)) = parse_cell_ref(ref_text) {
-                // Could be a range like "A1:B2".
-                let parts: Vec<&str> = ref_text.split(':').collect();
-                let end_col = parts
-                    .get(1)
-                    .and_then(|p| parse_cell_ref(p))
-                    .map_or(start_col, |(c, _)| c);
-                let end_row = parts
-                    .get(1)
-                    .and_then(|p| parse_cell_ref(p))
-                    .map_or(start_row, |(_, r)| r);
+            // Range like "A1:B2"; a single cell is also accepted.
+            let mut parts = ref_text.split(':');
+            let start_ref = parts.next().unwrap_or("");
+            let end_ref = parts.next().unwrap_or(start_ref);
+            if let (Some((start_col, start_row)), Some((end_col, end_row))) =
+                (parse_cell_ref(start_ref), parse_cell_ref(end_ref))
+            {
+                let (start_col, end_col) = (start_col.min(end_col), start_col.max(end_col));
+                let (start_row, end_row) = (start_row.min(end_row), start_row.max(end_row));
                 merged_ranges.push((start_row, end_row, start_col, end_col));
                 for r in start_row..=end_row {
                     if r < row_spans.len() {
@@ -787,6 +785,33 @@ mod pagination_and_format_tests {
         assert!(text.contains("R1A") && text.contains("R2B"), "{text}");
         assert!(
             !text.contains("OUTSIDE-ROW") && !text.contains("OUTSIDE-COL"),
+            "{text}"
+        );
+    }
+    #[test]
+    fn records_merged_cell_row_spans() {
+        let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>MergedHeader</t></is></c><c r="B1"/></row><row r="2"><c r="A2" t="inlineStr"><is><t>Row2</t></is></c><c r="B2" t="inlineStr"><is><t>B2</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Row3</t></is></c><c r="B3" t="inlineStr"><is><t>B3</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:B2"/></mergeCells></worksheet>"#;
+        let ir = xlsx_to_ir(&package(sheet, &[])).expect("merged xlsx");
+        let table = ir.pages[0]
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Table { row_spans, .. } => Some(row_spans.clone()),
+                _ => None,
+            })
+            .expect("table block");
+        assert_eq!(table, vec![2, 2, 1]);
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            text.contains("MergedHeader") && text.contains("B3"),
             "{text}"
         );
     }
