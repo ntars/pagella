@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# serve_smoke.sh — start `pagella serve` on a random localhost port, exercise
+# /health, /commands, /tool and /mcp for a short run, then stop.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+BIN="${PAGELLA_BIN:-$ROOT/target/debug/pagella}"
+if [[ ! -x "$BIN" ]]; then
+    cargo build -q -p pagella-cli || exit 1
+fi
+
+PORT=$(( (RANDOM % 20000) + 40000 ))
+"$BIN" serve --port "$PORT" --token smoke-token >/tmp/pagella_serve.log 2>&1 &
+SERVER_PID=$!
+cleanup() { kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true; }
+trap cleanup EXIT
+
+# Wait for the port.
+for _ in $(seq 1 50); do
+    if curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then break; fi
+    sleep 0.1
+done
+
+FAIL=0
+check() {
+    local label="$1" expect="$2" actual="$3"
+    if [[ "$actual" == "$expect" ]]; then
+        echo "ok: $label"
+    else
+        echo "FAIL: $label expected $expect got $actual"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+health="$(curl -sS "http://127.0.0.1:$PORT/health")"
+echo "$health" | grep -q '"status":"ok"' && echo "ok: /health" || { echo "FAIL: /health"; FAIL=$((FAIL+1)); }
+
+unauth="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/commands")"
+check "unauth /commands -> 401" "401" "$unauth"
+
+commands="$(curl -sS -H 'Authorization: Bearer smoke-token' "http://127.0.0.1:$PORT/commands")"
+echo "$commands" | grep -q '"commands"' && echo "ok: /commands" || { echo "FAIL: /commands"; FAIL=$((FAIL+1)); }
+
+version="$(curl -sS -H 'Authorization: Bearer smoke-token' -X POST "http://127.0.0.1:$PORT/tool" \
+    -d '{"name":"version","arguments":{}}')"
+echo "$version" | grep -q '"version"' && echo "ok: /tool version" || { echo "FAIL: /tool version"; FAIL=$((FAIL+1)); }
+
+mcp="$(curl -sS -H 'Authorization: Bearer smoke-token' -X POST "http://127.0.0.1:$PORT/mcp" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')"
+echo "$mcp" | grep -q '"tools"' && echo "ok: /mcp tools/list" || { echo "FAIL: /mcp tools/list"; FAIL=$((FAIL+1)); }
+
+echo "serve_smoke: $FAIL failure(s)"
+exit $((FAIL > 0))

@@ -11,6 +11,10 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 pagella-ir = { path = "../crates/pagella-ir" }
 pagella-pdf = { path = "../crates/pagella-pdf" }
+pagella-ofd = { path = "../crates/pagella-ofd" }
+pagella-docx = { path = "../crates/pagella-docx" }
+pagella-epub = { path = "../crates/pagella-epub" }
+pagella-write = { path = "../crates/pagella-write" }
 
 [workspace]
 
@@ -44,3 +48,31 @@ bench = false
 
 [profile.release]
 debug = 1
+
+[[bin]]
+name = "ofd_package"
+path = "fuzz_targets/ofd_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "docx_package"
+path = "fuzz_targets/docx_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "epub_package"
+path = "fuzz_targets/epub_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "write_ops"
+path = "fuzz_targets/write_ops.rs"
+test = false
+doc = false
+bench = false
