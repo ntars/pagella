@@ -187,8 +187,8 @@ fn write_ir(format: &Format, ir: &IrDocument) -> Result<Vec<u8>, Box<dyn std::er
         Format::Pdf => Ok(pagella_write::ir_to_pdf(ir)?),
         Format::Docx => Ok(pagella_docx::write::ir_to_docx(ir)?),
         Format::Pptx => Ok(pagella_pptx::ir_to_pptx(ir)?),
-        Format::Epub => Err("epub writer not implemented".into()),
-        Format::Ofd => Err("ofd writer not implemented".into()),
+        Format::Epub => Ok(pagella_epub::ir_to_epub(ir)?),
+        Format::Ofd => Ok(pagella_ofd::ir_to_ofd(ir)?),
         Format::Xlsx => Err("xlsx writer not implemented".into()),
         Format::Unknown(s) => Err(format!("write not implemented for format {s}").into()),
     }
@@ -307,6 +307,52 @@ fn first_page_dims(ir: &IrDocument) -> (usize, usize) {
     }
 }
 
+/// Builds one self-authored sample per format for the exchange matrix.
+///
+/// Returns `(format, bytes)` pairs for DOCX, PDF, PPTX, EPUB and OFD.
+pub fn selfhosted_samples() -> Result<Vec<(Format, Vec<u8>)>, String> {
+    let make_ir = |text: &str, format: SourceFormat| IrDocument {
+        pages: vec![pagella_ir::Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: vec![pagella_ir::Block {
+                bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                kind: pagella_ir::BlockKind::Text(text.to_owned()),
+                lines: vec![pagella_ir::Line {
+                    bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 24.0),
+                    baseline: 90.0,
+                    glyphs: Vec::new(),
+                    text: text.to_owned(),
+                    style: pagella_ir::Style::default(),
+                }],
+                reading_order: 0,
+            }],
+            reading_order: vec![0],
+        }],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: format,
+        losses: ConversionLoss::default(),
+    };
+    let docx = pagella_docx::write::ir_to_docx(&make_ir("Interop DOCX sample", SourceFormat::Docx))
+        .map_err(|e| format!("DOCX write failed: {e}"))?;
+    let pdf = pagella_write::ir_to_pdf(&make_ir("Interop PDF sample", SourceFormat::Pdf))
+        .map_err(|e| format!("PDF write failed: {e}"))?;
+    let pptx = pagella_pptx::ir_to_pptx(&make_ir("Interop PPTX sample", SourceFormat::Pptx))
+        .map_err(|e| format!("PPTX write failed: {e}"))?;
+    let epub = pagella_epub::ir_to_epub(&make_ir("Interop EPUB sample", SourceFormat::Epub))
+        .map_err(|e| format!("EPUB write failed: {e}"))?;
+    let ofd = pagella_ofd::ir_to_ofd(&make_ir("Interop OFD sample", SourceFormat::Ofd))
+        .map_err(|e| format!("OFD write failed: {e}"))?;
+    Ok(vec![
+        (Format::Docx, docx),
+        (Format::Pdf, pdf),
+        (Format::Pptx, pptx),
+        (Format::Epub, epub),
+        (Format::Ofd, ofd),
+    ])
+}
+
 /// Run the full N×N exchange matrix over the given formats and byte samples.
 pub fn run_matrix(samples: &[(Format, Vec<u8>)]) -> MatrixReport {
     let mut rows = Vec::new();
@@ -332,6 +378,22 @@ mod tests {
         let r = MatrixReport::empty();
         assert!(r.all_pass());
         assert_eq!(r.rows.len(), 0);
+    }
+
+    #[test]
+    fn selfhosted_five_format_matrix_all_passes() {
+        let samples = selfhosted_samples().expect("selfhosted samples");
+        assert_eq!(samples.len(), 5);
+        let report = run_matrix(&samples);
+        assert_eq!(report.rows.len(), 5);
+        for row in &report.rows {
+            assert_eq!(row.targets.len(), 5);
+        }
+        assert!(
+            report.all_pass(),
+            "matrix mismatches: {:?}",
+            report.as_json()
+        );
     }
 
     #[test]

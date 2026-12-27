@@ -68,6 +68,11 @@ pub const SUITES: &[Suite] = &[
         description: "K-07 Chinese OCR on self-developed scanned corpus (CER, line IoU, pages/s)",
         run: cn,
     },
+    Suite {
+        name: "interop",
+        description: "N-02 round-trip exchange matrix (docx/pdf/pptx/epub/ofd): semantic + SSIM equality",
+        run: interop,
+    },
 ];
 
 /// Returns the registered suites.
@@ -834,6 +839,41 @@ fn cn() -> Vec<CaseResult> {
         )))
     })]
 }
+
+fn interop() -> Vec<CaseResult> {
+    let samples = match pagella_interop::selfhosted_samples() {
+        Ok(samples) => samples,
+        Err(error) => {
+            return vec![run_case("interop.samples", || Err(error))];
+        }
+    };
+    let report = pagella_interop::run_matrix(&samples);
+    let mut cases = Vec::new();
+    for row in &report.rows {
+        for entry in &row.targets {
+            let name = format!("interop.{}->{}", row.source.label(), entry.target.label());
+            let semantic = entry.semantic_equal;
+            let ssim = entry.ssim.unwrap_or(0.0);
+            let message = entry.losses.first().map(|loss| loss.message.clone());
+            let note = Some(format!("semantic_equal={semantic} ssim={ssim:.4}"));
+            let mut result = run_case(&name, || {
+                if semantic && ssim >= 0.999 {
+                    Ok(note.clone())
+                } else {
+                    Err(message.clone().unwrap_or_else(|| {
+                        format!("round trip failed: semantic={semantic} ssim={ssim:.4}")
+                    }))
+                }
+            });
+            if let Some(note) = note {
+                result.note = Some(note);
+            }
+            cases.push(result);
+        }
+    }
+    cases
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,6 +909,21 @@ mod tests {
                 >= 100
         );
         assert!(suite_names().contains(&"typeset"));
+    }
+
+    #[test]
+    fn interop_suite_passes() {
+        let report = run_suite("interop").expect("interop suite registered");
+        assert!(
+            report.cases.iter().all(|case| case.passed),
+            "{:?}",
+            report.cases
+        );
+        assert!(
+            report.cases.len() >= 10,
+            "interop cases: {}",
+            report.cases.len()
+        );
     }
 
     #[test]

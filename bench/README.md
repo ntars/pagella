@@ -48,6 +48,7 @@ The report schema is `pagella.bench/v1`:
 | `typeset` | M4 | clreq geometry, mixed script, formula trees, 100 generated CJK line-breaking cases |
 | `ocr` | M5 | CER, OCR evaluation throughput, reading order, table spans, Markdown/GGUF fixtures |
 | `cn` | K-07 | Self-developed template OCR on 20 synthetic scanned pages (CER, pages/s) |
+| `interop` | N-02 | N×N round-trip exchange matrix (docx/pdf/pptx/epub/ofd): semantic + SSIM |
 
 ## Score table
 
@@ -92,3 +93,4 @@ release does not ship. CI uploads the smoke report as an artifact and posts
 the score diff on pull requests.
 | `cn` | OCR CER on 20 synthetic scanned pages | 0.0006 (≤ 0.03 gate), 2.80 pages/s | Apple M5 Max · aarch64-macos | 2026-12-27 |
 | `ocr` | real scanned pages (5 PDFs) + table cells + formula match | CER 0.0000 · cell_accuracy 1.00 · formula_match 1.00 · 8/8 cases | Apple M5 Max · aarch64-macos | 2026-12-27 |
+| `interop` | `pass_rate` | 1.00 (25/25 cells; docx/pdf/pptx/epub/ofd × 5, semantic_equal + ssim 1.0) | Apple M5 Max · aarch64-macos | 2026-12-28 |

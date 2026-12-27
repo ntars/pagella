@@ -13,14 +13,17 @@ else
 fi
 
 echo "=== U2: IR / interop ==="
-if cargo test -p pagella-ir >/tmp/gg_ir.log 2>&1 && grep -q 'test result: ok' /tmp/gg_ir.log; then
+if cargo test -p pagella-ir >/tmp/gg_ir.log 2>&1 && grep -q 'test result: ok' /tmp/gg_ir.log \
+    && cargo run -q -p pagella-cli -- interop --matrix --json >/tmp/gg_interop.log 2>&1 \
+    && cargo run -q -p pagella-cli -- bench --suite interop --json >/tmp/gg_interop_bench.log 2>&1; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1
 fi
 
 echo "=== U3: CN typeset ==="
-if cargo test -p pagella-typeset >/tmp/gg_typeset.log 2>&1 && grep -q 'test result: ok' /tmp/gg_typeset.log; then
+if cargo test -p pagella-typeset >/tmp/gg_typeset.log 2>&1 && grep -q 'test result: ok' /tmp/gg_typeset.log \
+    && cargo run -q -p pagella-cli -- bench --suite cn --json >/tmp/gg_cn_bench.log 2>&1; then
     echo "PASS"
 else
     echo "FAIL"; FAIL=1

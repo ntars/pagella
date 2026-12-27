@@ -651,11 +651,17 @@ dependencies = [
 name = "pagella-bench"
 version = "1.0.0-alpha.6"
 dependencies = [
+ "pagella-docx",
+ "pagella-epub",
+ "pagella-interop",
  "pagella-ir",
+ "pagella-ofd",
  "pagella-pdf",
+ "pagella-pptx",
  "pagella-render",
  "pagella-typeset",
  "pagella-understand",
+ "pagella-write",
  "serde_json",
  "sha2 0.10.9",
 ]

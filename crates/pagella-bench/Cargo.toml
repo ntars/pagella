@@ -17,6 +17,12 @@ pagella-pdf.workspace = true
 pagella-render.workspace = true
 pagella-typeset.workspace = true
 pagella-understand.workspace = true
+pagella-interop.workspace = true
+pagella-write.workspace = true
+pagella-docx.workspace = true
+pagella-pptx.workspace = true
+pagella-epub.workspace = true
+pagella-ofd.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
