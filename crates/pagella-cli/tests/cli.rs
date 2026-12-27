@@ -3354,3 +3354,46 @@ fn ocr_vertical_columns_right_to_left() {
     assert!(text.find("中文排版系统").unwrap() < text.find("研描识别引擎").unwrap());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn edit_text_block_utf8_with_embedded_font() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-utf8-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    let ops = dir.join("ops.json");
+    let output = dir.join("out.pdf");
+    std::fs::write(&input, sample_pdf_bytes()).expect("write input");
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/PagellaSelfhosted.ttf"
+    );
+    let ops_json = serde_json::json!({
+        "text_block": {
+            "page": 1,
+            "position": [72.0, 100.0],
+            "size": 16.0,
+            "text": "中文排版",
+            "font": font,
+        }
+    });
+    std::fs::write(&ops, ops_json.to_string()).expect("write ops");
+    let result = pagella(&[
+        "edit",
+        input.to_str().expect("input"),
+        "--ops",
+        ops.to_str().expect("ops"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", output.to_str().expect("output")]);
+    assert_eq!(text.status.code(), Some(0));
+    assert!(stdout(&text).contains("中文排版"), "{}", stdout(&text));
+    let _ = std::fs::remove_dir_all(dir);
+}

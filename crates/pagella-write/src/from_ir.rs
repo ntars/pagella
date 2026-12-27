@@ -1299,7 +1299,7 @@ fn parse_pdf_image(name: &str, data: &[u8]) -> Result<EmbeddedImage, WriteError>
     )))
 }
 
-fn build_tounicode(font: &EmbeddedFont) -> String {
+pub(crate) fn build_tounicode(font: &EmbeddedFont) -> String {
     let mut cmap = String::from(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /PagellaEmbedded-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
     );

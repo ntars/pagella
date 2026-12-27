@@ -862,6 +862,7 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
     let mut xmp_packet: Option<String> = None;
     let mut remove_xmp = false;
     let mut text_block: Option<pagella_write::TextBlock> = None;
+    let mut text_block_font: Option<String> = None;
     let mut text_replacement: Option<pagella_write::TextReplacement> = None;
     let mut text_removal: Option<pagella_write::TextRemoval> = None;
     let mut image_spec: Option<(usize, [f64; 4], String)> = None;
@@ -1224,6 +1225,9 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
                     Some(_) => json_numbers::<3>(entry.get("color"), "text_block.color")?,
                     None => [0.0, 0.0, 0.0],
                 };
+                if let Some(font) = entry.get("font").and_then(|value| value.as_str()) {
+                    text_block_font = Some(font.to_owned());
+                }
                 text_block = Some(pagella_write::TextBlock {
                     page,
                     position,
@@ -1473,8 +1477,15 @@ fn run_edit(args: &[String]) -> Result<u8, CliError> {
         }
         current
     } else if let Some(block) = &text_block {
-        let (updates, trailer) = pagella_write::add_text_block(&document, block)
-            .map_err(|error| CliError::Runtime(error.to_string()))?;
+        let (updates, trailer) = if let Some(font_path) = &text_block_font {
+            let font_data = fs::read(font_path)
+                .map_err(|error| CliError::Runtime(format!("{font_path}: {error}")))?;
+            pagella_write::add_text_block_utf8(&document, block, &font_data)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        } else {
+            pagella_write::add_text_block(&document, block)
+                .map_err(|error| CliError::Runtime(error.to_string()))?
+        };
         pagella_write::incremental_save(&document, &updates, &trailer)
             .map_err(|error| CliError::Runtime(error.to_string()))?
     } else if let Some(removal) = &text_removal {

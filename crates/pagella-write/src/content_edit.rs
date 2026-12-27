@@ -512,6 +512,204 @@ pub fn add_text_block(
     Ok((updates, Dict::new()))
 }
 
+/// Adds a text block using UTF-8 text and an embedded TrueType font (W-17).
+///
+/// Builds a `Type0 / Identity-H` font with a subset `FontFile2`, a ToUnicode
+/// CMap and a `CIDFontType2` descendant; the text is encoded as 2-byte glyph
+/// IDs so CJK and Latin text round-trip through `pagella text`.
+pub fn add_text_block_utf8(
+    document: &Document,
+    block: &TextBlock,
+    font_data: &[u8],
+) -> Result<(Vec<ObjectUpdate>, Dict), WriteError> {
+    if !block.position[0].is_finite()
+        || !block.position[1].is_finite()
+        || !block.size.is_finite()
+        || block.size <= 0.0
+    {
+        return Err(WriteError::Invalid(
+            "text block position/size must be finite and size positive".to_owned(),
+        ));
+    }
+    if block.text.is_empty() {
+        return Err(WriteError::Invalid(
+            "text block text must not be empty".to_owned(),
+        ));
+    }
+    if block.color.iter().any(|value| !value.is_finite()) {
+        return Err(WriteError::Invalid(
+            "text block color must be finite".to_owned(),
+        ));
+    }
+    // Build a synthetic IR document so prepare_embedded_font collects exactly
+    // the glyphs used by this text block.
+    let ir_page = pagella_ir::Page {
+        width: 595.0,
+        height: 842.0,
+        blocks: vec![pagella_ir::Block {
+            bbox: pagella_ir::Rect::new(0.0, 0.0, 595.0, 14.0),
+            kind: pagella_ir::BlockKind::Text(block.text.clone()),
+            lines: Vec::new(),
+            reading_order: 0,
+        }],
+        reading_order: vec![0],
+    };
+    let ir_doc = pagella_ir::Document {
+        pages: vec![ir_page],
+        resources: Vec::new(),
+        annotations: Vec::new(),
+        source_format: pagella_ir::source::SourceFormat::Unknown,
+        losses: pagella_ir::source::ConversionLoss::default(),
+    };
+    let embedded = crate::embed_font::prepare_embedded_font(&ir_doc, font_data)?;
+    let tounicode = crate::from_ir::build_tounicode(&embedded);
+
+    let (reference, page, mut page_dict) = page_for_edit(document, block.page)?;
+    let mut resources = page.resources.clone();
+    let mut fonts = resources
+        .get("Font")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_dict_like().cloned())
+        .unwrap_or_default();
+    let font_name = unique_resource_name(&fonts, "TxU");
+    let mut next_number = next_object_number(document);
+    let type0_number = allocate(&mut next_number);
+    let cid_number = allocate(&mut next_number);
+    let descriptor_number = allocate(&mut next_number);
+    let fontfile_number = allocate(&mut next_number);
+    let tounicode_number = allocate(&mut next_number);
+    let content_number = allocate(&mut next_number);
+
+    fonts.insert(font_name.clone(), Object::Reference((type0_number, 0)));
+    resources.insert("Font", Object::Dict(fonts));
+
+    let mut type0 = Dict::new();
+    type0.insert("Type", Object::Name("Font".to_owned()));
+    type0.insert("Subtype", Object::Name("Type0".to_owned()));
+    type0.insert("BaseFont", Object::Name("PagellaEdit".to_owned()));
+    type0.insert("Encoding", Object::Name("Identity-H".to_owned()));
+    type0.insert(
+        "DescendantFonts",
+        Object::Array(vec![Object::Reference((cid_number, 0))]),
+    );
+    type0.insert("ToUnicode", Object::Reference((tounicode_number, 0)));
+
+    let mut width_array = Vec::new();
+    for (gid, width) in &embedded.widths {
+        width_array.push(Object::Integer(i64::from(*gid)));
+        width_array.push(Object::Array(vec![Object::Real(*width)]));
+    }
+    let mut cid = Dict::new();
+    cid.insert("Type", Object::Name("Font".to_owned()));
+    cid.insert("Subtype", Object::Name("CIDFontType2".to_owned()));
+    cid.insert("BaseFont", Object::Name("PagellaEdit".to_owned()));
+    let mut system_info = Dict::new();
+    system_info.insert("Registry", Object::String(b"Adobe".to_vec()));
+    system_info.insert("Ordering", Object::String(b"Identity".to_vec()));
+    system_info.insert("Supplement", Object::Integer(0));
+    cid.insert("CIDSystemInfo", Object::Dict(system_info));
+    cid.insert("FontDescriptor", Object::Reference((descriptor_number, 0)));
+    cid.insert("DW", Object::Integer(1000));
+    cid.insert("W", Object::Array(width_array));
+
+    let mut descriptor = Dict::new();
+    descriptor.insert("Type", Object::Name("FontDescriptor".to_owned()));
+    descriptor.insert("FontName", Object::Name("PagellaEdit".to_owned()));
+    descriptor.insert("Flags", Object::Integer(32));
+    descriptor.insert(
+        "FontBBox",
+        Object::Array(
+            embedded
+                .bbox
+                .iter()
+                .map(|value| Object::Integer(i64::from(*value)))
+                .collect(),
+        ),
+    );
+    descriptor.insert("ItalicAngle", Object::Integer(0));
+    descriptor.insert("Ascent", Object::Integer(i64::from(embedded.ascent)));
+    descriptor.insert("Descent", Object::Integer(i64::from(embedded.descent)));
+    descriptor.insert("CapHeight", Object::Integer(i64::from(embedded.cap_height)));
+    descriptor.insert("StemV", Object::Integer(80));
+    descriptor.insert("FontFile2", Object::Reference((fontfile_number, 0)));
+
+    let mut fontfile_dict = Dict::new();
+    fontfile_dict.insert("Length", Object::Integer(embedded.subset.len() as i64));
+    fontfile_dict.insert("Length1", Object::Integer(embedded.subset.len() as i64));
+
+    let mut tounicode_dict = Dict::new();
+    tounicode_dict.insert("Length", Object::Integer(tounicode.len() as i64));
+
+    let mut hex = String::new();
+    for ch in block.text.chars() {
+        let gid = embedded.glyphs.get(&ch).copied().unwrap_or(0);
+        hex.push_str(&format!("{gid:04X}"));
+    }
+    let [red, green, blue] = block.color;
+    let content = format!(
+        "q\nBT\n/{} {} Tf\n{} {} {} rg\n1 0 0 1 {} {} Tm\n<{hex}> Tj\nET\nQ\n",
+        font_name,
+        pdf_number(block.size),
+        pdf_number(red),
+        pdf_number(green),
+        pdf_number(blue),
+        pdf_number(block.position[0]),
+        pdf_number(block.position[1])
+    )
+    .into_bytes();
+    let mut content_dict = Dict::new();
+    content_dict.insert("Length", Object::Integer(content.len() as i64));
+    let content_number = append_contents(document, &mut page_dict, content_number);
+    page_dict.insert("Resources", Object::Dict(resources));
+    let updates = vec![
+        ObjectUpdate {
+            number: type0_number,
+            generation: 0,
+            object: Object::Dict(type0),
+        },
+        ObjectUpdate {
+            number: cid_number,
+            generation: 0,
+            object: Object::Dict(cid),
+        },
+        ObjectUpdate {
+            number: descriptor_number,
+            generation: 0,
+            object: Object::Dict(descriptor),
+        },
+        ObjectUpdate {
+            number: fontfile_number,
+            generation: 0,
+            object: Object::Stream(Stream {
+                dict: fontfile_dict,
+                data: embedded.subset,
+            }),
+        },
+        ObjectUpdate {
+            number: tounicode_number,
+            generation: 0,
+            object: Object::Stream(Stream {
+                dict: tounicode_dict,
+                data: tounicode.into_bytes(),
+            }),
+        },
+        ObjectUpdate {
+            number: content_number,
+            generation: 0,
+            object: Object::Stream(Stream {
+                dict: content_dict,
+                data: content,
+            }),
+        },
+        ObjectUpdate {
+            number: reference.0,
+            generation: reference.1,
+            object: Object::Dict(page_dict),
+        },
+    ];
+    Ok((updates, Dict::new()))
+}
+
 /// Embeds a raw RGB image XObject and paints it into `placement.rect`.
 pub fn insert_image(
     document: &Document,
@@ -983,6 +1181,32 @@ mod tests {
             pagella_pdf::text_extract::extract_page_text_with_document(&final_doc, &pages[0], 0)
                 .expect("extract");
         assert!(extracted.spans.iter().all(|span| span.text != "Delete me"));
+    }
+
+    #[test]
+    fn adds_utf8_text_block_with_embedded_font() {
+        let font = include_bytes!("../../../assets/fonts/PagellaSelfhosted.ttf");
+        let document = Document::open(sample_pdf()).expect("open sample");
+        let (updates, trailer) = add_text_block_utf8(
+            &document,
+            &TextBlock {
+                page: 0,
+                position: [72.0, 100.0],
+                size: 16.0,
+                text: "中文排版".to_owned(),
+                color: [0.0, 0.0, 0.0],
+            },
+            font,
+        )
+        .expect("add utf8 text");
+        let saved = crate::incremental_save(&document, &updates, &trailer).expect("save");
+        let reopened = Document::open(saved).expect("reopen");
+        let pages = reopened.pages().expect("pages");
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&reopened, &pages[0], 0)
+                .expect("extract");
+        let text: String = extracted.spans.iter().map(|s| s.text.clone()).collect();
+        assert_eq!(text, "中文排版");
     }
 }
 
