@@ -23,9 +23,10 @@ pub mod xmp;
 pub use annotations::{AddAnnotation, AnnotationEdit, AnnotationKind, edit_annotations};
 pub use attachments::{AttachmentInfo, add_attachment, list_attachments, remove_attachment};
 pub use content_edit::{
-    ImagePlacement, ReplacementFit, TextBlock, TextBlockCover, TextRemoval, TextReplacement,
-    add_text_block, add_text_block_utf8, cover_text_block, estimate_text_replacement_fit,
-    insert_image, remove_text_bytes, replace_text_bytes,
+    GrayImagePlacement, ImagePlacement, JpegImagePlacement, ReplacementFit, RgbaImagePlacement,
+    TextBlock, TextBlockCover, TextRemoval, TextReplacement, add_text_block, add_text_block_utf8,
+    cover_text_block, estimate_text_replacement_fit, insert_image, insert_image_gray,
+    insert_image_jpeg, insert_image_rgba, remove_text_bytes, replace_text_bytes,
 };
 pub use dss::{ValidationData, add_dss};
 pub use forms::{

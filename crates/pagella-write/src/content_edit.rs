@@ -512,6 +512,241 @@ pub fn add_text_block(
     Ok((updates, Dict::new()))
 }
 
+/// Grayscale (1 byte/pixel) image placement.
+#[derive(Debug, Clone)]
+pub struct GrayImagePlacement {
+    /// Zero-based target page index.
+    pub page: usize,
+    /// Target rectangle `[x0, y0, x1, y1]` in page user space.
+    pub rect: [f64; 4],
+    /// Source pixel width.
+    pub width: usize,
+    /// Source pixel height.
+    pub height: usize,
+    /// Row-major 8-bit grayscale pixels, top row first.
+    pub gray: Vec<u8>,
+}
+
+/// RGBA (4 bytes/pixel) image placement with an alpha soft mask.
+#[derive(Debug, Clone)]
+pub struct RgbaImagePlacement {
+    /// Zero-based target page index.
+    pub page: usize,
+    /// Target rectangle `[x0, y0, x1, y1]` in page user space.
+    pub rect: [f64; 4],
+    /// Source pixel width.
+    pub width: usize,
+    /// Source pixel height.
+    pub height: usize,
+    /// Row-major 8-bit RGBA pixels, top row first.
+    pub rgba: Vec<u8>,
+}
+
+/// JPEG (DCTDecode pass-through) image placement.
+#[derive(Debug, Clone)]
+pub struct JpegImagePlacement {
+    /// Zero-based target page index.
+    pub page: usize,
+    /// Target rectangle `[x0, y0, x1, y1]` in page user space.
+    pub rect: [f64; 4],
+    /// Source pixel width.
+    pub width: usize,
+    /// Source pixel height.
+    pub height: usize,
+    /// Complete JPEG file bytes.
+    pub jpeg: Vec<u8>,
+}
+
+fn insert_image_object(
+    document: &Document,
+    page_index: usize,
+    rect: [f64; 4],
+    base_dict: Dict,
+    data: Vec<u8>,
+    smask: Option<(Dict, Vec<u8>)>,
+) -> Result<(Vec<ObjectUpdate>, Dict), WriteError> {
+    let [raw_x0, raw_y0, raw_x1, raw_y1] = rect;
+    if [raw_x0, raw_y0, raw_x1, raw_y1]
+        .iter()
+        .any(|value| !value.is_finite())
+    {
+        return Err(WriteError::Invalid(
+            "image rectangle must be finite".to_owned(),
+        ));
+    }
+    let x0 = raw_x0.min(raw_x1);
+    let y0 = raw_y0.min(raw_y1);
+    let x1 = raw_x0.max(raw_x1);
+    let y1 = raw_y0.max(raw_y1);
+    if x1 <= x0 || y1 <= y0 {
+        return Err(WriteError::Invalid(
+            "image rectangle must have positive width and height".to_owned(),
+        ));
+    }
+    let (reference, page, mut page_dict) = page_for_edit(document, page_index)?;
+    let mut resources = page.resources.clone();
+    let mut xobjects = resources
+        .get("XObject")
+        .map(|value| document.resolve(value))
+        .and_then(|object| object.as_dict_like().cloned())
+        .unwrap_or_default();
+    let image_name = unique_resource_name(&xobjects, "Im");
+    let mut next_number = next_object_number(document);
+    let image_number = allocate(&mut next_number);
+    let content_number = allocate(&mut next_number);
+    xobjects.insert(image_name.clone(), Object::Reference((image_number, 0)));
+    resources.insert("XObject", Object::Dict(xobjects));
+
+    let mut image_dict = base_dict;
+    image_dict.insert("Type", Object::Name("XObject".to_owned()));
+    image_dict.insert("Subtype", Object::Name("Image".to_owned()));
+    let mut updates = Vec::new();
+    if let Some((mut mask_dict, mask_data)) = smask {
+        let mask_number = allocate(&mut next_number);
+        mask_dict.insert("Type", Object::Name("XObject".to_owned()));
+        mask_dict.insert("Subtype", Object::Name("Image".to_owned()));
+        mask_dict.insert("Length", Object::Integer(mask_data.len() as i64));
+        image_dict.insert("SMask", Object::Reference((mask_number, 0)));
+        updates.push(ObjectUpdate {
+            number: mask_number,
+            generation: 0,
+            object: Object::Stream(Stream {
+                dict: mask_dict,
+                data: mask_data,
+            }),
+        });
+    }
+    image_dict.insert("Length", Object::Integer(data.len() as i64));
+
+    let content = format!(
+        "q\n{} 0 0 {} {} {} cm\n/{} Do\nQ\n",
+        pdf_number(x1 - x0),
+        pdf_number(y1 - y0),
+        pdf_number(x0),
+        pdf_number(y0),
+        image_name
+    )
+    .into_bytes();
+    let mut content_dict = Dict::new();
+    content_dict.insert("Length", Object::Integer(content.len() as i64));
+    let content_number = append_contents(document, &mut page_dict, content_number);
+    page_dict.insert("Resources", Object::Dict(resources));
+
+    updates.push(ObjectUpdate {
+        number: image_number,
+        generation: 0,
+        object: Object::Stream(Stream {
+            dict: image_dict,
+            data,
+        }),
+    });
+    updates.push(ObjectUpdate {
+        number: content_number,
+        generation: 0,
+        object: Object::Stream(Stream {
+            dict: content_dict,
+            data: content,
+        }),
+    });
+    updates.push(ObjectUpdate {
+        number: reference.0,
+        generation: reference.1,
+        object: Object::Dict(page_dict),
+    });
+    Ok((updates, Dict::new()))
+}
+
+/// Embeds a grayscale (8-bit) image XObject.
+pub fn insert_image_gray(
+    document: &Document,
+    placement: &GrayImagePlacement,
+) -> Result<(Vec<ObjectUpdate>, Dict), WriteError> {
+    if placement.width == 0
+        || placement.height == 0
+        || placement.gray.len() != placement.width.saturating_mul(placement.height)
+    {
+        return Err(WriteError::Invalid(
+            "grayscale image dimensions must be non-zero and match byte length".to_owned(),
+        ));
+    }
+    let mut dict = Dict::new();
+    dict.insert("Width", Object::Integer(placement.width as i64));
+    dict.insert("Height", Object::Integer(placement.height as i64));
+    dict.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+    dict.insert("BitsPerComponent", Object::Integer(8));
+    insert_image_object(
+        document,
+        placement.page,
+        placement.rect,
+        dict,
+        placement.gray.clone(),
+        None,
+    )
+}
+
+/// Embeds an RGBA image with its alpha channel as an SMask.
+pub fn insert_image_rgba(
+    document: &Document,
+    placement: &RgbaImagePlacement,
+) -> Result<(Vec<ObjectUpdate>, Dict), WriteError> {
+    let pixels = placement.width.saturating_mul(placement.height);
+    if placement.width == 0 || placement.height == 0 || placement.rgba.len() != pixels * 4 {
+        return Err(WriteError::Invalid(
+            "RGBA image dimensions must be non-zero and match byte length".to_owned(),
+        ));
+    }
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    let mut alpha = Vec::with_capacity(pixels);
+    for pixel in placement.rgba.chunks_exact(4) {
+        rgb.extend_from_slice(&pixel[..3]);
+        alpha.push(pixel[3]);
+    }
+    let mut dict = Dict::new();
+    dict.insert("Width", Object::Integer(placement.width as i64));
+    dict.insert("Height", Object::Integer(placement.height as i64));
+    dict.insert("ColorSpace", Object::Name("DeviceRGB".to_owned()));
+    dict.insert("BitsPerComponent", Object::Integer(8));
+    let mut mask = Dict::new();
+    mask.insert("Width", Object::Integer(placement.width as i64));
+    mask.insert("Height", Object::Integer(placement.height as i64));
+    mask.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+    mask.insert("BitsPerComponent", Object::Integer(8));
+    insert_image_object(
+        document,
+        placement.page,
+        placement.rect,
+        dict,
+        rgb,
+        Some((mask, alpha)),
+    )
+}
+
+/// Embeds a JPEG image as a DCTDecode XObject.
+pub fn insert_image_jpeg(
+    document: &Document,
+    placement: &JpegImagePlacement,
+) -> Result<(Vec<ObjectUpdate>, Dict), WriteError> {
+    if placement.width == 0 || placement.height == 0 || placement.jpeg.len() < 4 {
+        return Err(WriteError::Invalid(
+            "JPEG image needs non-zero dimensions and JPEG bytes".to_owned(),
+        ));
+    }
+    let mut dict = Dict::new();
+    dict.insert("Width", Object::Integer(placement.width as i64));
+    dict.insert("Height", Object::Integer(placement.height as i64));
+    dict.insert("ColorSpace", Object::Name("DeviceRGB".to_owned()));
+    dict.insert("BitsPerComponent", Object::Integer(8));
+    dict.insert("Filter", Object::Name("DCTDecode".to_owned()));
+    insert_image_object(
+        document,
+        placement.page,
+        placement.rect,
+        dict,
+        placement.jpeg.clone(),
+        None,
+    )
+}
+
 /// Adds a text block using UTF-8 text and an embedded TrueType font (W-17).
 ///
 /// Builds a `Type0 / Identity-H` font with a subset `FontFile2`, a ToUnicode
@@ -1207,6 +1442,58 @@ mod tests {
                 .expect("extract");
         let text: String = extracted.spans.iter().map(|s| s.text.clone()).collect();
         assert_eq!(text, "中文排版");
+    }
+    #[test]
+    fn inserts_gray_rgba_and_jpeg_images() {
+        let document = Document::open(sample_pdf()).expect("open sample");
+        // Grayscale.
+        let (updates, trailer) = insert_image_gray(
+            &document,
+            &GrayImagePlacement {
+                page: 0,
+                rect: [10.0, 10.0, 60.0, 60.0],
+                width: 4,
+                height: 4,
+                gray: vec![128; 16],
+            },
+        )
+        .expect("gray image");
+        let saved = crate::incremental_save(&document, &updates, &trailer).expect("save gray");
+        let text = String::from_utf8_lossy(&saved);
+        assert!(text.contains("/DeviceGray"), "gray colorspace missing");
+        assert!(text.contains("/Subtype /Image"));
+        // RGBA with SMask.
+        let (updates, trailer) = insert_image_rgba(
+            &document,
+            &RgbaImagePlacement {
+                page: 0,
+                rect: [20.0, 20.0, 80.0, 80.0],
+                width: 2,
+                height: 2,
+                rgba: vec![
+                    255, 0, 0, 128, 0, 255, 0, 255, 0, 0, 255, 0, 255, 255, 255, 255,
+                ],
+            },
+        )
+        .expect("rgba image");
+        let saved = crate::incremental_save(&document, &updates, &trailer).expect("save rgba");
+        let text = String::from_utf8_lossy(&saved);
+        assert!(text.contains("/SMask"), "RGBA alpha SMask missing");
+        // JPEG DCTDecode.
+        let (updates, trailer) = insert_image_jpeg(
+            &document,
+            &JpegImagePlacement {
+                page: 0,
+                rect: [0.0, 0.0, 40.0, 40.0],
+                width: 2,
+                height: 2,
+                jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9],
+            },
+        )
+        .expect("jpeg image");
+        let saved = crate::incremental_save(&document, &updates, &trailer).expect("save jpeg");
+        let text = String::from_utf8_lossy(&saved);
+        assert!(text.contains("/DCTDecode"), "JPEG DCTDecode filter missing");
     }
 }
 
