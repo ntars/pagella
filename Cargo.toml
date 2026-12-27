@@ -30,7 +30,7 @@ members = [
 default-members = ["crates/pagella-cli"]
 
 [workspace.package]
-version = "1.0.0-alpha.4"
+version = "1.0.0-alpha.5"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -38,32 +38,32 @@ repository = "https://github.com/ntars/pagella"
 authors = ["Pagella contributors"]
 
 [workspace.dependencies]
-pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.4" }
-pagella-oracle = { path = "crates/oracle", version = "1.0.0-alpha.4" }
+pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.5" }
+pagella-oracle = { path = "crates/oracle", version = "1.0.0-alpha.5" }
 roxmltree = "0.20"
 zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
-pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.4" }
-pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.4" }
-pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.4" }
-pagella-write = { path = "crates/pagella-write", version = "1.0.0-alpha.4" }
-pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.4" }
-pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-alpha.4" }
-pagella-encoding = { path = "crates/pagella-encoding", version = "1.0.0-alpha.4" }
-pagella-xlsx = { path = "crates/pagella-xlsx", version = "1.0.0-alpha.4" }
-pagella-interop = { path = "crates/pagella-interop", version = "1.0.0-alpha.4" }
-pagella-wps = { path = "crates/pagella-wps", version = "1.0.0-alpha.4" }
-pagella-cfb = { path = "crates/pagella-cfb", version = "1.0.0-alpha.4" }
-pagella-xls = { path = "crates/pagella-xls", version = "1.0.0-alpha.4" }
-pagella-doc = { path = "crates/pagella-doc", version = "1.0.0-alpha.4" }
-pagella-ppt = { path = "crates/pagella-ppt", version = "1.0.0-alpha.4" }
-pagella-invoice = { path = "crates/pagella-invoice", version = "1.0.0-alpha.4" }
-pagella-license = { path = "crates/pagella-license", version = "1.0.0-alpha.4" }
-pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-alpha.4" }
-pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-alpha.4" }
-pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.4" }
-pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-alpha.4" }
-pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-alpha.4" }
-pagella-understand = { path = "crates/pagella-understand", version = "1.0.0-alpha.4" }
+pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.5" }
+pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.5" }
+pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.5" }
+pagella-write = { path = "crates/pagella-write", version = "1.0.0-alpha.5" }
+pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.5" }
+pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-alpha.5" }
+pagella-encoding = { path = "crates/pagella-encoding", version = "1.0.0-alpha.5" }
+pagella-xlsx = { path = "crates/pagella-xlsx", version = "1.0.0-alpha.5" }
+pagella-interop = { path = "crates/pagella-interop", version = "1.0.0-alpha.5" }
+pagella-wps = { path = "crates/pagella-wps", version = "1.0.0-alpha.5" }
+pagella-cfb = { path = "crates/pagella-cfb", version = "1.0.0-alpha.5" }
+pagella-xls = { path = "crates/pagella-xls", version = "1.0.0-alpha.5" }
+pagella-doc = { path = "crates/pagella-doc", version = "1.0.0-alpha.5" }
+pagella-ppt = { path = "crates/pagella-ppt", version = "1.0.0-alpha.5" }
+pagella-invoice = { path = "crates/pagella-invoice", version = "1.0.0-alpha.5" }
+pagella-license = { path = "crates/pagella-license", version = "1.0.0-alpha.5" }
+pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-alpha.5" }
+pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-alpha.5" }
+pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.5" }
+pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-alpha.5" }
+pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-alpha.5" }
+pagella-understand = { path = "crates/pagella-understand", version = "1.0.0-alpha.5" }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
 rsa = { version = "0.9.10", features = ["sha2", "getrandom"] }

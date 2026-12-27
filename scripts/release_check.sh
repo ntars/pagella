@@ -32,7 +32,13 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 FAIL=0
-fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+fail() {
+    echo "FAIL: $1"
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        echo "::error title=release_check::$1"
+    fi
+    FAIL=$((FAIL + 1))
+}
 ok() { echo "ok: $1"; }
 
 # 1. No leading `v`, must look like a version.
