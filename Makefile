@@ -18,6 +18,9 @@ deny:
 verify-corpus:
 	cargo run -p pagella-bench --bin pagella-corpus -- verify
 
+platforms:
+	bash scripts/check_platforms.sh
+
 check-wasm:
 	cargo check --workspace --target wasm32-unknown-unknown
 
