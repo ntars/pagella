@@ -3305,3 +3305,28 @@ fn convert_selfhosted_epub_keeps_chapter_order() {
     assert!(flat.contains("中原能源集团培训计划安排"), "{flat}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ocr_recognizes_synthetic_scanned_pdf_and_png() {
+    let dir = std::env::temp_dir().join(format!("pagella-ocr-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let base = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/cn/ocr/ocr-001");
+    for ext in ["pdf", "png"] {
+        let src = format!("{base}.{ext}");
+        let out = dir.join(format!("{ext}.md"));
+        let result = pagella(&["ocr", &src, "-o", out.to_str().expect("out")]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let text = std::fs::read_to_string(&out).expect("ocr output");
+        assert!(
+            text.contains("中原能源集团培训计划安排"),
+            "{ext} OCR output: {text}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -2245,6 +2245,46 @@ fn ocr_pages_from_pdf_bytes(bytes: &[u8]) -> Result<Vec<pagella_understand::OcrP
     Ok(output)
 }
 
+/// Recognizes an RGB pixel buffer using the self-developed template OCR engine.
+fn ocr_pages_from_rgb(rgb: &[u8], width: usize, height: usize) -> Vec<pagella_understand::OcrPage> {
+    let mut gray = Vec::with_capacity(width * height);
+    for pixel in rgb.chunks_exact(3) {
+        // Luma approximation (BT.601).
+        let y = ((u32::from(pixel[0]) * 77 + u32::from(pixel[1]) * 150 + u32::from(pixel[2]) * 29)
+            / 256) as u8;
+        gray.push(y);
+    }
+    match pagella_understand::preprocess::GrayImage::new(width, height, gray) {
+        Ok(image) => vec![pagella_understand::ocr_engine::recognize_gray(&image)],
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Renders image-only PDF pages and runs template OCR on each page.
+fn ocr_pages_from_scanned_pdf_bytes(
+    bytes: &[u8],
+) -> Result<Vec<pagella_understand::OcrPage>, CliError> {
+    let document = pagella_pdf::Document::open(bytes.to_vec())
+        .map_err(|error| CliError::Runtime(format!("invalid PDF: {error}")))?;
+    let pages = document
+        .pages()
+        .map_err(|error| CliError::Runtime(format!("failed to read PDF pages: {error}")))?;
+    let mut output = Vec::with_capacity(pages.len());
+    for page in &pages {
+        let rendered = pagella_render::render_page(&document, page, 72.0).map_err(|error| {
+            CliError::Runtime(format!("failed to render scanned page: {error}"))
+        })?;
+        let mut page_ocr = ocr_pages_from_rgb(&rendered.rgb, rendered.width, rendered.height)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        page_ocr.width = rendered.width as f64;
+        page_ocr.height = rendered.height as f64;
+        output.push(page_ocr);
+    }
+    Ok(output)
+}
+
 fn run_ocr(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
@@ -2293,7 +2333,16 @@ fn run_ocr(args: &[String]) -> Result<u8, CliError> {
         CliError::Runtime(format!("failed to read `{}`: {error}", input.display()))
     })?;
     let pages = if bytes.starts_with(b"%PDF-") {
-        ocr_pages_from_pdf_bytes(&bytes)?
+        let text_pages = ocr_pages_from_pdf_bytes(&bytes)?;
+        if text_pages.iter().all(|page| page.blocks.is_empty()) {
+            ocr_pages_from_scanned_pdf_bytes(&bytes)?
+        } else {
+            text_pages
+        }
+    } else if bytes.starts_with(b"\x89PNG") {
+        let (width, height, rgb) = pagella_render::png::decode_rgb(&bytes)
+            .ok_or_else(|| CliError::Runtime("invalid PNG image".to_owned()))?;
+        ocr_pages_from_rgb(&rgb, width, height)
     } else {
         let text = String::from_utf8_lossy(&bytes);
         let value: serde_json::Value = serde_json::from_str(&text)

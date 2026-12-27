@@ -14,6 +14,7 @@ pub mod layout_analysis;
 pub mod markdown;
 pub mod model_runtime;
 pub mod models;
+pub mod ocr_engine;
 pub mod preprocess;
 pub mod quant;
 pub mod reading_order;

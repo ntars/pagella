@@ -1,0 +1,19 @@
+# 自研中文模板 OCR（W-04 / K-07）
+
+## 设计选择（ADR：方案 A）
+不引入任何外部模型/权重/字典：使用确定性笔画模板匹配识别自研合成扫描件。
+
+- 字形模板：`pagella_understand::ocr_engine::glyph_template` 对每个 Unicode 字符用
+  SHA-256(UTF-8) 派生 8 条横线 + 8 条竖线位置，叠加外框得到 20×20 位图；
+  `scripts/gen_cn_ocr_corpus.py` 以相同算法渲染扫描件。
+- 字符集：`crates/pagella-understand/src/ocr_engine/charset.rs`（346 字符，
+  来自自研 DOCX 真值 + ASCII + 中文标点，由 `scripts/gen_ocr_charset.py` 生成）。
+- 管线：Otsu 二值化 → 水平行投影 → 垂直字切分 → 18×18 内框归一化 → 汉明距离模板匹配 →
+  `OcrPage` / `pagella.ocr/v1`。
+- CLI：`pagella ocr scan.pdf|scan.png -o out.md [--json]`。PDF 无文本层时自动栅格化（72 dpi）走 OCR；
+  有文本层时仍走原有文本抽取路径。
+
+## 自研语料与门禁
+- `corpus/cn/ocr/`：`scripts/gen_cn_ocr_corpus.py` 生成 20 页 PNG + 纯图像 PDF（无文本层，含扫描噪声与红章）+ `golden.json`。
+- `python3 scripts/verify_ocr_selfhosted.py`：20 页 × 2 路径，CER 0.0006（门禁 ≤ 0.03）。
+- 限制：仅适用于自研模板字形；其他字体需相应模板集，模型推理（CRNN/CTC）列为后续工作。
