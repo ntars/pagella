@@ -98,7 +98,7 @@ fn subset_truetype(font_data: &[u8], used: &BTreeSet<u16>) -> Result<Vec<u8>, Wr
     // subsetting cannot rewrite them, so the full font program is embedded
     // instead and the caller uses a CIDFontType0 descendant.
     if font_data.get(0..4) == Some(b"OTTO") {
-        return Ok(font_data.to_vec());
+        return crate::cff::subset_cff(font_data, used);
     }
     let tables = parse_tables(font_data)?;
     let find = |tag: &[u8; 4]| -> Result<&[u8], WriteError> {

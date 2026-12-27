@@ -7,7 +7,8 @@
 
 pub mod annotations;
 pub mod attachments;
-pub mod content_edit;
+pub mod cff;
+mod content_edit;
 pub mod doc_writer;
 pub mod dss;
 mod embed_font;

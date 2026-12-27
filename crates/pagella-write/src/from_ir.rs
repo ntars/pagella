@@ -141,13 +141,18 @@ fn build_pdf_with_cff(document: &IrDocument, font: &EmbeddedFont) -> Result<Vec<
         )
         .into_bytes(),
     );
+    let cff_program = if font.subset.get(0..4) == Some(b"OTTO") {
+        crate::cff::extract_cff_table(&font.subset)?
+    } else {
+        font.subset.clone()
+    };
     let mut font_stream = format!(
         "<< /Subtype /Type1C /Length {} /Length1 {} >>\nstream\n",
-        font.subset.len(),
-        font.subset.len()
+        cff_program.len(),
+        cff_program.len()
     )
     .into_bytes();
-    font_stream.extend_from_slice(&font.subset);
+    font_stream.extend_from_slice(&cff_program);
     font_stream.extend_from_slice(b"\nendstream");
     bodies.push(font_stream);
     let cmap = build_tounicode(font);
@@ -1425,8 +1430,23 @@ mod tests {
         assert!(text.contains("/Subtype /CIDFontType0"));
         assert!(text.contains("/Subtype /Type1C"));
         assert!(text.contains("/FontFile3"));
+        assert!(
+            bytes.len() < font_data.len(),
+            "PDF {} >= font {}",
+            bytes.len(),
+            font_data.len()
+        );
+        let length1 = text
+            .split("/Length1 ")
+            .nth(1)
+            .and_then(|v| v.split_whitespace().next())
+            .and_then(|v| v.parse::<usize>().ok())
+            .expect("Length1");
+        assert!(length1 < 2000, "embedded CFF {length1} bytes not subsetted");
         let document = pagella_pdf::Document::open(bytes).expect("reopen cff pdf");
         assert_eq!(document.pages().expect("pages").len(), 1);
+        let text = pagella_pdf::text_extract::extract_text(&document).expect("extract cff text");
+        assert!(!text.is_empty());
     }
 
     #[test]

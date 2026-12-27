@@ -8,6 +8,7 @@
 
 pub mod fontmatch;
 pub mod gongwen;
+pub mod kerning;
 pub mod math;
 pub mod metrics;
 pub mod ruby;
