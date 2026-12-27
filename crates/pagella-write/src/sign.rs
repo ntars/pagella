@@ -164,6 +164,17 @@ fn sign_pdf_inner(
     let mut next_number = next_object_number(document);
     let signature_number = allocate(&mut next_number);
     let field_number = allocate(&mut next_number);
+    let cert_number = allocate(&mut next_number);
+    let mut cert_dict = Dict::new();
+    cert_dict.insert("Length", Object::Integer(cert_der.len() as i64));
+    let cert_update = ObjectUpdate {
+        number: cert_number,
+        generation: 0,
+        object: Object::Stream(Stream {
+            dict: cert_dict,
+            data: cert_der.to_vec(),
+        }),
+    };
 
     let mut acroform = catalog
         .get("AcroForm")
@@ -207,6 +218,7 @@ fn sign_pdf_inner(
     signature_dict.insert("ByteRange", Object::String(byte_range_placeholder));
     signature_dict.insert("Contents", Object::HexString(contents_placeholder.clone()));
     signature_dict.insert("Name", Object::String(pdf_text_bytes(&field_name)));
+    signature_dict.insert("Cert", Object::Reference((cert_number, 0)));
 
     let mut field_dict = Dict::new();
     field_dict.insert("Type", Object::Name("Annot".to_owned()));
@@ -263,6 +275,7 @@ fn sign_pdf_inner(
                     data: b"BT /Helv 12 Tf 8 24 Td (Digitally signed by Pagella) Tj ET".to_vec(),
                 }),
             },
+            cert_update.clone(),
         ];
         let mut ap = Dict::new();
         ap.insert("N", Object::Reference((appearance_number, 0)));
@@ -319,6 +332,7 @@ fn sign_pdf_inner(
             generation: 0,
             object: Object::Dict(field_dict),
         },
+        cert_update,
         ObjectUpdate {
             number: page_reference.0,
             generation: page_reference.1,

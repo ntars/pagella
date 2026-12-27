@@ -2271,6 +2271,169 @@ fn validate_signature(document: &Document, report: &mut ValidationReport) {
         );
     }
     check_dss(document, &catalog, &fields, report);
+    validate_ltv(document, &catalog, &fields, report);
+}
+
+fn validate_ltv(
+    document: &Document,
+    catalog: &Dict,
+    fields: &[Object],
+    report: &mut ValidationReport,
+) {
+    use crate::ltv::{ParsedCert, now_unix, parse_certificate, verify_issued_by};
+
+    let Some(dss_value) = catalog.get("DSS") else {
+        return;
+    };
+    let Some(dss) = document.resolve(dss_value).as_dict_like().cloned() else {
+        return;
+    };
+    let Some(certs_value) = dss.get("Certs") else {
+        return;
+    };
+    let Some(cert_array) = document
+        .resolve(certs_value)
+        .as_array()
+        .map(<[Object]>::to_vec)
+    else {
+        return;
+    };
+    if cert_array.is_empty() {
+        return;
+    }
+    let mut pool: Vec<Vec<u8>> = Vec::new();
+    for item in &cert_array {
+        let resolved = document.resolve(item);
+        if let Some(stream) = resolved.as_stream() {
+            pool.push(stream.data.clone());
+        }
+    }
+    let mut parsed_pool: Vec<ParsedCert> = Vec::new();
+    for der in &pool {
+        match parse_certificate(der) {
+            Some(parsed) => parsed_pool.push(parsed),
+            None => error(
+                report,
+                "signature.ltv_cert",
+                "a /DSS /Certs stream is not a valid X.509 DER certificate",
+            ),
+        }
+    }
+    let now = now_unix();
+    let has_revocation = dss
+        .get("CRLs")
+        .map(|value| document.resolve(value))
+        .and_then(|value| value.as_array().map(<[Object]>::to_vec))
+        .is_some_and(|items| !items.is_empty())
+        || dss
+            .get("OCSPs")
+            .map(|value| document.resolve(value))
+            .and_then(|value| value.as_array().map(<[Object]>::to_vec))
+            .is_some_and(|items| !items.is_empty());
+    if !has_revocation {
+        report.warning(
+            "signature.ltv_revocation",
+            "/DSS has /Certs but no /CRLs or /OCSPs revocation data",
+        );
+    }
+    for field in fields {
+        let Some(dict) = document.resolve(field).as_dict_like().cloned() else {
+            continue;
+        };
+        let field_name = dict
+            .get("T")
+            .map(|v| document.resolve(v))
+            .and_then(|v| {
+                v.as_bytes()
+                    .map(|b| String::from_utf8_lossy(b).into_owned())
+            })
+            .unwrap_or_else(|| "<unnamed>".to_owned());
+        let Some(value) = dict.get("V").map(|v| document.resolve(v)) else {
+            continue;
+        };
+        let Some(signature) = value.as_dict_like().cloned() else {
+            continue;
+        };
+        let Some(cert_value) = signature.get("Cert") else {
+            continue;
+        };
+        let resolved_cert = document.resolve(cert_value);
+        let Some(cert_stream) = resolved_cert.as_stream() else {
+            error(
+                report,
+                "signature.ltv_cert",
+                format!("signature field {field_name} /Cert is not a stream"),
+            );
+            continue;
+        };
+        let Some(mut current) = parse_certificate(&cert_stream.data) else {
+            error(
+                report,
+                "signature.ltv_cert",
+                format!("signature field {field_name} /Cert is not a valid X.509 certificate"),
+            );
+            continue;
+        };
+        let mut visited = 0usize;
+        loop {
+            if now < current.not_before || now > current.not_after {
+                error(
+                    report,
+                    "signature.ltv_expired",
+                    format!(
+                        "certificate for {field_name} is outside its validity period ({}..{})",
+                        current.not_before, current.not_after
+                    ),
+                );
+            }
+            if current.issuer_raw == current.subject_raw {
+                match verify_issued_by(&current, &current) {
+                    Ok(()) => break,
+                    Err(message) => {
+                        error(
+                            report,
+                            "signature.ltv_chain",
+                            format!("self-signed certificate for {field_name}: {message}"),
+                        );
+                        break;
+                    }
+                }
+            }
+            let issuer = parsed_pool
+                .iter()
+                .find(|candidate| candidate.subject_raw == current.issuer_raw);
+            let Some(issuer) = issuer else {
+                error(
+                    report,
+                    "signature.ltv_chain",
+                    format!("no issuer certificate for {field_name} in /DSS /Certs"),
+                );
+                break;
+            };
+            match verify_issued_by(&current, issuer) {
+                Ok(()) => {
+                    current = issuer.clone();
+                    visited += 1;
+                    if visited > 8 {
+                        error(
+                            report,
+                            "signature.ltv_chain",
+                            format!("certificate chain for {field_name} is too deep"),
+                        );
+                        break;
+                    }
+                }
+                Err(message) => {
+                    error(
+                        report,
+                        "signature.ltv_chain",
+                        format!("certificate chain for {field_name}: {message}"),
+                    );
+                    break;
+                }
+            }
+        }
+    }
 }
 
 fn check_dss(
@@ -3971,5 +4134,243 @@ mod tests {
             "{:?}",
             report.issues
         );
+    }
+    use crate::ObjectUpdate;
+    use sha2::{Digest, Sha256};
+
+    fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if content.len() < 128 {
+            out.push(content.len() as u8);
+        } else {
+            let mut l = content.len();
+            let mut len_bytes = Vec::new();
+            while l > 0 {
+                len_bytes.insert(0, (l & 0xff) as u8);
+                l >>= 8;
+            }
+            out.push(0x80 | len_bytes.len() as u8);
+            out.extend_from_slice(&len_bytes);
+        }
+        out.extend_from_slice(content);
+        out
+    }
+    fn der_seq(parts: &[Vec<u8>]) -> Vec<u8> {
+        der_tlv(0x30, &parts.concat())
+    }
+    fn der_set(parts: &[Vec<u8>]) -> Vec<u8> {
+        der_tlv(0x31, &parts.concat())
+    }
+    fn der_oid(bytes: &[u8]) -> Vec<u8> {
+        der_tlv(0x06, bytes)
+    }
+    fn der_int(value: u8) -> Vec<u8> {
+        der_tlv(0x02, &[value])
+    }
+    fn der_utc(text: &str) -> Vec<u8> {
+        der_tlv(0x17, text.as_bytes())
+    }
+    fn der_name(cn: &[u8]) -> Vec<u8> {
+        der_seq(&[der_set(&[der_seq(&[
+            der_oid(&[0x55, 0x04, 0x03]),
+            der_tlv(0x0c, cn),
+        ])])])
+    }
+    fn der_utf8(text: &str) -> Vec<u8> {
+        der_tlv(0x0c, text.as_bytes())
+    }
+    fn rsa_spki_der(key: &rsa::RsaPrivateKey) -> Vec<u8> {
+        use rsa::pkcs8::EncodePublicKey;
+        key.to_public_key()
+            .to_public_key_der()
+            .expect("spki")
+            .as_bytes()
+            .to_vec()
+    }
+    fn make_cert(
+        serial: u8,
+        subject_cn: &str,
+        issuer_cert_name: &[u8],
+        subject_key: &rsa::RsaPrivateKey,
+        signer_key: &rsa::RsaPrivateKey,
+        not_before: &str,
+        not_after: &str,
+    ) -> Vec<u8> {
+        use rsa::pkcs1v15::SigningKey;
+        use rsa::signature::SignatureEncoding;
+        use rsa::signature::Signer;
+        let subject = der_name(subject_cn.as_bytes());
+        let spki = rsa_spki_der(subject_key);
+        let sig_alg = der_seq(&[
+            der_oid(&[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]),
+            der_tlv(0x05, &[]),
+        ]);
+        let tbs = der_seq(&[
+            der_tlv(0xa0, &der_int(2)),
+            der_int(serial),
+            sig_alg.clone(),
+            issuer_cert_name.to_vec(),
+            der_seq(&[der_utc(not_before), der_utc(not_after)]),
+            subject.clone(),
+            spki,
+        ]);
+        let digest = Sha256::digest(&tbs);
+        let _ = digest;
+        let signing_key = SigningKey::<Sha256>::new(signer_key.clone());
+        let signature = signing_key.sign(&tbs).to_bytes().to_vec();
+        let mut sig_bits = vec![0u8];
+        sig_bits.extend_from_slice(&signature);
+        der_seq(&[tbs, sig_alg, der_tlv(0x03, &sig_bits)])
+    }
+    fn signed_pdf_with_leaf(leaf_cert: &[u8], leaf_key: &rsa::RsaPrivateKey) -> Vec<u8> {
+        use rsa::pkcs8::EncodePrivateKey;
+        let key_der = leaf_key.to_pkcs8_der().expect("der").as_bytes().to_vec();
+        let document = Document::open(sample_with_font()).expect("sample");
+        crate::sign::sign_pdf(&document, leaf_cert, &key_der, false).expect("sign")
+    }
+    fn add_dss_certs(pdf: &[u8], certs: &[&[u8]]) -> Vec<u8> {
+        let document = Document::open(pdf.to_vec()).expect("open signed");
+        let root_ref = document
+            .trailer
+            .get("Root")
+            .and_then(Object::as_ref)
+            .expect("root");
+        let mut catalog = document
+            .get_object(root_ref.0)
+            .expect("catalog")
+            .as_dict_like()
+            .cloned()
+            .expect("dict");
+        let mut next = crate::next_object_number(&document);
+        let mut cert_refs = Vec::new();
+        let mut updates = Vec::new();
+        for cert in certs {
+            let number = next;
+            next += 1;
+            let mut dict = Dict::new();
+            dict.insert("Length", Object::Integer(cert.len() as i64));
+            updates.push(ObjectUpdate {
+                number,
+                generation: 0,
+                object: Object::Stream(pagella_pdf::object::Stream {
+                    dict,
+                    data: cert.to_vec(),
+                }),
+            });
+            cert_refs.push(Object::Reference((number, 0)));
+        }
+        let crl_number = next;
+        let mut crl_dict = Dict::new();
+        crl_dict.insert("Length", Object::Integer(4));
+        updates.push(ObjectUpdate {
+            number: crl_number,
+            generation: 0,
+            object: Object::Stream(pagella_pdf::object::Stream {
+                dict: crl_dict,
+                data: vec![1, 2, 3, 4],
+            }),
+        });
+        let mut dss = Dict::new();
+        dss.insert("Certs", Object::Array(cert_refs));
+        dss.insert(
+            "CRLs",
+            Object::Array(vec![Object::Reference((crl_number, 0))]),
+        );
+        catalog.insert("DSS", Object::Dict(dss));
+        updates.push(ObjectUpdate {
+            number: root_ref.0,
+            generation: root_ref.1,
+            object: Object::Dict(catalog),
+        });
+        crate::incremental_save(&document, &updates, &Dict::new()).expect("save dss")
+    }
+
+    #[test]
+    fn ltv_validates_certificate_chain_and_rejects_expired_leaf() {
+        use rsa::pkcs8::EncodePrivateKey;
+        let mut rng = rand::thread_rng();
+        let ca_key = rsa::RsaPrivateKey::new(&mut rng, 1024).expect("ca key");
+        let leaf_key = rsa::RsaPrivateKey::new(&mut rng, 1024).expect("leaf key");
+        let ca_name = der_name(b"Pagella Test CA");
+        let ca_cert = make_cert(
+            1,
+            "Pagella Test CA",
+            &ca_name,
+            &ca_key,
+            &ca_key,
+            "200101000000Z",
+            "300101000000Z",
+        );
+        let leaf_cert = make_cert(
+            2,
+            "Pagella Leaf",
+            &ca_name,
+            &leaf_key,
+            &ca_key,
+            "200101000000Z",
+            "300101000000Z",
+        );
+
+        let signed = signed_pdf_with_leaf(&leaf_cert, &leaf_key);
+        let with_dss = add_dss_certs(&signed, &[&ca_cert, &leaf_cert]);
+        let doc = Document::open(with_dss).expect("open ltv");
+        let report = validate_document(&doc, "signature").expect("validate ltv");
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|i| !i.code.starts_with("signature.ltv")),
+            "{:?}",
+            report.issues
+        );
+
+        // Expired leaf (validity ended 2001).
+        let expired_leaf = make_cert(
+            3,
+            "Expired Leaf",
+            &ca_name,
+            &leaf_key,
+            &ca_key,
+            "000101000000Z",
+            "010101000000Z",
+        );
+        let signed_expired = signed_pdf_with_leaf(&expired_leaf, &leaf_key);
+        let with_dss_expired = add_dss_certs(&signed_expired, &[&ca_cert, &expired_leaf]);
+        let doc = Document::open(with_dss_expired).expect("open expired");
+        let report = validate_document(&doc, "signature").expect("validate expired");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.code == "signature.ltv_expired"),
+            "{:?}",
+            report.issues
+        );
+
+        // Tampered chain: leaf signed by a different CA key.
+        let other_key = rsa::RsaPrivateKey::new(&mut rng, 1024).expect("other key");
+        let bad_leaf = make_cert(
+            4,
+            "Bad Leaf",
+            &ca_name,
+            &leaf_key,
+            &other_key,
+            "200101000000Z",
+            "300101000000Z",
+        );
+        let signed_bad = signed_pdf_with_leaf(&bad_leaf, &leaf_key);
+        let with_dss_bad = add_dss_certs(&signed_bad, &[&ca_cert, &bad_leaf]);
+        let doc = Document::open(with_dss_bad).expect("open bad");
+        let report = validate_document(&doc, "signature").expect("validate bad");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.code == "signature.ltv_chain"),
+            "{:?}",
+            report.issues
+        );
+        let _ = leaf_key.to_pkcs8_der();
+        let _ = der_utf8;
     }
 }
