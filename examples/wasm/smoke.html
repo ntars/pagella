@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>pagella wasm smoke</title></head>
+<body>
+<div id="out">pending</div>
+<script type="module">
+  import init, { version } from './pkg/pagella_wasm.js';
+  await init();
+  document.getElementById('out').textContent = 'PAGELLA_WASM_OK:' + version();
+</script>
+</body></html>
