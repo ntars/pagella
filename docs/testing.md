@@ -2,7 +2,7 @@
 
 ## 测试分布（2026-12-27）
 
-`cargo test --workspace`：**57 个 `test result: ok` 块，461 tests，0 失败**。
+`cargo test --workspace`：**61 个 `test result: ok` 块，513 tests，0 失败**（2026-12-27 实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
@@ -31,6 +31,8 @@
 | pagella-pptx | 2 | PresentationML |
 | pagella-wps | 2 | UOF/WPS |
 | pagella-xls | 2 | BIFF8 |
+| pagella-caj | 4 | CAJ1 合成容器 |
+| pagella-wasm | 1 | base64 / WASM 导出 |
 
 ## 覆盖率门禁
 
