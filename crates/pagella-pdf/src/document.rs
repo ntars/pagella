@@ -386,6 +386,14 @@ impl Document {
         Object::Null
     }
 
+    /// Encrypts an object in place for an incremental save of an encrypted
+    /// document. No-op for plain documents.
+    pub fn reencrypt_object(&self, object_number: u32, generation: u16, object: &mut Object) {
+        if let Some(encryption) = &self.encryption {
+            crypto::encrypt_object(encryption, object_number, generation, object);
+        }
+    }
+
     /// Decodes a stream object (resolving references).
     pub fn decode_stream_object(&self, object: &Object) -> Result<Vec<u8>, PdfError> {
         match self.resolve(object) {

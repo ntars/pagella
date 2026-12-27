@@ -240,11 +240,6 @@ pub fn incremental_save(
     updates: &[ObjectUpdate],
     trailer_overrides: &Dict,
 ) -> Result<Vec<u8>, WriteError> {
-    if document.is_encrypted() || document.trailer.get("Encrypt").is_some() {
-        return Err(WriteError::Unsupported(
-            "incremental save of encrypted documents is not supported yet".to_owned(),
-        ));
-    }
     if updates.iter().any(|update| update.number == 0) {
         return Err(WriteError::Invalid(
             "object number 0 is reserved for the free list".to_owned(),
@@ -274,7 +269,11 @@ pub fn incremental_save(
         let offset = output.len();
         output
             .extend_from_slice(format!("{} {} obj\n", update.number, update.generation).as_bytes());
-        write_object(&mut output, &update.object);
+        let mut object = update.object.clone();
+        if document.is_encrypted() || document.trailer.get("Encrypt").is_some() {
+            document.reencrypt_object(update.number, update.generation, &mut object);
+        }
+        write_object(&mut output, &object);
         output.extend_from_slice(b"\nendobj\n");
         entries.push((update.number, update.generation, offset));
     }
@@ -287,8 +286,11 @@ pub fn incremental_save(
     }
 
     let mut trailer = document.trailer.clone();
-    for key in ["Size", "Prev", "XRefStm", "Encrypt"] {
+    for key in ["Size", "Prev", "XRefStm"] {
         trailer.remove(key);
+    }
+    if !document.is_encrypted() {
+        trailer.remove("Encrypt");
     }
     for (key, value) in trailer_overrides.entries() {
         trailer.insert(key.clone(), value.clone());

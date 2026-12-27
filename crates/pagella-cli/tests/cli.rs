@@ -3647,3 +3647,80 @@ fn convert_writes_wps_et_dps_packages_readable_back() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn edit_encrypted_pdf_reencrypts_new_objects() {
+    // R6 (AES-256) sample file from the self-authored corpus.
+    let dir = std::env::temp_dir().join(format!("pagella-edit-enc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/reverse/pdf/enc-r6-26.pdf"
+    );
+    let password = "user-password-01";
+    let ops = dir.join("ops.json");
+    std::fs::write(
+        &ops,
+        r#"{"text_block":{"page":1,"position":[10,20],"size":12,"text":"SecretAddition"}}"#,
+    )
+    .expect("write ops");
+    let output = dir.join("out.pdf");
+    let result = pagella(&[
+        "edit",
+        input,
+        "--ops",
+        ops.to_str().expect("ops"),
+        "-o",
+        output.to_str().expect("output"),
+        "--password",
+        password,
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let info = pagella(&[
+        "info",
+        output.to_str().expect("output"),
+        "--password",
+        password,
+    ]);
+    assert_eq!(
+        info.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&info.stderr)
+    );
+    assert!(
+        stdout(&info).contains("encrypted=true"),
+        "{}",
+        stdout(&info)
+    );
+    let reopened = pagella(&[
+        "text",
+        output.to_str().expect("output"),
+        "--password",
+        password,
+    ]);
+    assert_eq!(
+        reopened.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&reopened.stderr)
+    );
+    assert!(
+        stdout(&reopened).contains("SecretAddition"),
+        "{}",
+        stdout(&reopened)
+    );
+    let locked = pagella(&["text", output.to_str().expect("output")]);
+    assert_ne!(
+        locked.status.code(),
+        Some(0),
+        "encrypted output must require password"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -15,6 +15,7 @@ const PADDING: [u8; 32] = [
 type Aes128Dec = cbc::Decryptor<aes::Aes128>;
 type Aes256Dec = cbc::Decryptor<aes::Aes256>;
 type Aes128Enc = cbc::Encryptor<aes::Aes128>;
+type Aes256Enc = cbc::Encryptor<aes::Aes256>;
 
 /// Crypt filter method used for strings and streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +152,51 @@ impl Encryption {
         }
     }
 
+    /// Encrypts a string belonging to an indirect object (for re-saving).
+    pub(crate) fn encrypt_string(
+        &self,
+        object_number: u32,
+        generation: u16,
+        data: &[u8],
+    ) -> Vec<u8> {
+        self.encrypt_data(self.str_method, object_number, generation, data)
+    }
+
+    /// Encrypts stream data belonging to an indirect object (for re-saving).
+    pub(crate) fn encrypt_stream(
+        &self,
+        object_number: u32,
+        generation: u16,
+        data: &[u8],
+    ) -> Vec<u8> {
+        self.encrypt_data(self.stm_method, object_number, generation, data)
+    }
+
+    fn encrypt_data(
+        &self,
+        method: Method,
+        object_number: u32,
+        generation: u16,
+        data: &[u8],
+    ) -> Vec<u8> {
+        match method {
+            Method::Identity => data.to_vec(),
+            Method::Rc4 => {
+                let key = self.object_key(method, object_number, generation);
+                rc4(&key, data)
+            }
+            Method::Aes128 => {
+                let key = self.object_key(method, object_number, generation);
+                let iv = derive_iv(&key, object_number, generation, data);
+                aes_encrypt_with_iv(&key, &iv, data).unwrap_or_default()
+            }
+            Method::Aes256 => {
+                let iv = derive_iv(&self.key, object_number, generation, data);
+                aes_encrypt_with_iv(&self.key, &iv, data).unwrap_or_default()
+            }
+        }
+    }
+
     fn object_key(&self, method: Method, object_number: u32, generation: u16) -> Vec<u8> {
         let mut input = self.key.clone();
         input.extend_from_slice(&object_number.to_le_bytes()[..3]);
@@ -161,6 +207,90 @@ impl Encryption {
         let digest = md5_bytes(&input);
         let length = (self.key.len() + 5).min(16);
         digest[..length].to_vec()
+    }
+}
+
+/// Deterministic IV derivation (self-developed; md5 over key + object id + length).
+fn derive_iv(key: &[u8], object_number: u32, generation: u16, data: &[u8]) -> [u8; 16] {
+    let mut input = key.to_vec();
+    input.extend_from_slice(&object_number.to_le_bytes());
+    input.extend_from_slice(&generation.to_le_bytes());
+    input.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    md5_bytes(&input)
+}
+
+/// PKCS#7-padded CBC encryption with a prefixed 16-byte IV.
+fn aes_encrypt_with_iv(key: &[u8], iv: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    if iv.len() != 16 {
+        return None;
+    }
+    let pad = 16 - (data.len() % 16);
+    let mut buffer = Vec::with_capacity(data.len() + pad);
+    buffer.extend_from_slice(data);
+    buffer.extend(std::iter::repeat_n(pad as u8, pad));
+    let length = buffer.len();
+    match key.len() {
+        16 => {
+            let cipher = Aes128Enc::new_from_slices(key, iv).ok()?;
+            cipher
+                .encrypt_padded_mut::<NoPadding>(&mut buffer, length)
+                .ok()?;
+        }
+        32 => {
+            let cipher = Aes256Enc::new_from_slices(key, iv).ok()?;
+            cipher
+                .encrypt_padded_mut::<NoPadding>(&mut buffer, length)
+                .ok()?;
+        }
+        _ => return None,
+    }
+    let mut out = Vec::with_capacity(16 + buffer.len());
+    out.extend_from_slice(iv);
+    out.extend_from_slice(&buffer);
+    Some(out)
+}
+
+/// Encrypts strings and streams of an object in place (inverse of `decrypt_object`).
+pub(crate) fn encrypt_object(
+    encryption: &Encryption,
+    object_number: u32,
+    generation: u16,
+    object: &mut Object,
+) {
+    encrypt_value(encryption, object_number, generation, object);
+}
+
+fn encrypt_value(
+    encryption: &Encryption,
+    object_number: u32,
+    generation: u16,
+    object: &mut Object,
+) {
+    match object {
+        Object::String(bytes) => {
+            *bytes = encryption.encrypt_string(object_number, generation, bytes);
+        }
+        Object::Array(items) => {
+            for item in items {
+                encrypt_value(encryption, object_number, generation, item);
+            }
+        }
+        Object::Dict(dict) => encrypt_dict(encryption, object_number, generation, dict),
+        Object::Stream(stream) => {
+            encrypt_dict(encryption, object_number, generation, &mut stream.dict);
+            stream.data = encryption.encrypt_stream(object_number, generation, &stream.data);
+        }
+        _ => {}
+    }
+}
+
+fn encrypt_dict(encryption: &Encryption, object_number: u32, generation: u16, dict: &mut Dict) {
+    let keys: Vec<String> = dict.entries().iter().map(|(key, _)| key.clone()).collect();
+    for key in keys {
+        if let Some(mut value) = dict.get(&key).cloned() {
+            encrypt_value(encryption, object_number, generation, &mut value);
+            dict.insert(key, value);
+        }
     }
 }
 

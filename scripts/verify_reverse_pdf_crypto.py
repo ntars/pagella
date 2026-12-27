@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,6 +83,34 @@ def main() -> int:
             print(f"FAIL {name} wrong password accepted")
             failed += 1
             continue
+
+        # 5) edit + re-encrypt: rotate a page, keep encryption, reopen with password.
+        with tempfile.TemporaryDirectory() as td:
+            ops = Path(td) / "ops.json"
+            ops.write_text('{"rotate":[90]}', encoding="utf-8")
+            out = Path(td) / "out.pdf"
+            edited = subprocess.run(
+                [BIN, "edit", str(src), "--ops", str(ops), "-o", str(out), "--password", user_pw or owner_pw],
+                capture_output=True, text=True,
+            )
+            if edited.returncode != 0:
+                print(f"FAIL {name} edit re-encrypt: {edited.stderr.strip()}")
+                failed += 1
+                continue
+            reopen = subprocess.run(
+                [BIN, "info", str(out), "--password", user_pw or owner_pw],
+                capture_output=True, text=True,
+            )
+            if reopen.returncode != 0 or "encrypted=true" not in reopen.stdout or "rotate=90" not in reopen.stdout:
+                print(f"FAIL {name} reopen edited: {reopen.stdout.strip()} {reopen.stderr.strip()}")
+                failed += 1
+                continue
+            if user_pw and owner_pw:
+                locked = subprocess.run([BIN, "text", str(out)], capture_output=True, text=True)
+                if locked.returncode == 0:
+                    print(f"FAIL {name} edited output lost encryption")
+                    failed += 1
+                    continue
         checked += 1
 
     print(f"reverse pdf crypto: {checked}/30 verified, {failed} failures")
