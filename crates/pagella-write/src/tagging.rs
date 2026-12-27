@@ -78,6 +78,9 @@ pub fn tag_document_pdfua(
     // BDC/EMC marked-content sequences in a second pass.
     let mut page_mcid_map: std::collections::BTreeMap<pagella_pdf::ObjRef, Vec<u64>> =
         std::collections::BTreeMap::new();
+    // Per page: band index of each non-empty text span, in span order.
+    let mut page_span_bands: std::collections::BTreeMap<pagella_pdf::ObjRef, Vec<usize>> =
+        std::collections::BTreeMap::new();
     let mut next = next_object_number(document);
 
     let (tree_number, tree_ref) = allocate(&mut next);
@@ -93,6 +96,7 @@ pub fn tag_document_pdfua(
         let text = extract_page_text_with_document(document, page, page.index)
             .map_err(|error| WriteError::Invalid(error.to_string()))?;
         let mut bands: Vec<(f64, Vec<String>)> = Vec::new();
+        let mut span_bands: Vec<usize> = Vec::new();
         for span in &text.spans {
             let y = span.bbox[1];
             let text = span.text.trim();
@@ -105,6 +109,10 @@ pub fn tag_document_pdfua(
                 }
                 _ => bands.push((y, vec![text.to_owned()])),
             }
+            span_bands.push(bands.len() - 1);
+        }
+        if let Some(page_ref) = page_ref {
+            page_span_bands.insert(*page_ref, span_bands);
         }
 
         // PDF/UA requires /Tabs /S on pages with annotations so keyboard
@@ -253,12 +261,12 @@ pub fn tag_document_pdfua(
         let Some(contents) = contents else {
             continue;
         };
-        let stream_ref = match document.resolve(&contents) {
-            Object::Reference(reference) => Some(reference),
-            Object::Array(items) => items
-                .first()
-                .and_then(|item| document.resolve(item).as_ref()),
-            _ => None,
+        let stream_ref = match &contents {
+            Object::Reference(reference) => Some(*reference),
+            _ => match document.resolve(&contents) {
+                Object::Array(items) => items.first().and_then(|item| item.as_ref()),
+                _ => None,
+            },
         };
         let Some(stream_ref) = stream_ref else {
             continue;
@@ -272,17 +280,21 @@ pub fn tag_document_pdfua(
             Err(_) => continue,
         };
         let original = String::from_utf8_lossy(&decoded);
-        // Wrap the entire content stream in a single marked-content sequence
-        // tagged /Document with the first MCID, so even simple consumers see
-        // a BDC/EMC pair. Per-span wrapping would require content-stream
-        // re-parsing and is deferred to the writing pass.
-        let wrapped = format!(
-            "/Document <</MCID {}>> BDC
+        // Per-span BDC/EMC: wrap each `BT ... ET` text block with the MCID of
+        // the paragraph band its span belongs to. If the stream layout does
+        // not match the extracted spans one-to-one, fall back to wrapping the
+        // whole stream in a single /Document marked-content sequence.
+        let span_bands = page_span_bands.get(&page_ref).cloned().unwrap_or_default();
+        let wrapped = match wrap_text_blocks(&original, &span_bands, &mcids) {
+            Some(per_span) => per_span,
+            None => format!(
+                "/Document <</MCID {}>> BDC
 {}
 EMC",
-            mcids.first().copied().unwrap_or(0),
-            original
-        );
+                mcids.first().copied().unwrap_or(0),
+                original
+            ),
+        };
         let mut stream_dict = stream.as_dict_like().cloned().unwrap_or_default();
         stream_dict.insert("Length", Object::Integer(wrapped.len() as i64));
         updates.push(ObjectUpdate {
@@ -301,6 +313,52 @@ EMC",
         object: Object::Dict(catalog),
     });
     Ok((updates, Dict::new()))
+}
+
+fn find_operator(text: &str, op: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let op_bytes = op.as_bytes();
+    let mut from = 0usize;
+    while let Some(found) = text[from..].find(op) {
+        let start = from + found;
+        let before_ok = start == 0 || bytes[start - 1].is_ascii_whitespace();
+        let after = start + op_bytes.len();
+        let after_ok = after >= bytes.len() || bytes[after].is_ascii_whitespace();
+        if before_ok && after_ok {
+            return Some(start);
+        }
+        from = start + 1;
+    }
+    None
+}
+
+fn wrap_text_blocks(original: &str, span_bands: &[usize], mcids: &[u64]) -> Option<String> {
+    if span_bands.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut rest = original;
+    let mut count = 0usize;
+    loop {
+        let Some(start) = find_operator(rest, "BT") else {
+            out.push_str(rest);
+            break;
+        };
+        let after_bt = &rest[start + 2..];
+        let end_rel = find_operator(after_bt, "ET")?;
+        let block_end = start + 2 + end_rel + 2;
+        let block = &rest[start..block_end];
+        out.push_str(&rest[..start]);
+        let band = *span_bands.get(count)?;
+        let mcid = *mcids.get(band)?;
+        out.push_str(&format!("/P <</MCID {mcid}>> BDC\n{block}\nEMC\n"));
+        rest = &rest[block_end..];
+        count += 1;
+    }
+    if count != span_bands.len() {
+        return None;
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -476,5 +534,65 @@ mod tests {
                     .is_some_and(|dict| dict.get_name("Type") == Some("MCR"))
             })
             .count()
+    }
+    #[test]
+    fn content_stream_has_per_paragraph_bdc_emc() {
+        // Two text bands at different y coordinates.
+        let content = b"BT /F1 12 Tf 10 80 Td (First paragraph) Tj ET BT /F1 12 Tf 10 60 Td (Second paragraph) Tj ET";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                String::from_utf8_lossy(content)
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 6\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open(pdf).expect("open pdf");
+        let (updates, _) = tag_document_pdfua(&document, &TagOptions::default()).expect("tag");
+        let saved = crate::incremental_save(&document, &updates, &Dict::new()).expect("save");
+        let reopened = Document::open(saved).expect("reopen");
+        let pages = reopened.pages().expect("pages");
+        let decoded = reopened
+            .decode_stream_object(&pages[0].dict.get("Contents").expect("contents").clone())
+            .expect("decode");
+        let text = String::from_utf8_lossy(&decoded);
+        assert!(
+            text.contains("/P <</MCID 0>> BDC"),
+            "missing MCID 0: {text}"
+        );
+        assert!(
+            text.contains("/P <</MCID 1>> BDC"),
+            "missing MCID 1: {text}"
+        );
+        assert!(
+            text.matches("EMC").count() >= 2,
+            "expected at least 2 EMC: {text}"
+        );
+        let report = crate::validate_document(&reopened, "pdfua").expect("validate");
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|i| !i.code.starts_with("pdfua.structure")),
+            "{:?}",
+            report.issues
+        );
     }
 }
