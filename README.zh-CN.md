@@ -140,7 +140,7 @@ cargo build --release -p pagella-cli
 输出：
 
 ```text
-pagella 1.0.0-alpha.3
+pagella 1.0.0-alpha.4
 ```
 
 升级：`git pull && cargo build --release -p pagella-cli`。卸载：`cargo clean` 并删除克隆目录。未发布容器镜像。
@@ -156,7 +156,7 @@ cargo run -p pagella-cli -- bench --suite smoke --json
 预期输出（单行 JSON，字段有省略）：
 
 ```text
-{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.3"}}
+{"cases":[{"duration_ms":0.02,"name":"ir.skeleton_roundtrip","passed":true}, ...],"machine":{"arch":"aarch64","cpu_model":"Apple M5 Max",...},"metrics":[{"name":"cases_total","unit":"cases","value":5.0}, ...],"schema":"pagella.bench/v1","suite":"smoke","tool":{"name":"pagella","version":"1.0.0-alpha.4"}}
 ```
 
 ## 配置
@@ -286,8 +286,8 @@ pagella/
 
 | 计划项 | 状态 | 目标版本 |
 | --- | --- | --- |
-| M1：PDF 读取 + 栅格化（`render`）、像素 diff 与模糊测试门禁 | 预览推进中 | 1.0.0-alpha.3 |
-| M2：PDF 写入、编辑、表单、PAdES 签章、校验 | 计划中 | 1.0.0-alpha.3 |
+| M1：PDF 读取 + 栅格化（`render`）、像素 diff 与模糊测试门禁 | 预览推进中 | 1.0.0-alpha.4 |
+| M2：PDF 写入、编辑、表单、PAdES 签章、校验 | 计划中 | 1.0.0-alpha.4 |
 | M3：doc-ir 冻结 + DOCX / EPUB / OFD 读取、基础 `convert` | 计划中 | 1.0.0-beta.1 |
 | M4：clreq 排版、CJK 字体度量、OMML 公式 | 计划中 | 1.0.0-beta.2 |
 | M5：OCR、版面、表格与公式识别 | 计划中 | 1.0.0-rc.1 |

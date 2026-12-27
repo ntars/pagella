@@ -2,7 +2,7 @@
 
 > What this file solves: Documents the public `pagella` CLI surface, exit codes, and the current library crate boundaries so callers do not depend on internal details.
 
-Status: pre-release `1.0.0-alpha.3` (Updated: 2026-12-27). The CLI contract below is stable; library APIs may still change until the next freeze. See [architecture.md](./architecture.md) for goals and boundaries.
+Status: pre-release `1.0.0-alpha.4` (Updated: 2026-12-27). The CLI contract below is stable; library APIs may still change until the next freeze. See [architecture.md](./architecture.md) for goals and boundaries.
 
 ## 1. Command-Line Interface
 
