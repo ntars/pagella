@@ -234,6 +234,51 @@ pub fn sep_to_ir(bytes: &[u8]) -> Result<IrDocument, WpsError> {
     Ok(paragraphs_to_ir(&text, SourceFormat::Sep))
 }
 
+/// Writes an IR document as a UOF 2.0 package (`content.xml` paragraphs).
+pub fn ir_to_uof(document: &IrDocument) -> Result<Vec<u8>, WpsError> {
+    use std::io::Write as _;
+    let mut paragraphs = String::new();
+    for page in &document.pages {
+        for block in &page.blocks {
+            let text = match &block.kind {
+                BlockKind::Text(text) => text.clone(),
+                _ => block
+                    .lines
+                    .iter()
+                    .map(|line| line.text.clone())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            };
+            if text.trim().is_empty() {
+                continue;
+            }
+            let escaped = text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            paragraphs.push_str(&format!(
+                "<uof:Paragraph><uof:Text>{escaped}</uof:Text></uof:Paragraph>"
+            ));
+        }
+    }
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><uof:UOF xmlns:uof="urn:uof"><uof:Content>{paragraphs}</uof:Content></uof:UOF>"#
+    );
+    let mut buffer = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(Cursor::new(&mut buffer));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("content.xml", options)
+            .map_err(|error| WpsError::Zip(error.to_string()))?;
+        zip.write_all(content.as_bytes())
+            .map_err(|error| WpsError::Zip(error.to_string()))?;
+        zip.finish()
+            .map_err(|error| WpsError::Zip(error.to_string()))?;
+    }
+    Ok(buffer)
+}
+
 /// Reads a WPS `.wps/.et/.dps` package into IR.
 ///
 /// ZIP/XML variants are parsed via the UOF reader; CFB binary containers are
@@ -421,5 +466,44 @@ mod tests {
             out.extend_from_slice(&value.to_le_bytes());
         }
         out
+    }
+    #[test]
+    fn writes_uof_and_reads_back() {
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 440.0, 14.0),
+                        kind: BlockKind::Text("第一段".to_owned()),
+                        lines: vec![],
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 90.0, 440.0, 14.0),
+                        kind: BlockKind::Text("Second & <escaped>".to_owned()),
+                        lines: vec![],
+                        reading_order: 1,
+                    },
+                ],
+                reading_order: vec![0, 1],
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: SourceFormat::Uof,
+            losses: ConversionLoss::default(),
+        };
+        let bytes = ir_to_uof(&document).expect("write uof");
+        let back = uof_to_ir(&bytes).expect("read back");
+        let texts: Vec<String> = back.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["第一段", "Second & <escaped>"]);
     }
 }

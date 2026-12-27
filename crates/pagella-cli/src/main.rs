@@ -2930,6 +2930,17 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
     if Path::new(&output)
         .extension()
         .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("uof"))
+    {
+        let uof = pagella_wps::ir_to_uof(&ir)
+            .map_err(|error| CliError::Runtime(format!("UOF writing failed: {error}")))?;
+        fs::write(&output, uof)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
+    if Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"))
     {
         let epub = pagella_epub::ir_to_epub(&ir)

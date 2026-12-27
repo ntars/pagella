@@ -17,7 +17,7 @@ pagella --version | --help
 | `info` | M1 | Working | Print PDF version, page geometry, encryption and metadata |
 | `text` | M1 | Working | Extract text runs with page-space coordinates |
 | `diff` | M1 | Working | Compare two rendered PNG images (SSIM/pixel diff) |
-| `convert` | M3 | Working | Convert DOCX/XLSX/PPTX/XLS/DOC/PPT/EPUB/OFD/UOF/WPS to PDF/DOCX/PPTX/EPUB/OFD |
+| `convert` | M3 | Working | Convert DOCX/XLSX/PPTX/XLS/DOC/PPT/EPUB/OFD/UOF/WPS/CEB/SEP/CAJ to PDF/DOCX/PPTX/EPUB/OFD/UOF |
 | `math` | M4 | Working | Typeset LaTeX/OMML formula to PDF |
 | `ocr` | M5 | Working (text layer) | Layout analysis and OCR on documents |
 | `edit` | M2 | Working | Apply structured edits to a PDF |
