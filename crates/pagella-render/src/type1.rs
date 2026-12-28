@@ -711,4 +711,67 @@ mod tests {
         assert_eq!(path.subpaths.len(), 1);
         assert_eq!(path.subpaths[0].start, (10.0, 20.0));
     }
+    /// Inverse of `decrypt`: encrypts `plain` after `skip` prefix bytes,
+    /// using the Type 1 cipher state (same recurrence as decryption).
+    fn encrypt_type1(plain: &[u8], initial_key: u16, skip: usize) -> Vec<u8> {
+        let mut key = u32::from(initial_key);
+        let mut out = Vec::new();
+        for byte in std::iter::repeat_n(0u8, skip).chain(plain.iter().copied()) {
+            let cipher = (u32::from(byte) ^ (key >> 8)) as u8;
+            key = ((u32::from(cipher) + key) * 52845 + 22719) & 0xFFFF;
+            out.push(cipher);
+        }
+        out
+    }
+
+    fn sample_type1_program() -> (Vec<u8>, Vec<u8>) {
+        // Charstring: rmoveto 10 20; rlineto 30 40; endchar.
+        let glyph = vec![139 + 10, 139 + 20, 21, 139 + 30, 139 + 40, 5, 14];
+        let subr = vec![139 + 1, 139 + 2, 21, 139 + 3, 139 + 4, 5, 14];
+        let glyph_enc = encrypt_type1(&glyph, 4330, 4);
+        let subr_enc = encrypt_type1(&subr, 4330, 4);
+        let mut plain = Vec::new();
+        plain.extend_from_slice(b"/LenIV 4 def\n/Subrs 1 array\n");
+        plain.extend_from_slice(format!("dup 0 {} RD ", subr_enc.len()).as_bytes());
+        plain.extend_from_slice(&subr_enc);
+        plain.extend_from_slice(b" ND\n/CharStrings 1 dict dup begin\n");
+        plain.extend_from_slice(format!("/A {} RD ", glyph_enc.len()).as_bytes());
+        plain.extend_from_slice(&glyph_enc);
+        plain.extend_from_slice(b" ND\nend\n");
+        let binary = encrypt_type1(&plain, 55665, 4);
+        (plain, binary)
+    }
+
+    #[test]
+    fn parses_pfa_and_pfb_with_charstrings_and_subrs() {
+        let (_plain, binary) = sample_type1_program();
+        let mut pfa = b"%!PS-AdobeFont-1.0: Test 1.0\ncurrentdict end\neexec\n".to_vec();
+        pfa.extend_from_slice(&binary);
+        pfa.extend_from_slice(b"\ncleartomark\n");
+        let font = parse(&pfa).expect("parse pfa");
+        assert_eq!(font.charstrings.get("A").map(Vec::len), Some(7));
+        assert_eq!(font.subrs.len(), 1);
+        assert_eq!(font.subrs[0].len(), 7);
+        let mut path = Path::new();
+        outline_glyph(&font, "A", &mut path);
+        assert_eq!(path.subpaths.len(), 1);
+        assert_eq!(path.subpaths[0].start, (10.0, 20.0));
+
+        // Same font wrapped as PFB segments (ascii type 1 + binary type 2).
+        let ascii = b"%!PS-AdobeFont-1.0\ncurrentdict end\n";
+        let mut pfb = Vec::new();
+        pfb.extend_from_slice(&[0x80, 0x01]);
+        pfb.extend_from_slice(&(ascii.len() as u32).to_le_bytes());
+        pfb.extend_from_slice(ascii);
+        pfb.extend_from_slice(&[0x80, 0x02]);
+        pfb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        pfb.extend_from_slice(&binary);
+        pfb.extend_from_slice(&[0x80, 0x03]);
+        let font = parse(&pfb).expect("parse pfb");
+        assert!(font.charstrings.contains_key("A"));
+
+        // Garbage and truncated input are rejected.
+        assert!(parse(b"not a font").is_none());
+        assert!(parse(&[0x80, 0x02, 0x01, 0x00, 0x00, 0x00]).is_none());
+    }
 }

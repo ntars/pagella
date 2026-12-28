@@ -110,15 +110,21 @@ fn relative_path(root: &Path, file: &Path) -> String {
         })
 }
 
-fn cmd_verify(args: &Args) -> Result<ExitCode, String> {
-    let manifest_path = manifest_path(args);
-    let manifest = Manifest::load(&manifest_path)?;
-    let root = args
-        .get("root")
-        .map(PathBuf::from)
-        .or_else(|| manifest_path.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
+struct VerifySummary {
+    total: usize,
+    missing: usize,
+    mismatched: usize,
+    duplicates: usize,
+}
 
+impl VerifySummary {
+    fn is_ok(&self) -> bool {
+        self.missing == 0 && self.mismatched == 0 && self.duplicates == 0
+    }
+}
+
+fn verify_manifest(manifest_path: &Path, root: &Path) -> Result<VerifySummary, String> {
+    let manifest = Manifest::load(manifest_path)?;
     let mut missing = 0usize;
     let mut mismatched = 0usize;
     let mut seen = BTreeMap::<&str, usize>::new();
@@ -141,14 +147,31 @@ fn cmd_verify(args: &Args) -> Result<ExitCode, String> {
         }
     }
     let duplicates = seen.values().filter(|count| **count > 1).count();
-    let total = manifest.entries.len();
-    let ok = missing == 0 && mismatched == 0 && duplicates == 0;
+    Ok(VerifySummary {
+        total: manifest.entries.len(),
+        missing,
+        mismatched,
+        duplicates,
+    })
+}
+
+fn cmd_verify(args: &Args) -> Result<ExitCode, String> {
+    let manifest_path = manifest_path(args);
+    let root = args
+        .get("root")
+        .map(PathBuf::from)
+        .or_else(|| manifest_path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let summary = verify_manifest(&manifest_path, &root)?;
     println!(
-        "verified {}/{} entries (missing={missing}, mismatched={mismatched}, duplicate_ids={duplicates})",
-        total - missing - mismatched,
-        total
+        "verified {}/{} entries (missing={}, mismatched={}, duplicate_ids={})",
+        summary.total - summary.missing - summary.mismatched,
+        summary.total,
+        summary.missing,
+        summary.mismatched,
+        summary.duplicates
     );
-    Ok(if ok {
+    Ok(if summary.is_ok() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -393,5 +416,177 @@ fn main() -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(pairs: &[&str]) -> Args {
+        Args::parse(pairs.iter().map(|s| s.to_string())).expect("args")
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("pagella-corpus-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn parses_args_with_pairs_equals_and_validation() {
+        let parsed = args(&["--manifest", "m.json", "--flag=true", "--root=/tmp"]);
+        assert_eq!(parsed.get("manifest"), Some("m.json"));
+        assert_eq!(parsed.get("flag"), Some("true"));
+        assert_eq!(parsed.get("root"), Some("/tmp"));
+        assert!(parsed.bool("flag").expect("bool"));
+        assert!(parsed.require("missing").is_err());
+        assert!(parsed.bool("manifest").is_err());
+        assert!(Args::parse(["positional".to_string()].into_iter()).is_err());
+        assert!(Args::parse(["--only".to_string()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn add_verify_mismatch_and_stats_flow() {
+        let dir = temp_dir("add");
+        let manifest = dir.join("manifest.json");
+        let file = dir.join("a.txt");
+        std::fs::write(&file, b"hello corpus").expect("sample file");
+        let manifest_arg = manifest.to_string_lossy().into_owned();
+        let root_arg = dir.to_string_lossy().into_owned();
+        let file_arg = file.to_string_lossy().into_owned();
+
+        let add = args(&[
+            "--manifest",
+            &manifest_arg,
+            "--root",
+            &root_arg,
+            "--path",
+            &file_arg,
+            "--id",
+            "case-1",
+            "--category",
+            "test",
+            "--source-id",
+            "src",
+            "--source-url",
+            "https://example.invalid/a",
+            "--license",
+            "MIT",
+            "--redistributable",
+            "true",
+            "--purpose",
+            "test",
+        ]);
+        assert!(cmd_add(&add).is_ok());
+
+        // Duplicate id is rejected.
+        let duplicate = args(&[
+            "--manifest",
+            &manifest_arg,
+            "--root",
+            &root_arg,
+            "--path",
+            &file_arg,
+            "--id",
+            "case-1",
+            "--category",
+            "test",
+            "--source-id",
+            "src",
+            "--source-url",
+            "https://example.invalid/a",
+            "--license",
+            "MIT",
+            "--redistributable",
+            "true",
+            "--purpose",
+            "test",
+        ]);
+        assert!(cmd_add(&duplicate).is_err());
+
+        let summary = verify_manifest(&manifest, &dir).expect("verify");
+        assert!(summary.is_ok());
+        assert_eq!(summary.total, 1);
+
+        // Mutating the file breaks verification.
+        std::fs::write(&file, b"changed").expect("mutate");
+        let summary = verify_manifest(&manifest, &dir).expect("verify mismatch");
+        assert_eq!(summary.mismatched, 1);
+        assert!(!summary.is_ok());
+
+        let stats = args(&["--manifest", &manifest_arg]);
+        assert!(cmd_stats(&stats).is_ok());
+        assert!(cmd_governance(&stats).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scan_and_import_roundtrip() {
+        let dir = temp_dir("scan");
+        let manifest = dir.join("manifest.json");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("one.docx"), b"docx-bytes").expect("write");
+        std::fs::write(data.join("two.pdf"), b"%PDF-1.4 test").expect("write");
+        let manifest_arg = manifest.to_string_lossy().into_owned();
+        let root_arg = dir.to_string_lossy().into_owned();
+        let data_arg = data.to_string_lossy().into_owned();
+
+        let scan = args(&[
+            "--manifest",
+            &manifest_arg,
+            "--root",
+            &root_arg,
+            "--dir",
+            &data_arg,
+            "--source-id",
+            "scan",
+            "--source-url-base",
+            "https://example.invalid/base/",
+            "--license",
+            "MIT",
+            "--redistributable",
+            "true",
+            "--purpose",
+            "test",
+        ]);
+        assert!(cmd_scan(&scan).is_ok());
+        let summary = verify_manifest(&manifest, &dir).expect("verify");
+        assert!(summary.is_ok());
+        assert_eq!(summary.total, 2);
+
+        // Import one more file from a TSV list.
+        std::fs::write(dir.join("three.epub"), b"epub").expect("write");
+        let list = dir.join("list.tsv");
+        std::fs::write(
+            &list,
+            "# comment\nthree.epub\thttps://example.invalid/three\tcat\tzh\n",
+        )
+        .expect("tsv");
+        let list_arg = list.to_string_lossy().into_owned();
+        let import = args(&[
+            "--manifest",
+            &manifest_arg,
+            "--root",
+            &root_arg,
+            "--list",
+            &list_arg,
+            "--source-id",
+            "imp",
+            "--license",
+            "MIT",
+            "--redistributable",
+            "true",
+            "--purpose",
+            "test",
+        ]);
+        assert!(cmd_import(&import).is_ok());
+        let summary = verify_manifest(&manifest, &dir).expect("verify after import");
+        assert!(summary.is_ok());
+        assert_eq!(summary.total, 3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

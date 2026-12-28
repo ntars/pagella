@@ -39,3 +39,34 @@ impl fmt::Display for PdfError {
 }
 
 impl std::error::Error for PdfError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_variant_has_a_message() {
+        let cases = [
+            (PdfError::UnexpectedEof, "unexpected end"),
+            (PdfError::Syntax("bad".to_owned()), "PDF syntax error: bad"),
+            (
+                PdfError::Unsupported("x".to_owned()),
+                "unsupported PDF feature: x",
+            ),
+            (PdfError::Encrypted, "encrypted PDF requires a password"),
+            (PdfError::InvalidPassword, "incorrect PDF password"),
+            (
+                PdfError::NotFound("obj".to_owned()),
+                "PDF object not found: obj",
+            ),
+            (
+                PdfError::Filter("flate".to_owned()),
+                "PDF stream filter error: flate",
+            ),
+            (PdfError::Io("disk".to_owned()), "PDF I/O error: disk"),
+        ];
+        for (error, expected) in cases {
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+}

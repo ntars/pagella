@@ -108,6 +108,9 @@ impl SourceFormat {
             "et" => Self::Et,
             "dps" => Self::Dps,
             "uof" => Self::Uof,
+            "ceb" => Self::Ceb,
+            "cebx" => Self::Cebx,
+            "sep" => Self::Sep,
             "md" => Self::Md,
             "html" | "xhtml" => Self::Html,
             "txt" => Self::Txt,
@@ -183,6 +186,44 @@ mod tests {
             SourceFormat::Unknown
         );
         assert_eq!(SourceFormat::Pdf.label(), "pdf");
+    }
+
+    #[test]
+    fn every_format_label_maps_back_from_extension() {
+        let formats = [
+            SourceFormat::Docx,
+            SourceFormat::Xlsx,
+            SourceFormat::Xls,
+            SourceFormat::Doc,
+            SourceFormat::Ppt,
+            SourceFormat::Pptx,
+            SourceFormat::Pdf,
+            SourceFormat::Ofd,
+            SourceFormat::Epub,
+            SourceFormat::Caj,
+            SourceFormat::Kdh,
+            SourceFormat::Wps,
+            SourceFormat::Et,
+            SourceFormat::Dps,
+            SourceFormat::Uof,
+            SourceFormat::Ceb,
+            SourceFormat::Cebx,
+            SourceFormat::Sep,
+            SourceFormat::Md,
+            SourceFormat::Html,
+            SourceFormat::Txt,
+            SourceFormat::Json,
+        ];
+        for format in formats {
+            assert_eq!(
+                SourceFormat::from_extension(format.label()),
+                format,
+                "label {} did not round-trip",
+                format.label()
+            );
+        }
+        assert_eq!(SourceFormat::from_extension("XHTML"), SourceFormat::Html);
+        assert_eq!(SourceFormat::default(), SourceFormat::Unknown);
     }
 
     #[test]
