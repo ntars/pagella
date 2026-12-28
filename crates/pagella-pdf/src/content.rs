@@ -3082,7 +3082,6 @@ mod metrics_operator_tests {
         );
         pdf
     }
-
     #[test]
     fn interprets_d0_d1_and_state_noops() {
         let document = Document::open(metrics_pdf()).expect("open pdf");
@@ -3092,5 +3091,91 @@ mod metrics_operator_tests {
         assert_eq!(device.metrics.len(), 2);
         assert_eq!(device.metrics[0], (250.0, [0.0; 4]));
         assert_eq!(device.metrics[1], (500.0, [10.0, 0.0, 490.0, 700.0]));
+    }
+}
+#[cfg(test)]
+mod content_helpers_tests {
+    use super::*;
+    use crate::object::Object;
+
+    #[test]
+    fn operand_stack_helpers_take_and_pop() {
+        let operands = vec![
+            Object::Integer(1),
+            Object::Real(2.5),
+            Object::Integer(3),
+            Object::Integer(4),
+        ];
+        assert_eq!(
+            take_numbers(&operands, 2).expect("take two"),
+            vec![3.0, 4.0]
+        );
+        assert!(take_numbers(&operands, 5).is_none());
+
+        let mut stack = operands.clone();
+        assert_eq!(pop_number(&mut stack).expect("pop number"), 4.0);
+        assert_eq!(pop_number(&mut stack).expect("pop number"), 3.0);
+        assert_eq!(pop_number(&mut stack).expect("pop number"), 2.5);
+        assert_eq!(pop_number(&mut stack).expect("pop number"), 1.0);
+        assert!(pop_number(&mut stack).is_none());
+    }
+
+    #[test]
+    fn set_color_components_by_kind() {
+        assert_eq!(
+            set_color_components(ColorSpaceKind::Gray, &[0.5]).expect("gray"),
+            Color::Gray(0.5)
+        );
+        assert_eq!(
+            set_color_components(ColorSpaceKind::Rgb, &[0.1, 0.2, 0.3]).expect("rgb"),
+            Color::Rgb(0.1, 0.2, 0.3)
+        );
+        assert_eq!(
+            set_color_components(ColorSpaceKind::Cmyk, &[0.1, 0.2, 0.3, 0.4]).expect("cmyk"),
+            Color::Cmyk(0.1, 0.2, 0.3, 0.4)
+        );
+        assert!(set_color_components(ColorSpaceKind::Pattern, &[1.0]).is_none());
+        assert!(set_color_components(ColorSpaceKind::Rgb, &[0.1, 0.2]).is_none());
+
+        assert_eq!(color_from_components(&[0.7]), Some(Color::Gray(0.7)));
+        assert_eq!(
+            color_from_components(&[0.1, 0.2, 0.3]),
+            Some(Color::Rgb(0.1, 0.2, 0.3))
+        );
+        assert_eq!(
+            color_from_components(&[0.1, 0.2, 0.3, 0.4]),
+            Some(Color::Cmyk(0.1, 0.2, 0.3, 0.4))
+        );
+        assert!(color_from_components(&[]).is_none());
+        assert!(color_from_components(&[0.1, 0.2]).is_none());
+        assert!(color_from_components(&[0.1, 0.2, 0.3, 0.4, 0.5]).is_none());
+    }
+
+    #[test]
+    fn color_space_kind_from_name() {
+        assert_eq!(color_space_kind("DeviceGray"), ColorSpaceKind::Gray);
+        assert_eq!(color_space_kind("G"), ColorSpaceKind::Gray);
+        assert_eq!(color_space_kind("CalGray"), ColorSpaceKind::Gray);
+        assert_eq!(color_space_kind("DeviceRGB"), ColorSpaceKind::Rgb);
+        assert_eq!(color_space_kind("RGB"), ColorSpaceKind::Rgb);
+        assert_eq!(color_space_kind("CalRGB"), ColorSpaceKind::Rgb);
+        assert_eq!(color_space_kind("DeviceCMYK"), ColorSpaceKind::Cmyk);
+        assert_eq!(color_space_kind("CMYK"), ColorSpaceKind::Cmyk);
+        assert_eq!(color_space_kind("Pattern"), ColorSpaceKind::Pattern);
+        assert_eq!(color_space_kind("ICCBased"), ColorSpaceKind::Other);
+    }
+
+    #[test]
+    fn cubic_point_interpolates() {
+        let p0 = (0.0, 0.0);
+        let p1 = (10.0, 0.0);
+        let p2 = (10.0, 10.0);
+        let p3 = (0.0, 10.0);
+        assert_eq!(cubic_point([p0, p1, p2, p3], 0.0), p0);
+        assert_eq!(cubic_point([p0, p1, p2, p3], 1.0), p3);
+        let mid = cubic_point([p0, p1, p2, p3], 0.5);
+        // Cubic Bézier at t=0.5 for this symmetric curve is (7.5, 5.0).
+        assert!((mid.0 - 7.5).abs() < 1e-9, "{mid:?}");
+        assert!((mid.1 - 5.0).abs() < 1e-9, "{mid:?}");
     }
 }
