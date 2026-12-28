@@ -3179,3 +3179,57 @@ mod content_helpers_tests {
         assert!((mid.1 - 5.0).abs() < 1e-9, "{mid:?}");
     }
 }
+
+#[cfg(test)]
+mod content_interpret_tests {
+    use super::*;
+
+    #[derive(Default, Clone)]
+    struct RunCollector {
+        runs: Vec<(String, f64, Vec<u8>)>,
+    }
+
+    impl Device for RunCollector {
+        fn fill_path(&mut self, _p: &Path, _r: FillRule, _c: Color, _t: &Matrix) {}
+        fn stroke_path(&mut self, _p: &Path, _s: &StrokeStyle, _c: Color, _t: &Matrix) {}
+        fn clip_path(&mut self, _p: &Path, _r: FillRule, _t: &Matrix) {}
+        fn draw_image(&mut self, _i: &Image, _t: &Matrix, _c: Color) {}
+        fn draw_text(&mut self, run: &TextRun) {
+            self.runs
+                .push((run.font_name.clone(), run.font_size, run.bytes.clone()));
+        }
+    }
+
+    fn text_page() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /Widths [200 200 200] >>\nendobj\n5 0 obj\n<< /Length 20 >>\nstream\nBT /F1 12 Tf 1 0 TD (Hi) Tj ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("document")
+    }
+
+    #[test]
+    fn interpret_page_collects_single_text_run() {
+        let document = text_page();
+        let pages = document.pages().expect("pages");
+        let mut device = RunCollector::default();
+        interpret_page(&document, &pages[0], &mut device).expect("interpret");
+        assert_eq!(device.runs.len(), 1);
+        assert_eq!(device.runs[0].0, "F1");
+        assert_eq!(device.runs[0].1, 12.0);
+        assert_eq!(device.runs[0].2, b"Hi" as &[u8]);
+    }
+
+    #[test]
+    fn interpret_tj_array_collects_text_runs() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /Widths [200 200 200] >>\nendobj\n5 0 obj\n<< /Length 30 >>\nstream\nBT /F1 10 Tf [(AB) 5 (CD)] TJ ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let document = Document::open(pdf.to_vec()).expect("document");
+        let pages = document.pages().expect("pages");
+        let mut device = RunCollector::default();
+        interpret_page(&document, &pages[0], &mut device).expect("interpret");
+        assert!(!device.runs.is_empty());
+        let combined: Vec<u8> = device
+            .runs
+            .iter()
+            .flat_map(|r| r.2.iter().copied())
+            .collect();
+        assert_eq!(combined, b"ABCD" as &[u8]);
+    }
+}

@@ -1756,3 +1756,127 @@ mod calculator_tests {
         assert!(shading.color_at(0.5).is_none());
     }
 }
+
+#[cfg(test)]
+mod geom_helper_tests {
+    use super::*;
+
+    #[test]
+    fn matrix_identity_and_rotate() {
+        let m = Matrix::identity();
+        assert_eq!(m, Matrix::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0));
+        let r = Matrix::rotate(std::f64::consts::FRAC_PI_2);
+        assert!((r.a - 0.0).abs() < 1e-9);
+        assert!((r.b - 1.0).abs() < 1e-9);
+        assert!((r.c - (-1.0)).abs() < 1e-9);
+        assert!((r.d - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn matrix_multiply_and_apply() {
+        let t = Matrix::translate(10.0, 20.0);
+        let s = Matrix::scale(2.0, 3.0);
+        let m = t.multiply(&s);
+        // multiply applies self (translate) first, then other (scale)
+        assert!((m.a - 2.0).abs() < 1e-9);
+        assert!((m.d - 3.0).abs() < 1e-9);
+        assert!((m.e - 20.0).abs() < 1e-9);
+        assert!((m.f - 60.0).abs() < 1e-9);
+        let (x, y) = m.apply(1.0, 1.0);
+        assert!((x - 22.0).abs() < 1e-9);
+        assert!((y - 63.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn matrix_determinant() {
+        let m = Matrix::new(2.0, 0.0, 0.0, 3.0, 0.0, 0.0);
+        assert!((m.determinant() - 6.0).abs() < 1e-9);
+        let singular = Matrix::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        assert!((singular.determinant() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn path_builder() {
+        let mut path = Path::new();
+        assert!(path.is_empty());
+        path.move_to(10.0, 20.0);
+        path.line_to(30.0, 40.0);
+        path.curve_to((50.0, 50.0), (60.0, 60.0), (70.0, 70.0));
+        path.close();
+        assert!(!path.is_empty());
+    }
+
+    #[test]
+    fn color_to_rgb_variants() {
+        let gray = Color::Gray(0.5);
+        assert_eq!(gray.to_rgb(), (0.5, 0.5, 0.5));
+        let rgb = Color::Rgb(0.1, 0.2, 0.3);
+        assert_eq!(rgb.to_rgb(), (0.1, 0.2, 0.3));
+        let cmyk = Color::Cmyk(0.0, 0.0, 0.0, 1.0);
+        assert_eq!(cmyk.to_rgb(), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn color_space_components() {
+        assert_eq!(ColorSpace::DeviceGray.components(), 1);
+        assert_eq!(ColorSpace::DeviceRgb.components(), 3);
+        assert_eq!(ColorSpace::DeviceCmyk.components(), 4);
+    }
+
+    #[test]
+    fn function_eval_exponential() {
+        let function = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0, 0.0],
+            c1: vec![1.0, 1.0],
+            exponent: 2.0,
+        };
+        let outputs = function.eval_inputs(&[0.5]);
+        assert_eq!(outputs.len(), 2);
+        assert!((outputs[0] - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn function_eval_sampled() {
+        let function = Function::Sampled {
+            domain: vec![0.0, 1.0],
+            range: vec![0.0, 1.0, 0.0, 1.0],
+            size: vec![2, 2],
+            bits: 8,
+            encode: vec![0.0, 1.0, 0.0, 1.0],
+            decode: vec![0.0, 1.0, 0.0, 1.0],
+            samples: vec![0, 128, 128, 255],
+        };
+        let outputs = function.eval_inputs(&[0.5, 0.5]);
+        assert_eq!(outputs.len(), 2);
+    }
+
+    #[test]
+    fn function_eval_calculator() {
+        let function = Function::Calculator {
+            domain: vec![0.0, 1.0],
+            range: vec![0.0, 1.0],
+            program: vec![
+                CalcOp::Number(1.0),
+                CalcOp::Operator("dup".to_owned()),
+                CalcOp::Operator("mul".to_owned()),
+            ],
+        };
+        let outputs = function.eval_inputs(&[0.5]);
+        assert_eq!(outputs.len(), 1);
+        // Stack: [0.5, 1.0] -> dup: [0.5, 1.0, 1.0] -> mul: [0.5, 1.0]
+        assert!((outputs[0] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn function_outputs_to_color() {
+        let color = Function::outputs_to_color(&[0.5]);
+        assert!(matches!(color, Color::Gray(_)));
+        let color = Function::outputs_to_color(&[0.1, 0.2, 0.3]);
+        assert!(matches!(color, Color::Rgb(_, _, _)));
+        let color = Function::outputs_to_color(&[0.1, 0.2, 0.3, 0.4]);
+        assert!(matches!(color, Color::Cmyk(_, _, _, _)));
+        let color = Function::outputs_to_color(&[]);
+        assert!(matches!(color, Color::Gray(0.0)));
+    }
+}

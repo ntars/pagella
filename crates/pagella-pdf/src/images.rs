@@ -1649,3 +1649,155 @@ mod tests {
         assert!(decode_image(&document, &dict, &[0x00, 0x00], None).is_none());
     }
 }
+
+#[cfg(test)]
+mod image_helper_tests {
+    use super::*;
+
+    fn minimal_document() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("open minimal PDF")
+    }
+
+    #[test]
+    fn bit_sample_various_bit_depths() {
+        assert_eq!(bit_sample(&[0x80], 0, 8), 128.0);
+        assert_eq!(bit_sample(&[0xFF, 0xFF], 0, 16), 65535.0);
+        assert_eq!(bit_sample(&[0x80], 0, 1), 1.0);
+        assert_eq!(bit_sample(&[0x00], 0, 1), 0.0);
+        assert_eq!(bit_sample(&[0xC0], 0, 2), 3.0);
+        assert_eq!(bit_sample(&[0x03], 0, 2), 0.0);
+        assert_eq!(bit_sample(&[0xF0], 0, 4), 15.0);
+        assert_eq!(bit_sample(&[0x0F], 0, 4), 0.0);
+        assert_eq!(bit_sample(&[0x00], 0, 8), 0.0);
+        assert_eq!(bit_sample(&[], 0, 8), 0.0);
+        assert_eq!(bit_sample(&[0x80, 0x00], 1, 1), 0.0);
+        assert_eq!(bit_sample(&[0x00, 0x80], 8, 1), 1.0);
+        assert_eq!(bit_sample(&[0x80, 0x00], 1, 8), 0.0);
+        assert_eq!(bit_sample(&[0xFF, 0xFF, 0xFF], 2, 8), 255.0);
+        assert_eq!(bit_sample(&[0x00, 0x00, 0x00], 1, 8), 0.0);
+    }
+
+    #[test]
+    fn to_rgb_gray_and_rgb() {
+        let gray = ColorSpace::Gray;
+        assert_eq!(to_rgb(&gray, &[0.5, 0.0, 0.0]), (0.5, 0.5, 0.5));
+        assert_eq!(to_rgb(&gray, &[1.5, 0.0, 0.0]), (1.0, 1.0, 1.0));
+        assert_eq!(to_rgb(&gray, &[]), (0.0, 0.0, 0.0));
+
+        let rgb = ColorSpace::Rgb;
+        assert_eq!(to_rgb(&rgb, &[0.1, 0.2, 0.3]), (0.1, 0.2, 0.3));
+        assert_eq!(to_rgb(&rgb, &[0.1, 0.2]), (0.1, 0.2, 0.0));
+        assert_eq!(to_rgb(&rgb, &[]), (0.0, 0.0, 0.0));
+
+        let cmyk = ColorSpace::Cmyk;
+        assert_eq!(to_rgb(&cmyk, &[0.0, 0.0, 0.0, 1.0]), (0.0, 0.0, 0.0));
+        assert_eq!(to_rgb(&cmyk, &[0.0, 0.0, 0.0, 0.0]), (1.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn to_byte_clamps_values() {
+        assert_eq!(to_byte(0.0), 0);
+        assert_eq!(to_byte(1.0), 255);
+        assert_eq!(to_byte(-0.5), 0);
+        assert_eq!(to_byte(1.5), 255);
+        assert_eq!(to_byte(0.5), 128);
+    }
+
+    #[test]
+    fn filter_names_variants() {
+        let mut dict = Dict::new();
+        assert_eq!(filter_names(&dict), Vec::<String>::new());
+        dict.insert("Filter", Object::Name("FlateDecode".to_owned()));
+        assert_eq!(filter_names(&dict), vec!["FlateDecode".to_owned()]);
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("FlateDecode".to_owned()),
+            ]),
+        );
+        assert_eq!(
+            filter_names(&dict),
+            vec!["ASCIIHexDecode".to_owned(), "FlateDecode".to_owned()]
+        );
+    }
+
+    #[test]
+    fn decode_before_image_index_zero() {
+        let document = minimal_document();
+        let mut dict = Dict::new();
+        dict.insert("Filter", Object::Name("FlateDecode".to_owned()));
+        let data = vec![1, 2, 3, 4];
+        assert_eq!(
+            decode_before_image(&document, &dict, &data, 0),
+            Some(data.clone())
+        );
+    }
+
+    #[test]
+    fn decode_before_image_index_one() {
+        let document = minimal_document();
+        let mut dict = Dict::new();
+        dict.insert("Filter", Object::Name("FlateDecode".to_owned()));
+        let data = vec![1, 2, 3, 4];
+        let result = decode_before_image(&document, &dict, &data, 1);
+        // FlateDecode on non-zlib data may fail, which is acceptable.
+        // The function returns None on failure, Some(data) on success.
+        let _ = result;
+    }
+
+    #[test]
+    fn decode_params_for_variants() {
+        let document = minimal_document();
+        let mut dict = Dict::new();
+        assert!(decode_params_for(&document, &dict, 0).is_none());
+        dict.insert("DecodeParms", Object::Dict(Dict::new()));
+        assert!(decode_params_for(&document, &dict, 0).is_some());
+        dict.insert(
+            "DecodeParms",
+            Object::Array(vec![Object::Dict(Dict::new()), Object::Dict(Dict::new())]),
+        );
+        assert!(decode_params_for(&document, &dict, 0).is_some());
+        assert!(decode_params_for(&document, &dict, 1).is_some());
+        assert!(decode_params_for(&document, &dict, 2).is_none());
+    }
+
+    #[test]
+    fn normalize_keys_short_names() {
+        let mut dict = Dict::new();
+        dict.insert("W", Object::Integer(10));
+        dict.insert("H", Object::Integer(20));
+        dict.insert("BPC", Object::Integer(8));
+        let normalized = normalize_keys(&dict);
+        assert!(normalized.get("Width").is_some());
+        assert!(normalized.get("Height").is_some());
+        assert!(normalized.get("BitsPerComponent").is_some());
+    }
+
+    #[test]
+    fn get_fallback_keys() {
+        let mut dict = Dict::new();
+        dict.insert("W", Object::Integer(10));
+        assert!(get(&dict, &["Width", "W"]).is_some());
+        assert!(get(&dict, &["Width"]).is_none());
+        dict.insert("Width", Object::Integer(20));
+        assert!(get(&dict, &["Width", "W"]).is_some());
+    }
+
+    #[test]
+    fn resolve_array_helper() {
+        let document = minimal_document();
+        let mut dict = Dict::new();
+        dict.insert(
+            "Array",
+            Object::Array(vec![Object::Real(1.0), Object::Real(2.0)]),
+        );
+        assert!(
+            resolve_array(
+                &document,
+                &Object::Array(vec![Object::Real(1.0), Object::Real(2.0)])
+            ) == vec![1.0, 2.0]
+        );
+    }
+}

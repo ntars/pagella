@@ -1316,3 +1316,135 @@ mod tests {
         assert_eq!(font.unicode_for_code(b'B' as u32), Some('B'));
     }
 }
+
+#[cfg(test)]
+mod font_helper_tests {
+    use super::*;
+
+    #[test]
+    fn simple_font_helpers() {
+        let mut font = Font {
+            base_encoding: Some("WinAnsiEncoding".to_owned()),
+            default_width: 500.0,
+            ..Font::default()
+        };
+        font.widths.insert(65, 600.0);
+        font.to_unicode.insert(65, "A".to_owned());
+        assert_eq!(font.width(65), 600.0);
+        assert_eq!(font.width(66), 500.0);
+        assert_eq!(font.unicode(65), Some("A"));
+        assert_eq!(font.unicode(66), None);
+        assert_eq!(font.unicode_for_code(65), Some('A'));
+        assert_eq!(font.unicode_for_code(b'B' as u32), Some('B'));
+        assert_eq!(font.glyph_name_for_code(32), Some("space".to_owned()));
+        assert!(!font.is_vertical());
+        assert_eq!(font.vertical_metrics(65), (0.0, 300.0, 0.0));
+        assert_eq!(standard_encoding_name(32), Some("space".to_owned()));
+        assert_eq!(standard_encoding_name(0x43), Some("C".to_owned()));
+        assert_eq!(standard_encoding_name(0xC9), Some("Eacute".to_owned()));
+        assert_eq!(
+            base_glyph_name("MacRomanEncoding", 65),
+            Some("A".to_owned())
+        );
+        assert_eq!(base_glyph_name("UnknownEncoding", 65), Some("A".to_owned()));
+        assert_eq!(ascii_glyph_name(65), None);
+        assert_eq!(win_ansi_glyph_name(0x80), Some("Euro"));
+        assert_eq!(win_ansi_char(0xC9), Some('\u{00c9}'));
+        let cid = Font {
+            is_cid: true,
+            default_width: 1000.0,
+            ..Font::default()
+        };
+        assert!(cid.width(0x4e2d) == 1000.0);
+    }
+
+    #[test]
+    fn simple_font_from_dict_parses_differences_and_widths() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 32 /Widths [100 200 300] /Encoding 6 0 R >>\nendobj\n6 0 obj\n<< /BaseEncoding /WinAnsiEncoding /Differences [32 /bullet] >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let document = Document::open(pdf.to_vec()).expect("document");
+        let object = document.get_object(4).unwrap();
+        let dict = match object {
+            Object::Dict(d) => d,
+            _ => panic!("expected dict"),
+        };
+        let font = Font::from_dict(&document, &dict);
+        assert_eq!(font.width(32), 100.0);
+        assert_eq!(font.width(33), 200.0);
+        assert_eq!(font.width(34), 300.0);
+        assert_eq!(font.width(35), 500.0);
+        assert_eq!(font.glyph_name_for_code(32), Some("bullet".to_owned()));
+    }
+
+    #[test]
+    fn type0_font_from_dict_parses_cid_metrics() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /NotoSans /Encoding /Identity-V /DescendantFonts [5 0 R] >>\nendobj\n5 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /NotoSans /DW 700 /DW2 [800 -700] /W [1 1 800 2 2 900] /W2 [1 1 -800 2 2 -900] /CIDToGIDMap /Identity /FontDescriptor 6 0 R >>\nendobj\n6 0 obj\n<< /Type /FontDescriptor /FontName /NotoSans >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let document = Document::open(pdf.to_vec()).expect("document");
+        let object = document.get_object(4).unwrap();
+        let dict = match object {
+            Object::Dict(d) => d,
+            _ => panic!("expected dict"),
+        };
+        let font = Font::from_dict(&document, &dict);
+        assert!(font.is_cid);
+        assert!(font.is_vertical());
+        assert_eq!(font.default_width, 700.0);
+        assert_eq!(font.width(1), 800.0);
+        assert_eq!(font.width(2), 900.0);
+        assert_eq!(font.width(3), 700.0);
+        assert!(font.cid_to_gid.is_none());
+    }
+
+    #[test]
+    fn type3_font_from_dict_parses_matrix_and_char_procs() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /Type3 /BaseFont /Custom /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> /Resources << /ProcSet [] >> >>\nendobj\n7 0 obj\n<< /Length 4 >>\nstream\n BT ET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let document = Document::open(pdf.to_vec()).expect("document");
+        let object = document.get_object(4).unwrap();
+        let dict = match object {
+            Object::Dict(d) => d,
+            _ => panic!("expected dict"),
+        };
+        let font = Font::from_dict(&document, &dict);
+        assert!(font.font_matrix.is_some());
+        assert!(font.char_procs.contains_key("a"));
+        assert!(font.resources.is_some());
+    }
+
+    #[test]
+    fn font_descriptor_program_loading() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Test /FontDescriptor 5 0 R >>\nendobj\n5 0 obj\n<< /Type /FontDescriptor /FontName /Test /FontFile 6 0 R /FontFile2 7 0 R /FontFile3 8 0 R >>\nendobj\n6 0 obj\n<< /Length 1 >>\nstream\nX\nendstream\nendobj\n7 0 obj\n<< /Length 1 >>\nstream\nY\nendstream\nendobj\n8 0 obj\n<< /Length 1 /Subtype /OpenType >>\nstream\nZ\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n".to_vec();
+        let document = Document::open(pdf).expect("document");
+        let object = document.get_object(4).unwrap();
+        let dict = match object {
+            Object::Dict(d) => d,
+            _ => panic!("expected dict"),
+        };
+        let font = Font::from_dict(&document, &dict);
+        // FontFile2 wins over FontFile and FontFile3.
+        assert_eq!(font.program.as_deref().unwrap(), &b"Y".to_vec());
+        assert!(matches!(font.program_kind, Some(ProgramKind::TrueType)));
+
+        // Only FontFile3.
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Test /FontDescriptor 5 0 R >>\nendobj\n5 0 obj\n<< /Type /FontDescriptor /FontName /Test /FontFile3 8 0 R >>\nendobj\n8 0 obj\n<< /Length 1 /Subtype /OpenType >>\nstream\nZ\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let document = Document::open(pdf.to_vec()).expect("document");
+        let object = document.get_object(4).unwrap();
+        let dict = match object {
+            Object::Dict(d) => d,
+            _ => panic!("expected dict"),
+        };
+        let font = Font::from_dict(&document, &dict);
+        assert_eq!(font.program.as_deref().unwrap(), &b"Z".to_vec());
+        assert!(matches!(font.program_kind, Some(ProgramKind::OpenType)));
+
+        // Only FontFile.
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> >>\nendobj\n4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Test /FontDescriptor 5 0 R >>\nendobj\n5 0 obj\n<< /Type /FontDescriptor /FontName /Test /FontFile 6 0 R >>\nendobj\n6 0 obj\n<< /Length 1 >>\nstream\nX\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let document = Document::open(pdf.to_vec()).expect("document");
+        let object = document.get_object(4).unwrap();
+        let dict = match object {
+            Object::Dict(d) => d,
+            _ => panic!("expected dict"),
+        };
+        let font = Font::from_dict(&document, &dict);
+        assert_eq!(font.program.as_deref().unwrap(), &b"X".to_vec());
+        assert!(matches!(font.program_kind, Some(ProgramKind::Type1)));
+    }
+}

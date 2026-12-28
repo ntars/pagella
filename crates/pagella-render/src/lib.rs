@@ -1253,3 +1253,82 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod render_helper_tests {
+    use super::*;
+    use pagella_pdf::geom::{Color, ColorSpace, Matrix};
+
+    #[test]
+    fn invert_matrix_variants() {
+        let identity = Matrix::identity();
+        let inv = invert_matrix(&identity).expect("invert identity");
+        assert!((inv.a - 1.0).abs() < 1e-9);
+        assert!((inv.d - 1.0).abs() < 1e-9);
+
+        let scale = Matrix::scale(2.0, 4.0);
+        let inv = invert_matrix(&scale).expect("invert scale");
+        assert!((inv.a - 0.5).abs() < 1e-9);
+        assert!((inv.d - 0.25).abs() < 1e-9);
+
+        let translate = Matrix::translate(10.0, 20.0);
+        let inv = invert_matrix(&translate).expect("invert translate");
+        assert!((inv.e - (-10.0)).abs() < 1e-9);
+        assert!((inv.f - (-20.0)).abs() < 1e-9);
+
+        let rotation = Matrix::rotate(0.5);
+        let inv = invert_matrix(&rotation).expect("invert rotation");
+        let composed = rotation.multiply(&inv);
+        assert!((composed.a - 1.0).abs() < 1e-9);
+        assert!((composed.d - 1.0).abs() < 1e-9);
+        assert!(composed.e.abs() < 1e-9);
+        assert!(composed.f.abs() < 1e-9);
+
+        let singular = Matrix::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        assert!(invert_matrix(&singular).is_none());
+    }
+
+    #[test]
+    fn color_to_rgb_conversion() {
+        let gray = Color::Gray(0.5);
+        assert_eq!(gray.to_rgb(), (0.5, 0.5, 0.5));
+        let rgb = Color::Rgb(0.1, 0.2, 0.3);
+        assert_eq!(rgb.to_rgb(), (0.1, 0.2, 0.3));
+        let cmyk = Color::Cmyk(1.0, 0.0, 0.0, 0.0);
+        assert_eq!(cmyk.to_rgb(), (0.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn color_space_components() {
+        assert_eq!(ColorSpace::DeviceGray.components(), 1);
+        assert_eq!(ColorSpace::DeviceRgb.components(), 3);
+        assert_eq!(ColorSpace::DeviceCmyk.components(), 4);
+    }
+
+    #[test]
+    fn shading_parameter_clamping() {
+        let function = pagella_pdf::geom::Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let mut shading = Shading {
+            kind: ShadingKind::Axial {
+                start: [0.0, 0.0],
+                end: [100.0, 0.0],
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: Some(function.clone()),
+            color_space: ColorSpace::DeviceGray,
+        };
+        assert!(shading.color_at(-1.0).is_none());
+        assert!(shading.color_at(2.0).is_none());
+        assert!(shading.color_at(0.5).is_some());
+
+        shading.extend = [true, true];
+        assert!(shading.color_at(-1.0).is_some());
+        assert!(shading.color_at(2.0).is_some());
+    }
+}
