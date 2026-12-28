@@ -1622,4 +1622,137 @@ mod calculator_tests {
         };
         assert!(r > 0.99 && g > 0.99 && b > 0.99, "{r} {g} {b}");
     }
+    #[test]
+    fn matrix_transforms_apply_multiply_and_determinant() {
+        assert_eq!(Matrix::identity().apply(3.0, 4.0), (3.0, 4.0));
+        assert_eq!(Matrix::translate(10.0, 20.0).apply(1.0, 2.0), (11.0, 22.0));
+        assert_eq!(Matrix::scale(2.0, 3.0).apply(4.0, 5.0), (8.0, 15.0));
+        let (x, y) = Matrix::rotate(std::f64::consts::FRAC_PI_2).apply(1.0, 0.0);
+        assert!(x.abs() < 1e-9 && (y - 1.0).abs() < 1e-9, "{x} {y}");
+
+        // The product applies `self` then `other` in this representation.
+        let composed = Matrix::translate(5.0, 0.0).multiply(&Matrix::scale(2.0, 2.0));
+        assert_eq!(composed.apply(1.0, 1.0), (12.0, 2.0));
+        assert_eq!(composed.determinant(), 4.0);
+        assert_eq!(Matrix::identity().determinant(), 1.0);
+        let singular = Matrix::new(1.0, 2.0, 2.0, 4.0, 0.0, 0.0);
+        assert_eq!(singular.determinant(), 0.0);
+    }
+
+    #[test]
+    fn colors_and_paths_behave_as_expected() {
+        assert_eq!(Color::Gray(0.25).to_rgb(), (0.25, 0.25, 0.25));
+        assert_eq!(Color::Rgb(0.1, 0.2, 0.3).to_rgb(), (0.1, 0.2, 0.3));
+        let (r, g, b) = Color::Cmyk(1.0, 0.0, 0.0, 0.0).to_rgb();
+        assert_eq!((r, g, b), (0.0, 1.0, 1.0));
+        let (r, g, b) = Color::Cmyk(0.0, 0.0, 0.0, 1.0).to_rgb();
+        assert_eq!((r, g, b), (0.0, 0.0, 0.0));
+
+        let mut path = Path::new();
+        assert!(path.is_empty());
+        // line_to without a subpath starts one.
+        path.line_to(1.0, 2.0);
+        assert_eq!(path.subpaths[0].start, (1.0, 2.0));
+        path.move_to(0.0, 0.0);
+        path.line_to(10.0, 0.0);
+        path.curve_to((1.0, 1.0), (2.0, 2.0), (3.0, 3.0));
+        path.close();
+        let subpath = path.subpaths.last().expect("subpath");
+        assert!(subpath.closed);
+        assert_eq!(subpath.segments.len(), 2);
+        assert_eq!(subpath.segments[0], Segment::Line(10.0, 0.0));
+        // curve_to without a subpath starts one at the endpoint.
+        let mut only_curve = Path::new();
+        only_curve.curve_to((1.0, 1.0), (2.0, 2.0), (4.0, 5.0));
+        assert_eq!(only_curve.subpaths[0].start, (4.0, 5.0));
+        only_curve.close();
+        assert!(only_curve.subpaths[0].closed);
+    }
+
+    #[test]
+    fn exponential_and_stitching_functions_interpolate() {
+        let linear = Function::Exponential {
+            domain: [0.0, 2.0],
+            c0: vec![0.0, 1.0],
+            c1: vec![1.0, 3.0],
+            exponent: 1.0,
+        };
+        let mid = linear.eval(1.0);
+        assert!(
+            (mid[0] - 0.5).abs() < 1e-9 && (mid[1] - 2.0).abs() < 1e-9,
+            "{mid:?}"
+        );
+        // Out-of-domain inputs clamp to the domain ends.
+        assert_eq!(linear.eval(-5.0), vec![0.0, 1.0]);
+        assert_eq!(linear.eval(50.0), vec![1.0, 3.0]);
+        let squared = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 2.0,
+        };
+        assert!((squared.eval(0.5)[0] - 0.25).abs() < 1e-9);
+        assert_eq!(Function::outputs_to_color(&[0.5]), Color::Gray(0.5));
+        assert_eq!(
+            Function::outputs_to_color(&[0.1, 0.2, 0.3]),
+            Color::Rgb(0.1, 0.2, 0.3)
+        );
+        assert_eq!(
+            Function::outputs_to_color(&[0.1, 0.2, 0.3, 0.4]),
+            Color::Cmyk(0.1, 0.2, 0.3, 0.4)
+        );
+
+        let stitched = Function::Stitching {
+            domain: [0.0, 1.0],
+            functions: vec![
+                Function::Exponential {
+                    domain: [0.0, 1.0],
+                    c0: vec![0.0],
+                    c1: vec![1.0],
+                    exponent: 1.0,
+                },
+                Function::Exponential {
+                    domain: [0.0, 1.0],
+                    c0: vec![1.0],
+                    c1: vec![0.0],
+                    exponent: 1.0,
+                },
+            ],
+            bounds: vec![0.5],
+            encode: vec![0.0, 1.0, 0.0, 1.0],
+        };
+        assert!((stitched.eval(0.25)[0] - 0.5).abs() < 1e-9);
+        assert!((stitched.eval(0.75)[0] - 0.5).abs() < 1e-9);
+        assert!((stitched.eval(0.0)[0]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn shading_color_at_honours_extend_flags() {
+        let function = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let mut shading = Shading {
+            kind: ShadingKind::Axial {
+                start: [0.0, 0.0],
+                end: [100.0, 0.0],
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: Some(function.clone()),
+            color_space: ColorSpace::DeviceGray,
+        };
+        assert!(shading.color_at(-1.0).is_none());
+        assert!(shading.color_at(2.0).is_none());
+        assert!(shading.color_at(0.5).is_some());
+
+        shading.extend = [true, true];
+        assert_eq!(shading.color_at(-1.0), Some(Color::Gray(0.0)));
+        assert_eq!(shading.color_at(9.0), Some(Color::Gray(1.0)));
+
+        shading.function = None;
+        assert!(shading.color_at(0.5).is_none());
+    }
 }
