@@ -681,4 +681,54 @@ mod tests {
             .count();
         assert!(dark > 50, "expected fallback glyph pixels, got {dark}");
     }
+    fn minimal_cff(num_glyphs: usize) -> Vec<u8> {
+        // CharStrings INDEX starts after header+Name+TopDICT+String+GlobalSubr.
+        let charstrings_offset = 4 + 6 + 11 + 2 + 2;
+        let mut cff = vec![1u8, 0, 4, 1];
+        // Name INDEX with one 1-byte name "A".
+        cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x02, b'A']);
+        // Top DICT INDEX holding: long-int charstrings_offset, operator 17.
+        let mut dict = vec![29u8];
+        dict.extend_from_slice(&(charstrings_offset as u32).to_be_bytes());
+        dict.push(17);
+        cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, (dict.len() + 1) as u8]);
+        cff.extend_from_slice(&dict);
+        // Empty String INDEX and Global Subr INDEX.
+        cff.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        // CharStrings INDEX: num_glyphs entries of endchar (0x0e).
+        cff.extend_from_slice(&(num_glyphs as u16).to_be_bytes());
+        cff.push(1);
+        for index in 1..=num_glyphs + 1 {
+            cff.push(index as u8);
+        }
+        cff.extend(std::iter::repeat_n(0x0eu8, num_glyphs));
+        cff
+    }
+
+    #[test]
+    fn parses_minimal_cff_and_wraps_into_sfnt() {
+        let cff = minimal_cff(3);
+        assert_eq!(cff_num_glyphs(&cff), Some(3));
+        let sfnt = wrap_cff(&cff).expect("wrap cff");
+        assert_eq!(&sfnt[0..4], &[0x00, 0x01, 0x00, 0x00]);
+        let num_tables = u16::from_be_bytes([sfnt[4], sfnt[5]]);
+        assert!(
+            num_tables >= 7,
+            "expected OpenType tables, got {num_tables}"
+        );
+        // ttf-parser should accept the wrapped font.
+        assert!(ttf_parser::Face::parse(&sfnt, 0).is_ok());
+
+        // Zero glyphs still parses the CharStrings INDEX length.
+        let empty = minimal_cff(0);
+        assert_eq!(cff_num_glyphs(&empty), Some(0));
+    }
+
+    #[test]
+    fn sfnt_checksum_pads_odd_lengths() {
+        assert_eq!(checksum(&[0x00, 0x00, 0x00, 0x01]), 1);
+        assert_eq!(checksum(&[0x01, 0x00, 0x00, 0x00]), 0x0100_0000);
+        assert_eq!(checksum(&[0x01]), 0x0100_0000);
+        assert_eq!(checksum(&[]), 0);
+    }
 }
