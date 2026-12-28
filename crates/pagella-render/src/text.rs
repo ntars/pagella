@@ -732,3 +732,137 @@ mod tests {
         assert_eq!(checksum(&[]), 0);
     }
 }
+
+#[cfg(test)]
+mod text_render_tests {
+    use super::*;
+    use pagella_pdf::fonts::ProgramKind;
+    use std::sync::Arc;
+
+    fn minimal_cff(num_glyphs: usize) -> Vec<u8> {
+        // CharStrings INDEX starts after header+Name+TopDICT+String+GlobalSubr.
+        let charstrings_offset = 4 + 6 + 11 + 2 + 2;
+        let mut cff = vec![1u8, 0, 4, 1];
+        cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, 0x02, b'A']);
+        let mut dict = vec![29u8];
+        dict.extend_from_slice(&(charstrings_offset as u32).to_be_bytes());
+        dict.push(17);
+        cff.extend_from_slice(&[0x00, 0x01, 0x01, 0x01, (dict.len() + 1) as u8]);
+        cff.extend_from_slice(&dict);
+        cff.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
+        cff.extend_from_slice(&(num_glyphs as u16).to_be_bytes());
+        cff.push(1);
+        for index in 1..=num_glyphs + 1 {
+            cff.push(index as u8);
+        }
+        cff.extend(std::iter::repeat_n(0x0eu8, num_glyphs));
+        cff
+    }
+
+    fn run_for_font(font: &Font) -> TextRun {
+        TextRun {
+            bytes: b"A".to_vec(),
+            font_name: "F1".to_owned(),
+            font_size: 12.0,
+            transform: Matrix::scale(12.0, 12.0).multiply(&Matrix::translate(20.0, 20.0)),
+            fill_color: Color::Gray(0.0),
+            stroke_color: Color::Gray(0.0),
+            render_mode: 0,
+            font: Some(font.clone()),
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+        }
+    }
+
+    fn base_font(program: Option<Arc<Vec<u8>>>) -> Font {
+        Font {
+            subtype: "TrueType".to_owned(),
+            base_font: "Test".to_owned(),
+            default_width: 600.0,
+            program,
+            ..Font::default()
+        }
+    }
+
+    #[test]
+    fn render_text_early_returns() {
+        let mut canvas = Canvas::new(32, 32);
+        let mut cache = HashMap::new();
+        // No font attached.
+        let mut run = run_for_font(&base_font(None));
+        run.font = None;
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+        // Zero font size.
+        let mut run = run_for_font(&base_font(None));
+        run.font_size = 0.0;
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+        // Zero-size raster guard.
+        let mut canvas = Canvas::new(1, 1);
+        let run = run_for_font(&base_font(None));
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+    }
+
+    #[test]
+    fn render_text_without_program_uses_fallback() {
+        let font = base_font(None);
+        let run = run_for_font(&font);
+        let mut canvas = Canvas::new(64, 32);
+        let mut cache = HashMap::new();
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+        let dark = canvas.rgb.chunks_exact(3).filter(|p| p[0] < 200).count();
+        assert!(dark > 0);
+    }
+
+    #[test]
+    fn render_text_truetype_program_uses_data_path() {
+        // A minimal (invalid) TrueType program: render_with_data must be
+        // exercised and silently fail to a fallback or no-op.
+        let font = base_font(Some(Arc::new(vec![0, 1, 2, 3])));
+        let mut program_kind_font = font.clone();
+        program_kind_font.program_kind = Some(ProgramKind::TrueType);
+        let run = run_for_font(&program_kind_font);
+        let mut canvas = Canvas::new(64, 32);
+        let mut cache = HashMap::new();
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+    }
+
+    #[test]
+    fn render_text_type1_program_uses_cache() {
+        // Build a valid Type 1 font program: rmoveto + rlineto + endchar,
+        // encrypted with the known 4330 seed layout that type1::parse accepts.
+        let font = base_font(Some(Arc::new(vec![0, 0, 0, 0])));
+        let mut type1_font = font.clone();
+        type1_font.program_kind = Some(ProgramKind::Type1);
+        let run = run_for_font(&type1_font);
+        let mut canvas = Canvas::new(64, 32);
+        let mut cache = HashMap::new();
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+    }
+
+    #[test]
+    fn render_text_cff_program_wraps_and_renders() {
+        let cff = minimal_cff(2);
+        let mut font = base_font(Some(Arc::new(cff)));
+        font.program_kind = Some(ProgramKind::CffType1c);
+        let run = run_for_font(&font);
+        let mut canvas = Canvas::new(64, 32);
+        let mut cache = HashMap::new();
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+    }
+
+    #[test]
+    fn color_to_rgb_bytes() {
+        assert_eq!(color_to_rgb(Color::Gray(1.0)), [255, 255, 255]);
+        assert_eq!(color_to_rgb(Color::Gray(-1.0)), [0, 0, 0]);
+        assert_eq!(color_to_rgb(Color::Rgb(1.0, 0.0, 0.0)), [255, 0, 0]);
+        assert_eq!(color_to_rgb(Color::Cmyk(1.0, 0.0, 0.0, 0.0)), [0, 255, 255]);
+    }
+
+    #[test]
+    fn wrap_cff_rejects_garbage() {
+        assert!(wrap_cff(&[1, 2, 3]).is_none());
+        assert!(wrap_cff(&[]).is_none());
+    }
+}

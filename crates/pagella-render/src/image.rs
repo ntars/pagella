@@ -133,3 +133,254 @@ fn sample(image: &Image, u: f64, v: f64, fill: [u8; 3]) -> (u8, u8, u8, u8) {
         .map_or(255u8, |alpha| alpha[y * image.width + x]);
     (r, g, b, alpha)
 }
+
+#[cfg(test)]
+mod image_draw_tests {
+    use super::*;
+    use pagella_pdf::geom::{Color, Image, Matrix};
+
+    fn canvas_for(_image: &Image) -> Canvas {
+        Canvas::new(64, 64)
+    }
+
+    #[test]
+    fn draw_image_early_returns() {
+        let mut canvas = canvas_for(&Image {
+            width: 1,
+            height: 1,
+            rgb: vec![0, 0, 0],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        });
+        // Zero alpha
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &Image {
+                width: 1,
+                height: 1,
+                rgb: vec![0, 0, 0],
+                alpha: None,
+                is_mask: false,
+                interpolate: false,
+            },
+            &Matrix::identity(),
+            Color::Gray(0.0),
+            0.0,
+        );
+        // Zero dimensions
+        let mut canvas = canvas_for(&Image {
+            width: 0,
+            height: 1,
+            rgb: vec![],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        });
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &Image {
+                width: 0,
+                height: 1,
+                rgb: vec![],
+                alpha: None,
+                is_mask: false,
+                interpolate: false,
+            },
+            &Matrix::identity(),
+            Color::Gray(0.0),
+            1.0,
+        );
+        // Degenerate transform
+        let mut canvas = canvas_for(&Image {
+            width: 1,
+            height: 1,
+            rgb: vec![0, 0, 0],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        });
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &Image {
+                width: 1,
+                height: 1,
+                rgb: vec![0, 0, 0],
+                alpha: None,
+                is_mask: false,
+                interpolate: false,
+            },
+            &Matrix::scale(0.0, 1.0),
+            Color::Gray(0.0),
+            1.0,
+        );
+        // Transform fully off-canvas
+        let image = Image {
+            width: 2,
+            height: 2,
+            rgb: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        };
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::translate(1000.0, 1000.0),
+            Color::Gray(0.0),
+            1.0,
+        );
+    }
+
+    #[test]
+    fn draw_image_paints_red_pixels() {
+        let image = Image {
+            width: 2,
+            height: 2,
+            rgb: vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        };
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::translate(10.0, 10.0),
+            Color::Gray(1.0),
+            1.0,
+        );
+        let index = (10 * 64 + 10) * 3;
+        assert_eq!(&canvas.rgb[index..index + 3], &[255, 0, 0]);
+    }
+
+    #[test]
+    fn draw_image_alpha_mask_and_blend() {
+        // 1x1 opaque mask: the pixel must take the fill color.
+        let image = Image {
+            width: 1,
+            height: 1,
+            rgb: vec![],
+            alpha: Some(vec![255]),
+            is_mask: true,
+            interpolate: false,
+        };
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::translate(5.0, 5.0),
+            Color::Rgb(0.0, 1.0, 0.0),
+            1.0,
+        );
+        let index = (5 * 64 + 5) * 3;
+        assert_eq!(&canvas.rgb[index..index + 3], &[0, 255, 0]);
+
+        // 1x1 transparent mask: the pixel keeps the white canvas default.
+        let image = Image {
+            width: 1,
+            height: 1,
+            rgb: vec![],
+            alpha: Some(vec![0]),
+            is_mask: true,
+            interpolate: false,
+        };
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::translate(5.0, 5.0),
+            Color::Rgb(0.0, 1.0, 0.0),
+            1.0,
+        );
+        let index = (5 * 64 + 5) * 3;
+        assert_eq!(&canvas.rgb[index..index + 3], &[255, 255, 255]);
+
+        // Half alpha blends with the white background.
+        let image = Image {
+            width: 1,
+            height: 1,
+            rgb: vec![255, 0, 0],
+            alpha: Some(vec![128]),
+            is_mask: false,
+            interpolate: false,
+        };
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::translate(5.0, 5.0),
+            Color::Gray(1.0),
+            1.0,
+        );
+        let index = (5 * 64 + 5) * 3;
+        let blended = &canvas.rgb[index..index + 3];
+        assert!(
+            blended[0] > 200 && 100 < blended[1] && blended[1] < 160,
+            "{blended:?}"
+        );
+    }
+
+    #[test]
+    fn draw_image_interpolated_sampling() {
+        let image = Image {
+            width: 4,
+            height: 4,
+            rgb: (0..48).collect(),
+            alpha: None,
+            is_mask: false,
+            interpolate: true,
+        };
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::translate(8.0, 8.0),
+            Color::Gray(1.0),
+            1.0,
+        );
+        // Interior pixel must have been written.
+        let index = (9 * 64 + 9) * 3;
+        assert!(!canvas.rgb[index..index + 3].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn sample_clamps_u_v_and_direct_lookup() {
+        let image = Image {
+            width: 2,
+            height: 2,
+            rgb: vec![10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120],
+            alpha: Some(vec![255, 200, 100, 0]),
+            is_mask: false,
+            interpolate: false,
+        };
+        // u=0, v=1 -> top-left pixel
+        assert_eq!(sample(&image, 0.0, 1.0, [0; 3]), (10, 20, 30, 255));
+        // u=1, v=0 -> corner pixel (1,1)
+        assert_eq!(sample(&image, 1.0, 0.0, [0; 3]), (100, 110, 120, 0));
+        // Out-of-range u/v clamp to the boundary pixels.
+        assert_eq!(sample(&image, 5.0, 5.0, [0; 3]), (40, 50, 60, 200));
+        assert_eq!(sample(&image, -5.0, -5.0, [0; 3]), (70, 80, 90, 100));
+        assert_eq!(sample(&image, 5.0, 5.0, [9, 8, 7]), (40, 50, 60, 200));
+        // Mask uses the fill color.
+        let mask = Image {
+            width: 1,
+            height: 1,
+            rgb: vec![],
+            alpha: None,
+            is_mask: true,
+            interpolate: false,
+        };
+        assert_eq!(sample(&mask, 0.0, 1.0, [9, 8, 7]), (9, 8, 7, 255));
+    }
+}
