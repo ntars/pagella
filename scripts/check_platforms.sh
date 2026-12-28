@@ -13,6 +13,7 @@ TARGETS=(
   wasm32-unknown-unknown
   x86_64-unknown-linux-musl
   loongarch64-unknown-linux-gnu
+  loongarch64-unknown-linux-musl
 )
 
 INSTALLED="$(rustup target list --installed 2>/dev/null || true)"

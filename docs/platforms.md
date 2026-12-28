@@ -1,6 +1,6 @@
 # 信创与平台矩阵（K-06）
 
-验证日期：2026-12-28（`bash scripts/check_platforms.sh` / `make platforms` 自动复跑）。所有命令在仓库根执行；`uname -m` 为构建机架构。
+验证日期：2026-12-28（`bash scripts/check_platforms.sh` / `make platforms` 自动复跑；K-06 补齐 musl 静态构建与 loongarch 交叉 check）。所有命令在仓库根执行；`uname -m` 为构建机架构。
 
 | 平台 / 目标 | 状态 | 命令 | 记录 |
 |-------------|------|------|------|
@@ -9,20 +9,24 @@
 | Linux aarch64（glibc，鲲鹏/飞腾通用 ABI） | ✅ 交叉编译 | `cargo check --workspace --target aarch64-unknown-linux-gnu` | exit 0，2026-12-28 复跑 PASS |
 | Windows x86_64（MSVC） | ✅ 交叉编译 | `cargo check --workspace --target x86_64-pc-windows-msvc` | exit 0，2026-12-28 复跑 PASS |
 | WASM32 | ✅ 编译 | `cargo check --workspace --target wasm32-unknown-unknown`（`make check-wasm`） | exit 0，2026-12-28 复跑 PASS；`getrandom` 启用 `js` feature |
-| Linux x86_64（musl 静态） | ⚠️ 脚本就绪，target 未安装 | `bash scripts/build_static.sh x86_64-unknown-linux-musl` | 需先 `rustup target add x86_64-unknown-linux-musl`（本机未安装，脚本报明确错误） |
+| Linux x86_64（musl 静态） | ✅ 已构建静态 ELF | `bash scripts/build_static.sh x86_64-unknown-linux-musl` | `rustup target add x86_64-unknown-linux-musl` 后经 `rust-lld` 交叉链接：`target/x86_64-unknown-linux-musl/release/pagella` 6.1M，`file` → `ELF 64-bit LSB pie executable, x86-64 ... static-pie linked`，无动态解释器（macOS 上不能执行，需 Linux 实机运行） |
 | 麒麟 V10 / 统信 UOS | ⚠️ 需 Linux 容器或镜像 | 在镜像中 `cargo test --workspace` / `ldd target/debug/pagella` | 尚未在本机验证，见下「阻塞」 |
-| LoongArch64 / 海光 | ⚠️ 需 cross 工具链 | `cargo check --target loongarch64-unknown-linux-gnu` | 本机 rustup 无该 target，阻塞 |
+| LoongArch64 / 海光 | ⚠️ 交叉 check 通过，链接阻塞 | `cargo check --workspace --target loongarch64-unknown-linux-gnu`（及 `loongarch64-unknown-linux-musl`） | 两个 target 已安装，`scripts/check_platforms.sh` PASS；链接需 glibc/musl sysroot（rust-lld 报 `unable to find library -lc`），无交叉系统库/实机，未产出可运行二进制 |
 
 ## 静态单二进制
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
 bash scripts/build_static.sh x86_64-unknown-linux-musl
-ldd target/x86_64-unknown-linux-musl/release/pagella
+# Linux 主机：ldd target/x86_64-unknown-linux-musl/release/pagella  → not a dynamic executable
+# macOS 主机：脚本自动用工具链自带 rust-lld 交叉链接，并用 `file` 校验 static-pie
 ./target/x86_64-unknown-linux-musl/release/pagella --version
 ```
 
-脚本在 `ldd` 输出含 `libc.so` 时返回非 0（静态判定）。
+当主机不是 Linux 时，`scripts/build_static.sh` 自动设置 `CARGO_TARGET_<TRIPLE>_LINKER` 为
+`$(rustc --print sysroot)/lib/rustlib/<host>/bin/rust-lld`，并用 `file` 判定
+`statically linked|static-pie linked`；Linux 主机仍用 `ldd` 检查无 `libc.so` 依赖。
+跨平台构建的 ELF 无法在 macOS 上执行，`--version` 自检需在目标 Linux 主机运行。
 
 ## 安装脚本
 
@@ -31,6 +35,7 @@ ldd target/x86_64-unknown-linux-musl/release/pagella
 
 ## 阻塞与下一步
 
-- 本机仅安装 `aarch64-apple-darwin`、`x86_64-apple-darwin`、`aarch64-unknown-linux-gnu`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`wasm32-unknown-unknown`、`aarch64-linux-android`。
-- `x86_64-unknown-linux-musl`、`loongarch64-unknown-linux-gnu` 需联网安装 rustup target；
+- 已安装并可 `cargo check`：`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`wasm32-unknown-unknown`、`x86_64-unknown-linux-musl`、`loongarch64-unknown-linux-gnu`、`loongarch64-unknown-linux-musl`（`scripts/check_platforms.sh` 全 PASS）。
+- `x86_64-unknown-linux-musl` 已产出静态单二进制（`scripts/build_static.sh`，`rust-lld` 交叉链接，`file` 校验 static-pie）。
+- loongarch64 两个 target 可交叉 check，但链接需 glibc/musl sysroot（或 cross 工具链 / 实机），当前 `rust-lld` 报 `unable to find library -lc`，未产出可运行二进制。
 - 麒麟 V10 / 统信 UOS 实机/容器验证需外部环境；交叉编译通过视为等价代码路径。
