@@ -265,3 +265,61 @@ pub(crate) fn now_unix() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gm_certificate() -> Vec<u8> {
+        let key = pagella_gm::KeyPair::from_secret(&[9u8; 32]).expect("key");
+        pagella_gm::self_signed_certificate(&key, 7, "ltv-test").expect("cert")
+    }
+
+    #[test]
+    fn parses_self_signed_certificate_fields() {
+        let der = gm_certificate();
+        let cert = parse_certificate(&der).expect("parsed certificate");
+        assert_eq!(cert.issuer_raw, cert.subject_raw);
+        assert!(cert.not_before > 0);
+        assert!(cert.not_after > cert.not_before);
+        assert!(!cert.spki_der.is_empty());
+        assert!(!cert.signature.is_empty());
+        assert!(!cert.sig_alg_oid.is_empty());
+    }
+
+    #[test]
+    fn rejects_malformed_certificates() {
+        assert!(parse_certificate(&[]).is_none());
+        assert!(parse_certificate(b"not a der certificate").is_none());
+        let der = gm_certificate();
+        assert!(parse_certificate(&der[..der.len() / 2]).is_none());
+    }
+
+    #[test]
+    fn verify_issued_by_reports_issuer_mismatch_and_unsupported_oid() {
+        let der = gm_certificate();
+        let cert = parse_certificate(&der).expect("parsed");
+        // Self-signed: issuer matches, but the SM2-with-SM3 OID is not one of
+        // the RSA/ECDSA certificate algorithms handled here.
+        let error = verify_issued_by(&cert, &cert).expect_err("unsupported OID");
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported certificate signature algorithm"),
+            "{error}"
+        );
+
+        let mut other = cert.clone();
+        other.subject_raw = b"different-subject".to_vec();
+        let error = verify_issued_by(&cert, &other).expect_err("issuer mismatch");
+        assert!(
+            error.to_string().contains("issuer does not match"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn now_unix_is_after_2024() {
+        assert!(now_unix() > 1_700_000_000);
+    }
+}

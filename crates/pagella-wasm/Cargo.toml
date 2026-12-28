@@ -19,6 +19,9 @@ pagella-write.workspace = true
 pagella-typeset.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+pagella-ir.workspace = true
+
 [lints]
 workspace = true
 

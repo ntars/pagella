@@ -370,4 +370,36 @@ mod tests {
         let error = sign_pdf_gm(&document, &cert, &other.secret, false).expect_err("mismatch");
         assert!(error.to_string().contains("does not match certificate"));
     }
+    #[test]
+    fn decodes_raw_and_hex_sm2_secrets_and_rejects_bad_input() {
+        let raw = [7u8; 32];
+        assert_eq!(decode_gm_secret(&raw).expect("raw"), raw);
+        let hex = "07".repeat(32);
+        assert_eq!(decode_gm_secret(hex.as_bytes()).expect("hex"), raw);
+        assert!(decode_gm_secret(b"short").is_err());
+        assert!(
+            decode_gm_secret(b"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz")
+                .is_err()
+        );
+        assert!(decode_gm_secret(b"\xFF\xFE").is_err());
+    }
+
+    #[test]
+    fn visible_sm2_signature_embeds_appearance_and_validates() {
+        let key = pagella_gm::KeyPair::from_secret(&[21u8; 32]).expect("key");
+        let cert = pagella_gm::self_signed_certificate(&key, 1, "Pagella SM2 Test").expect("cert");
+        let document = Document::open(sample_pdf()).expect("open");
+        let hex_secret = key
+            .secret
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let signed = sign_pdf_gm(&document, &cert, hex_secret.as_bytes(), true).expect("sign");
+        let reopened = Document::open(signed).expect("reopen");
+        let report = validate_document(&reopened, "gm").expect("validate gm");
+        assert!(report.is_valid(), "{:?}", report.issues);
+        // Appearance stream for the visible signature text is present.
+        let text = String::from_utf8_lossy(reopened.data());
+        assert!(text.contains("Digitally signed with SM2 by Pagella"));
+    }
 }
