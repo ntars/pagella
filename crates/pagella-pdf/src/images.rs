@@ -1610,4 +1610,42 @@ mod tests {
         dict.insert("Height", Object::Integer(1));
         assert!(decode_image(&document, &dict, &[], None).is_none());
     }
+    #[test]
+    fn decode_image_rejects_invalid_compressed_filters() {
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert("Filter", Object::Name("DCTDecode".to_owned()));
+        // Not a real JPEG stream.
+        assert!(decode_image(&document, &dict, &[0xFF, 0x00, 0xFF, 0xFF], None).is_none());
+
+        dict.insert("Filter", Object::Name("JPXDecode".to_owned()));
+        assert!(decode_image(&document, &dict, &[0x00, 0x00, 0x00, 0x00], None).is_none());
+
+        dict.insert("Filter", Object::Name("JBIG2Decode".to_owned()));
+        assert!(decode_image(&document, &dict, &[0x00, 0x00, 0x00, 0x00], None).is_none());
+
+        // Unknown filter with no Width/Height -> None.
+        let mut dict = Dict::new();
+        dict.insert("Filter", Object::Name("ASCIIHexDecode".to_owned()));
+        assert!(decode_image(&document, &dict, &[], None).is_none());
+
+        // Filter chain where DCTDecode is not first: stream filter decode fails -> None.
+        let mut dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("DCTDecode".to_owned()),
+            ]),
+        );
+        assert!(decode_image(&document, &dict, &[0xFF, 0x00, 0xFF, 0xFF], None).is_none());
+    }
+
+    #[test]
+    fn decode_ccitt_rejects_malformed_input() {
+        let document = minimal_document();
+        let mut dict = image_dict(8, 8, Object::Name("DeviceGray".to_owned()));
+        dict.insert("Filter", Object::Name("CCITTFaxDecode".to_owned()));
+        assert!(decode_image(&document, &dict, &[0x00, 0x00], None).is_none());
+    }
 }
