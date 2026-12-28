@@ -173,4 +173,31 @@ mod tests {
         bad.extend_from_slice(&10_000u32.to_le_bytes());
         assert!(extract_text(&bad).is_err());
     }
+    #[test]
+    fn converts_generated_ppt_sample_to_ir() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpus/reverse/office/ppt-001.ppt"
+        );
+        let bytes = std::fs::read(path).expect("ppt sample");
+        let ir = ppt_to_ir(&bytes).expect("ir");
+        assert_eq!(ir.pages.len(), 1);
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(text.contains("\u{4e2d}\u{539f}\u{80fd}\u{6e90}"), "{text}");
+        assert!(text.contains("\u{6570}\u{91cf}"), "{text}");
+    }
+
+    #[test]
+    fn rejects_non_cfb_input() {
+        assert!(ppt_to_ir(b"not a cfb").is_err());
+        assert!(extract_text(&[0, 0, 0xFF, 0xFF, 1, 0, 0, 0]).is_err());
+    }
 }

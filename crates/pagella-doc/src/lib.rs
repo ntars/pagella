@@ -301,4 +301,36 @@ mod tests {
     fn unknown_clx_kind_errors() {
         assert!(parse_clx(&[0x05, 0, 0, 0]).is_err());
     }
+    #[test]
+    fn converts_generated_doc_sample_to_ir() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpus/reverse/office/doc-001.doc"
+        );
+        let bytes = std::fs::read(path).expect("doc sample");
+        let text = doc_to_text(&bytes).expect("text");
+        assert!(text.contains("\u{6587}\u{6863}\u{6807}\u{9898}"), "{text}");
+        assert!(text.contains("Document body 01"), "{text}");
+        let ir = doc_to_ir(&bytes).expect("ir");
+        assert_eq!(ir.pages.len(), 1);
+        assert_eq!(ir.pages[0].blocks.len(), 2);
+        assert!(matches!(
+            &ir.pages[0].blocks[0].kind,
+            BlockKind::Text(value) if value.contains("\u{6587}\u{6863}")
+        ));
+    }
+
+    #[test]
+    fn rejects_non_cfb_and_truncated_input() {
+        assert!(doc_to_text(b"not a cfb file").is_err());
+        assert!(doc_to_ir(b"\xD0\xCF\x11\xE0").is_err());
+    }
+
+    #[test]
+    fn one_table_flag_reads_from_fib_flags() {
+        let mut fib = vec![0u8; 0x40];
+        assert!(!uses_one_table(&fib));
+        fib[0x0A..0x0C].copy_from_slice(&0x0200u16.to_le_bytes());
+        assert!(uses_one_table(&fib));
+    }
 }

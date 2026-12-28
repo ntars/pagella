@@ -1525,4 +1525,89 @@ mod tests {
         let rows = decode_g3_2d_rows(&bytes, 8, 1);
         assert_eq!(rows, vec![vec![2, 5]]);
     }
+    fn minimal_document() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("open minimal PDF")
+    }
+
+    fn image_dict(width: i64, height: i64, color_space: Object) -> Dict {
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(width));
+        dict.insert("Height", Object::Integer(height));
+        dict.insert("ColorSpace", color_space);
+        dict.insert("BitsPerComponent", Object::Integer(8));
+        dict
+    }
+
+    #[test]
+    fn decodes_raw_rgb_image() {
+        let document = minimal_document();
+        let dict = image_dict(2, 1, Object::Name("DeviceRGB".to_owned()));
+        let image = decode_image(&document, &dict, &[255, 0, 0, 0, 255, 0], None).expect("image");
+        assert_eq!((image.width, image.height), (2, 1));
+        assert_eq!(image.rgb, vec![255, 0, 0, 0, 255, 0]);
+        assert!(image.alpha.is_none());
+        assert!(!image.is_mask);
+    }
+
+    #[test]
+    fn decodes_indexed_and_gray_images() {
+        let document = minimal_document();
+        let indexed = Object::Array(vec![
+            Object::Name("Indexed".to_owned()),
+            Object::Name("DeviceRGB".to_owned()),
+            Object::Integer(1),
+            Object::String(vec![0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00]),
+        ]);
+        let dict = image_dict(2, 1, indexed);
+        let image = decode_image(&document, &dict, &[0, 255], None).expect("indexed image");
+        assert_eq!(image.rgb, vec![255, 0, 0, 0, 255, 0]);
+
+        let dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        let image = decode_image(&document, &dict, &[128], None).expect("gray image");
+        assert_eq!(image.rgb, vec![128, 128, 128]);
+    }
+
+    #[test]
+    fn decodes_image_mask_and_soft_mask() {
+        let document = minimal_document();
+        let mut dict = image_dict(2, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert("ImageMask", Object::Bool(true));
+        let image = decode_image(&document, &dict, &[0b0100_0000], None).expect("mask");
+        assert!(image.is_mask);
+        assert_eq!(image.alpha, Some(vec![255, 0]));
+
+        let mut smask_dict = Dict::new();
+        smask_dict.insert("Width", Object::Integer(1));
+        smask_dict.insert("Height", Object::Integer(1));
+        smask_dict.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+        smask_dict.insert("BitsPerComponent", Object::Integer(8));
+        let smask = Object::Stream(crate::object::Stream {
+            dict: smask_dict,
+            data: vec![128],
+        });
+        let mut dict = image_dict(1, 1, Object::Name("DeviceRGB".to_owned()));
+        dict.insert("SMask", smask);
+        let image = decode_image(&document, &dict, &[10, 20, 30], None).expect("smask image");
+        assert_eq!(image.alpha, Some(vec![128]));
+    }
+
+    #[test]
+    fn rejects_incomplete_image_dictionaries() {
+        let document = minimal_document();
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(1));
+        dict.insert("Height", Object::Integer(0));
+        dict.insert("ColorSpace", Object::Name("DeviceRGB".to_owned()));
+        assert!(decode_image(&document, &dict, &[], None).is_none());
+
+        let mut dict = image_dict(1, 1, Object::Name("DeviceRGB".to_owned()));
+        dict.insert("Width", Object::Integer(0));
+        assert!(decode_image(&document, &dict, &[], None).is_none());
+
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(1));
+        dict.insert("Height", Object::Integer(1));
+        assert!(decode_image(&document, &dict, &[], None).is_none());
+    }
 }
