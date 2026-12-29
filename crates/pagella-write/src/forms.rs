@@ -2054,4 +2054,74 @@ mod tests {
         assert!(String::from_utf8_lossy(&saved).contains("/Helvetica-Bold"));
         assert!(String::from_utf8_lossy(&saved).contains("/Helvetica-Oblique"));
     }
+
+    #[test]
+    fn fill_form_rejects_unknown_and_oversized_values() {
+        let document = Document::open(form_pdf()).expect("open form pdf");
+        // Unknown field names are invalid.
+        assert!(fill_form(&document, &[("missing".to_owned(), "x".to_owned())]).is_err());
+        // A text field receiving two values is invalid.
+        let mut document = Document::open(form_pdf()).expect("open form pdf");
+        let _ = &mut document;
+        let values = vec![("name".to_owned(), vec!["a".to_owned(), "b".to_owned()])];
+        assert!(fill_form_multi(&document, &values).is_err());
+    }
+
+    #[test]
+    fn reads_fields_from_missing_acroform_and_plain_documents() {
+        // A document without /AcroForm yields no fields.
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let document = Document::open(pdf).expect("open");
+        let fields = read_form_fields(&document).expect("no acroform");
+        assert!(fields.is_empty());
+    }
+
+    #[test]
+    fn parses_rich_text_runs_with_color_and_style_tags() {
+        let runs = parse_rich_text_runs("plain<b>bold</b><i>em</i>");
+        assert_eq!(runs.len(), 3);
+        assert!(!runs[0].bold && !runs[0].italic);
+        assert_eq!(runs[0].text, "plain");
+        assert!(runs[1].bold && !runs[1].italic);
+        assert_eq!(runs[1].text, "bold");
+        assert!(!runs[2].bold && runs[2].italic);
+        assert_eq!(runs[2].text, "em");
+        // Color tag round-trip: set then reset.
+        let runs = parse_rich_text_runs("<color=#FF0000>red</color>black");
+        assert_eq!(runs.len(), 2);
+        assert!((runs[0].color[0] - 1.0).abs() < 1e-9);
+        assert_eq!(runs[0].text, "red");
+        assert!(runs[1].color.iter().all(|value| value.abs() < 1e-9));
+        assert_eq!(runs[1].text, "black");
+        // Unknown tags are dropped, text is kept.
+        let runs = parse_rich_text_runs("<oops>text");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "text");
+        // Empty input produces no runs.
+        assert!(parse_rich_text_runs("").is_empty());
+    }
 }
