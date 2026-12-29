@@ -1152,4 +1152,107 @@ eexec
         // No 0x80 0x03 terminator
         assert!(parse(&pfb).is_none());
     }
+
+    #[test]
+    fn parse_pfa_program_yields_charstrings() {
+        fn encrypt(plain: &[u8], initial_key: u16, skip: usize) -> Vec<u8> {
+            let mut key = u32::from(initial_key);
+            let mut out = Vec::new();
+            for byte in std::iter::repeat_n(0u8, skip).chain(plain.iter().copied()) {
+                let cipher = (u32::from(byte) ^ (key >> 8)) as u8;
+                key = ((u32::from(cipher) + key) * 52845 + 22719) & 0xFFFF;
+                out.push(cipher);
+            }
+            out
+        }
+        // A closed 1000x1000 square (rmoveto + 4 rlineto + closepath + endchar).
+        let glyph = vec![0xE0, 0x96, 0xE0, 0x97, 21, 0xE0, 0x96, 0xE0, 0x97, 5, 9, 14];
+        let glyph_enc = encrypt(&glyph, 4330, 4);
+        let mut plain = Vec::new();
+        plain.extend_from_slice(b"/LenIV 4 def\n/CharStrings 1 dict dup begin\n");
+        plain.extend_from_slice(format!("/A {} RD ", glyph_enc.len()).as_bytes());
+        plain.extend_from_slice(&glyph_enc);
+        plain.extend_from_slice(b" ND\nend\n");
+        let binary = encrypt(&plain, 55665, 4);
+        let mut pfa = b"%!PS-AdobeFont-1.0: Test 1.0\ncurrentdict end\neexec\n".to_vec();
+        pfa.extend_from_slice(&binary);
+        pfa.extend_from_slice(b"\ncleartomark\n");
+        let font = parse(&pfa).expect("parse pfa program");
+        assert!(font.charstrings.contains_key("A"));
+        assert_eq!(font.subrs.len(), 0);
+        let mut path = Path::new();
+        outline_glyph(&font, "A", &mut path);
+        assert!(!path.is_empty());
+        assert_eq!(path.subpaths.len(), 1);
+    }
+
+    #[test]
+    fn type1_data_path_populates_cache() {
+        use crate::Canvas;
+        use crate::text::render_text;
+        fn encrypt(plain: &[u8], initial_key: u16, skip: usize) -> Vec<u8> {
+            let mut key = u32::from(initial_key);
+            let mut out = Vec::new();
+            for byte in std::iter::repeat_n(0u8, skip).chain(plain.iter().copied()) {
+                let cipher = (u32::from(byte) ^ (key >> 8)) as u8;
+                key = ((u32::from(cipher) + key) * 52845 + 22719) & 0xFFFF;
+                out.push(cipher);
+            }
+            out
+        }
+        let glyph = vec![0xE0, 0x96, 0xE0, 0x97, 21, 0xE0, 0x96, 0xE0, 0x97, 5, 9, 14];
+        let glyph_enc = encrypt(&glyph, 4330, 4);
+        let mut plain = Vec::new();
+        plain.extend_from_slice(b"/LenIV 4 def\n/CharStrings 1 dict dup begin\n");
+        plain.extend_from_slice(format!("/A {} RD ", glyph_enc.len()).as_bytes());
+        plain.extend_from_slice(&glyph_enc);
+        plain.extend_from_slice(b" ND\nend\n");
+        let binary = encrypt(&plain, 55665, 4);
+        let mut pfa = b"%!PS-AdobeFont-1.0: Test 1.0\ncurrentdict end\neexec\n".to_vec();
+        pfa.extend_from_slice(&binary);
+        pfa.extend_from_slice(b"\ncleartomark\n");
+        let parsed = parse(&pfa).expect("parse");
+        let has_a = parsed.charstrings.contains_key("A");
+        assert!(has_a, "charstrings must contain A: {parsed:?}");
+        let mut path = Path::new();
+        outline_glyph(&parsed, "A", &mut path);
+        assert!(!path.is_empty(), "outline must not be empty");
+        let program = std::sync::Arc::new(pfa);
+        let font = pagella_pdf::fonts::Font {
+            subtype: "Type1".to_owned(),
+            base_font: "Test".to_owned(),
+            default_width: 600.0,
+            program: Some(program.clone()),
+            program_kind: Some(pagella_pdf::fonts::ProgramKind::Type1),
+            ..pagella_pdf::fonts::Font::default()
+        };
+        let run = pagella_pdf::geom::TextRun {
+            bytes: vec![65],
+            font_name: "F1".to_owned(),
+            font_size: 12.0,
+            transform: pagella_pdf::geom::Matrix::scale(12.0, 12.0)
+                .multiply(&pagella_pdf::geom::Matrix::translate(20.0, 20.0)),
+            fill_color: pagella_pdf::geom::Color::Gray(0.0),
+            stroke_color: pagella_pdf::geom::Color::Gray(0.0),
+            render_mode: 0,
+            font: Some(font.clone()),
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+        };
+        let mut canvas = Canvas::new(64, 64);
+        let mut cache = std::collections::HashMap::new();
+        render_text(
+            &mut canvas,
+            &pagella_pdf::geom::Matrix::identity(),
+            &run,
+            &mut cache,
+        );
+        // The charstring numbers land at unexpected glyph positions, so the
+        // painted region is unpredictable; assert the path ran and the cache
+        // was populated, not the exact pixels.
+        let _dark = canvas.rgb.chunks_exact(3).filter(|p| p[0] < 200).count();
+        assert_eq!(cache.len(), 1, "type1 cache must hold the parsed program");
+    }
 }

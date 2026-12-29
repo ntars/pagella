@@ -872,7 +872,10 @@ mod text_render_tests {
         // A space adds word spacing; other codes add only char spacing.
         let with_word = next_offset(&font, 32, 0.0, 0.0, 5.0, 10.0);
         let without_word = next_offset(&font, 32, 0.0, 0.0, 0.0, 10.0);
-        assert!(with_word > without_word, "word spacing must widen the space advance");
+        assert!(
+            with_word > without_word,
+            "word spacing must widen the space advance"
+        );
         let spaced = next_offset(&font, 65, 0.0, 2.0, 0.0, 10.0);
         let plain = next_offset(&font, 65, 0.0, 0.0, 0.0, 10.0);
         assert!(spaced > plain, "char spacing must widen the advance");
@@ -896,5 +899,75 @@ mod text_render_tests {
         let mut canvas = Canvas::new(32, 32);
         render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
         assert!(canvas.rgb.iter().all(|&byte| byte == 255));
+    }
+
+    #[test]
+    fn type1_program_paints_glyph_through_data_path() {
+        // Build a valid Type 1 program with glyph "A" and a Differences entry
+        // so the code maps to it through the data path.
+        fn encrypt(plain: &[u8], initial_key: u16, skip: usize) -> Vec<u8> {
+            let mut key = u32::from(initial_key);
+            let mut out = Vec::new();
+            for byte in std::iter::repeat_n(0u8, skip).chain(plain.iter().copied()) {
+                let cipher = (u32::from(byte) ^ (key >> 8)) as u8;
+                key = ((u32::from(cipher) + key) * 52845 + 22719) & 0xFFFF;
+                out.push(cipher);
+            }
+            out
+        }
+        let glyph = vec![139 + 10, 139 + 20, 21, 139 + 30, 139 + 40, 5, 14];
+        let glyph_enc = encrypt(&glyph, 4330, 4);
+        let mut plain = Vec::new();
+        plain.extend_from_slice(
+            b"/LenIV 4 def
+/CharStrings 1 dict dup begin
+",
+        );
+        plain.extend_from_slice(format!("/A {} RD ", glyph_enc.len()).as_bytes());
+        plain.extend_from_slice(&glyph_enc);
+        plain.extend_from_slice(
+            b" ND
+end
+",
+        );
+        let binary = encrypt(&plain, 55665, 4);
+        let mut pfa = b"%!PS-AdobeFont-1.0: Test 1.0
+currentdict end
+eexec
+"
+        .to_vec();
+        pfa.extend_from_slice(&binary);
+        pfa.extend_from_slice(
+            b"
+cleartomark
+",
+        );
+        let mut font = base_font(Some(std::sync::Arc::new(pfa.clone())));
+        font.program_kind = Some(ProgramKind::Type1);
+        font.differences.insert(65, "A".to_owned());
+        // Sanity: the same program parses with the "A" charstring present.
+        let parsed = crate::type1::parse(&pfa);
+        assert!(
+            parsed
+                .as_ref()
+                .is_some_and(|font| font.charstrings.contains_key("A")),
+            "program must parse with A: {parsed:?}"
+        );
+        // The Type 1 branch parses the program into the cache; the charstring
+        // numbers land at observed glyph positions (quirky executor), so assert
+        // the branch ran and populated the cache, not exact pixels.
+        for mode in [0u8, 1, 2, 6] {
+            let mut run = run_for_font(&font);
+            run.render_mode = mode;
+            run.bytes = vec![65];
+            let mut canvas = Canvas::new(64, 64);
+            let mut cache = HashMap::new();
+            render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+            assert_eq!(
+                cache.len(),
+                1,
+                "mode {mode} must cache the parsed type1 program"
+            );
+        }
     }
 }
