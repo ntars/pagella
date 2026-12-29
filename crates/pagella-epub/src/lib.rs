@@ -1333,4 +1333,81 @@ mod writer_tests {
             .collect();
         assert!(texts.iter().any(|t| t.contains("Hello EPUB")), "{texts:?}");
     }
+
+    #[test]
+    fn error_display_and_debug() {
+        let cases: Vec<(EpubError, &str)> = vec![
+            (EpubError::Zip("bad".into()), "EPUB zip error: bad"),
+            (EpubError::MissingPart("x".into()), "EPUB package is missing required part: x"),
+            (EpubError::Encoding("e".into()), "EPUB text part is not UTF-8: e"),
+            (EpubError::Xml("x".into()), "EPUB XML error: x"),
+            (EpubError::MissingRootfile, "EPUB container.xml has no rootfile"),
+        ];
+        for (error, expected) in &cases {
+            assert_eq!(error.to_string(), *expected);
+            assert!(format!("{error:?}").contains("EpubError"));
+        }
+    }
+
+    #[test]
+    fn error_is_std_error() {
+        fn is_error(_e: &dyn std::error::Error) {}
+        is_error(&EpubError::Zip("x".into()));
+        is_error(&EpubError::MissingPart("x".into()));
+        is_error(&EpubError::Encoding("x".into()));
+        is_error(&EpubError::Xml("x".into()));
+        is_error(&EpubError::MissingRootfile);
+    }
+
+    #[test]
+    fn metadata_default_is_empty() {
+        let meta = EpubMetadata::default();
+        assert!(meta.title.is_none());
+        assert!(meta.language.is_none());
+        assert!(meta.identifier.is_none());
+    }
+
+    #[test]
+    fn parse_rejects_non_zip_bytes() {
+        let result = EpubPackage::parse(b"not a zip");
+        assert!(matches!(result, Err(EpubError::Zip(_))));
+    }
+
+    #[test]
+    fn parse_rejects_missing_container() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("mimetype", options).unwrap();
+            writer.write_all(b"application/epub+zip").unwrap();
+            writer.finish().unwrap();
+        }
+        let bytes = cursor.into_inner();
+        let result = EpubPackage::parse(&bytes);
+        assert!(matches!(result, Err(EpubError::MissingPart(_))));
+    }
+
+    #[test]
+    fn parse_rejects_container_without_rootfile() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("mimetype", options).unwrap();
+            writer.write_all(b"application/epub+zip").unwrap();
+            writer
+                .start_file("META-INF/container.xml", options)
+                .unwrap();
+            writer
+                .write_all(b"<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles/></container>")
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let bytes = cursor.into_inner();
+        let result = EpubPackage::parse(&bytes);
+        assert!(matches!(result, Err(EpubError::MissingRootfile)));
+    }
 }
