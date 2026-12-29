@@ -3245,109 +3245,106 @@ mod content_interpret_tests {
 #[cfg(test)]
 mod content_coverage_tests {
     use super::*;
-    use crate::geom::{
-        Color, Device, FillRule, Image, Matrix, Path, Shading, StrokeStyle, TextRun,
-    };
-}
 
-fn minimal_document() -> Document {
-    let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
-    Document::open(pdf.to_vec()).expect("open minimal PDF")
-}
+    fn minimal_document() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("open minimal PDF")
+    }
 
-fn numbers(values: &[f64]) -> Object {
-    Object::Array(
-        values
-            .iter()
-            .map(|value| {
-                if value.fract().abs() < f64::EPSILON {
-                    Object::Integer(*value as i64)
-                } else {
-                    Object::Real(*value)
-                }
-            })
-            .collect(),
-    )
-}
-#[test]
-fn parse_matrix_value_accepts_arrays_and_references() {
-    let document = minimal_document();
-    assert!(parse_matrix_value(&document, Some(&Object::Name("m".into()))).is_none());
-    let short = numbers(&[1.0, 2.0]);
-    assert!(parse_matrix_value(&document, Some(&short)).is_none());
-    let matrix = numbers(&[1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
-    let parsed = parse_matrix_value(&document, Some(&matrix)).expect("matrix");
-    assert_eq!(parsed, Matrix::new(1.0, 0.0, 0.0, 1.0, 10.0, 20.0));
-}
+    fn numbers(values: &[f64]) -> Object {
+        Object::Array(
+            values
+                .iter()
+                .map(|value| {
+                    if value.fract().abs() < f64::EPSILON {
+                        Object::Integer(*value as i64)
+                    } else {
+                        Object::Real(*value)
+                    }
+                })
+                .collect(),
+        )
+    }
+    #[test]
+    fn parse_matrix_value_accepts_arrays_and_references() {
+        let document = minimal_document();
+        assert!(parse_matrix_value(&document, Some(&Object::Name("m".into()))).is_none());
+        let short = numbers(&[1.0, 2.0]);
+        assert!(parse_matrix_value(&document, Some(&short)).is_none());
+        let matrix = numbers(&[1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+        let parsed = parse_matrix_value(&document, Some(&matrix)).expect("matrix");
+        assert_eq!(parsed, Matrix::new(1.0, 0.0, 0.0, 1.0, 10.0, 20.0));
+    }
 
-#[test]
-fn parse_color_space_named_and_array_forms() {
-    let document = minimal_document();
-    assert!(matches!(
-        parse_color_space(&document, &Object::Name("DeviceGray".into()), 0),
-        Some(ColorSpace::DeviceGray)
-    ));
-    assert!(matches!(
-        parse_color_space(&document, &Object::Name("G".into()), 0),
-        Some(ColorSpace::DeviceGray)
-    ));
-    assert!(matches!(
-        parse_color_space(&document, &Object::Name("RGB".into()), 0),
-        Some(ColorSpace::DeviceRgb)
-    ));
-    assert!(matches!(
-        parse_color_space(&document, &Object::Name("CMYK".into()), 0),
-        Some(ColorSpace::DeviceCmyk)
-    ));
-    assert!(matches!(
-        parse_color_space(&document, &Object::Name("Lab".into()), 0),
-        Some(ColorSpace::Lab { .. })
-    ));
-    assert!(parse_color_space(&document, &Object::Name("X".into()), 0).is_none());
-    let gray = Object::Array(vec![Object::Name("G".into())]);
-    assert!(matches!(
-        parse_color_space(&document, &gray, 0),
-        Some(ColorSpace::DeviceGray)
-    ));
-    let cal_gray = Object::Array(vec![Object::Name("CalGray".into())]);
-    assert!(matches!(
-        parse_color_space(&document, &cal_gray, 0),
-        Some(ColorSpace::CalGray { .. })
-    ));
-    let cal_rgb = Object::Array(vec![Object::Name("CalRGB".into())]);
-    assert!(matches!(
-        parse_color_space(&document, &cal_rgb, 0),
-        Some(ColorSpace::CalRgb { .. })
-    ));
-    let unknown = Object::Array(vec![Object::Name("Nope".into())]);
-    assert!(parse_color_space(&document, &unknown, 0).is_none());
-    let bad = Object::Array(vec![Object::Integer(1)]);
-    assert!(parse_color_space(&document, &bad, 0).is_none());
-}
+    #[test]
+    fn parse_color_space_named_and_array_forms() {
+        let document = minimal_document();
+        assert!(matches!(
+            parse_color_space(&document, &Object::Name("DeviceGray".into()), 0),
+            Some(ColorSpace::DeviceGray)
+        ));
+        assert!(matches!(
+            parse_color_space(&document, &Object::Name("G".into()), 0),
+            Some(ColorSpace::DeviceGray)
+        ));
+        assert!(matches!(
+            parse_color_space(&document, &Object::Name("RGB".into()), 0),
+            Some(ColorSpace::DeviceRgb)
+        ));
+        assert!(matches!(
+            parse_color_space(&document, &Object::Name("CMYK".into()), 0),
+            Some(ColorSpace::DeviceCmyk)
+        ));
+        assert!(matches!(
+            parse_color_space(&document, &Object::Name("Lab".into()), 0),
+            Some(ColorSpace::Lab { .. })
+        ));
+        assert!(parse_color_space(&document, &Object::Name("X".into()), 0).is_none());
+        let gray = Object::Array(vec![Object::Name("G".into())]);
+        assert!(matches!(
+            parse_color_space(&document, &gray, 0),
+            Some(ColorSpace::DeviceGray)
+        ));
+        let cal_gray = Object::Array(vec![Object::Name("CalGray".into())]);
+        assert!(matches!(
+            parse_color_space(&document, &cal_gray, 0),
+            Some(ColorSpace::CalGray { .. })
+        ));
+        let cal_rgb = Object::Array(vec![Object::Name("CalRGB".into())]);
+        assert!(matches!(
+            parse_color_space(&document, &cal_rgb, 0),
+            Some(ColorSpace::CalRgb { .. })
+        ));
+        let unknown = Object::Array(vec![Object::Name("Nope".into())]);
+        assert!(parse_color_space(&document, &unknown, 0).is_none());
+        let bad = Object::Array(vec![Object::Integer(1)]);
+        assert!(parse_color_space(&document, &bad, 0).is_none());
+    }
 
-#[test]
-fn resolve_numbers_handles_arrays_and_references() {
-    let document = minimal_document();
-    let array = numbers(&[1.0, 2.5, 3.0]);
-    assert_eq!(resolve_numbers(&document, &array), vec![1.0, 2.5, 3.0]);
-    let reference = Object::Reference((1, 0));
-    assert!(resolve_numbers(&document, &reference).is_empty());
-    assert!(resolve_numbers(&document, &Object::Integer(1)).is_empty());
-}
+    #[test]
+    fn resolve_numbers_handles_arrays_and_references() {
+        let document = minimal_document();
+        let array = numbers(&[1.0, 2.5, 3.0]);
+        assert_eq!(resolve_numbers(&document, &array), vec![1.0, 2.5, 3.0]);
+        let reference = Object::Reference((1, 0));
+        assert!(resolve_numbers(&document, &reference).is_empty());
+        assert!(resolve_numbers(&document, &Object::Integer(1)).is_empty());
+    }
 
-#[test]
-fn parse_function_rejects_non_dict_objects() {
-    let document = minimal_document();
-    // The function body must resolve to a dict or stream; anything else is
-    // rejected before any type-specific logic runs.
-    assert!(parse_function(&document, &Object::Integer(1), 0).is_none());
-    assert!(parse_function(&document, &Object::Name("fn".into()), 0).is_none());
-    assert!(parse_function(&document, &Object::Null, 0).is_none());
-    // A string body is likewise rejected (inline dicts are not parsed here).
-    let object = Object::String(b"<< /FunctionType 1 >>".to_vec());
-    assert!(parse_function(&document, &object, 0).is_none());
-    // Depth beyond the limit is rejected even for a dict.
-    let body = "<< /FunctionType 1 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
-    let object = Object::String(body.as_bytes().to_vec());
-    assert!(parse_function(&document, &object, 9).is_none());
+    #[test]
+    fn parse_function_rejects_non_dict_objects() {
+        let document = minimal_document();
+        // The function body must resolve to a dict or stream; anything else is
+        // rejected before any type-specific logic runs.
+        assert!(parse_function(&document, &Object::Integer(1), 0).is_none());
+        assert!(parse_function(&document, &Object::Name("fn".into()), 0).is_none());
+        assert!(parse_function(&document, &Object::Null, 0).is_none());
+        // A string body is likewise rejected (inline dicts are not parsed here).
+        let object = Object::String(b"<< /FunctionType 1 >>".to_vec());
+        assert!(parse_function(&document, &object, 0).is_none());
+        // Depth beyond the limit is rejected even for a dict.
+        let body = "<< /FunctionType 1 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
+        let object = Object::String(body.as_bytes().to_vec());
+        assert!(parse_function(&document, &object, 9).is_none());
+    }
 }
