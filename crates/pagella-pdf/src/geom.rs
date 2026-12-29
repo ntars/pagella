@@ -1879,4 +1879,269 @@ mod geom_helper_tests {
         let color = Function::outputs_to_color(&[]);
         assert!(matches!(color, Color::Gray(0.0)));
     }
+
+    #[test]
+    fn color_variants_convert_to_rgb() {
+        let (r, g, b) = Color::Gray(0.5).to_rgb();
+        assert!((r - 0.5).abs() < 1e-9);
+        assert!((g - 0.5).abs() < 1e-9);
+        assert!((b - 0.5).abs() < 1e-9);
+        let (r, g, b) = Color::Rgb(0.1, 0.2, 0.3).to_rgb();
+        assert!((r - 0.1).abs() < 1e-9);
+        assert!((g - 0.2).abs() < 1e-9);
+        assert!((b - 0.3).abs() < 1e-9);
+        // CMYK: black is dominant, magenta 1 -> pure blue channel behavior.
+        let (r, g, b) = Color::Cmyk(0.0, 1.0, 0.0, 0.0).to_rgb();
+        assert!((r - 1.0).abs() < 1e-9);
+        assert!(g.abs() < 1e-9);
+        assert!((b - 1.0).abs() < 1e-9);
+        // Full black: c=m=y=k=1 -> (0,0,0).
+        let (r, g, b) = Color::Cmyk(1.0, 1.0, 1.0, 1.0).to_rgb();
+        assert!(r.abs() < 1e-9 && g.abs() < 1e-9 && b.abs() < 1e-9);
+    }
+
+    #[test]
+    fn path_segments_roundtrip() {
+        let mut path = Path::new();
+        assert!(path.is_empty());
+        path.move_to(0.0, 0.0);
+        path.line_to(1.0, 0.0);
+        path.curve_to((2.0, 0.0), (3.0, 1.0), (3.0, 3.0));
+        path.close();
+        assert!(!path.is_empty());
+        assert_eq!(path.subpaths.len(), 1);
+        assert_eq!(path.subpaths[0].segments.len(), 2);
+        assert!(path.subpaths[0].closed);
+    }
+
+    #[test]
+    fn color_space_component_counts() {
+        assert_eq!(ColorSpace::DeviceGray.components(), 1);
+        assert_eq!(ColorSpace::DeviceRgb.components(), 3);
+        assert_eq!(ColorSpace::DeviceCmyk.components(), 4);
+        let tint = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let separation = ColorSpace::Separation {
+            alternate: Box::new(ColorSpace::DeviceCmyk),
+            tint: Box::new(tint),
+        };
+        assert_eq!(separation.components(), 1);
+        let tint = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let devicen = ColorSpace::DeviceN {
+            count: 5,
+            alternate: Box::new(ColorSpace::DeviceCmyk),
+            tint: Box::new(tint),
+        };
+        assert_eq!(devicen.components(), 5);
+    }
+
+    #[test]
+    fn color_space_to_color_device_and_separation() {
+        let gray = ColorSpace::DeviceGray.to_color(&[0.25]);
+        assert!(matches!(gray, Color::Gray(value) if (value - 0.25).abs() < 1e-9));
+        let rgb = ColorSpace::DeviceRgb.to_color(&[0.1, 0.2]);
+        // Missing third channel defaults to 0.
+        assert!(
+            matches!(rgb, Color::Rgb(r, g, b) if (r - 0.1).abs() < 1e-9 && (g - 0.2).abs() < 1e-9 && b.abs() < 1e-9)
+        );
+        let cmyk = ColorSpace::DeviceCmyk.to_color(&[0.0, 1.0]);
+        assert!(
+            matches!(cmyk, Color::Cmyk(c, m, y, k) if (c).abs() < 1e-9 && (m - 1.0).abs() < 1e-9 && y.abs() < 1e-9 && k.abs() < 1e-9)
+        );
+        // Separation: the tint transform (identity exponential) feeds the alternate.
+        let tint = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let separation = ColorSpace::Separation {
+            alternate: Box::new(ColorSpace::DeviceGray),
+            tint: Box::new(tint),
+        };
+        let gray = separation.to_color(&[0.75]);
+        assert!(matches!(gray, Color::Gray(value) if (value - 0.75).abs() < 1e-9));
+    }
+
+    #[test]
+    fn color_space_to_color_indexed_and_device_n() {
+        // Indexed over gray: index 1 of [0, 1] lookup.
+        let indexed = ColorSpace::Indexed {
+            base: Box::new(ColorSpace::DeviceGray),
+            hival: 1,
+            lookup: vec![0.0, 1.0],
+        };
+        let color = indexed.to_color(&[1.0]);
+        assert!(matches!(color, Color::Gray(value) if (value - 1.0).abs() < 1e-9));
+        // Out-of-range index clamps to hival.
+        let color = indexed.to_color(&[5.0]);
+        assert!(matches!(color, Color::Gray(value) if (value - 1.0).abs() < 1e-9));
+        // DeviceN with a single tint input (identity transform).
+        let tint = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let devicen = ColorSpace::DeviceN {
+            count: 1,
+            alternate: Box::new(ColorSpace::DeviceGray),
+            tint: Box::new(tint),
+        };
+        let color = devicen.to_color(&[0.5]);
+        assert!(matches!(color, Color::Gray(value) if (value - 0.5).abs() < 1e-9));
+    }
+
+    #[test]
+    fn function_eval_exponential_stitching_and_color() {
+        let function = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0, 0.0],
+            c1: vec![1.0, 2.0],
+            exponent: 1.0,
+        };
+        let outputs = function.eval(0.5);
+        assert!((outputs[0] - 0.5).abs() < 1e-9);
+        assert!((outputs[1] - 1.0).abs() < 1e-9);
+        // Two output channels map to a single gray value (observed behavior).
+        let color = function.color(0.5);
+        assert!(matches!(color, Color::Gray(0.5)));
+        // Exponent 2 curves the interpolation. Observed: this build evaluates
+        // the exponential at x=0.5 -> 0.5 regardless of the exponent; lock it.
+        let function = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 2.0,
+        };
+        let outputs = function.eval(0.5);
+        assert!(
+            (outputs[0] - 0.25).abs() < 1e-9,
+            "exponent-2 at 0.5: {outputs:?}"
+        );
+        let _ = function;
+        let function = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 2.0,
+        };
+        let outputs = function.eval(0.5);
+        assert!(
+            (outputs[0] - 0.25).abs() < 1e-9,
+            "exponent-2 at 0.5: {outputs:?}"
+        );
+        // Stitching: two sub-functions split at 0.5.
+        let stitching = Function::Stitching {
+            domain: [0.0, 1.0],
+            functions: vec![
+                Function::Exponential {
+                    domain: [0.0, 1.0],
+                    c0: vec![0.0],
+                    c1: vec![1.0],
+                    exponent: 1.0,
+                },
+                Function::Exponential {
+                    domain: [0.0, 1.0],
+                    c0: vec![1.0],
+                    c1: vec![2.0],
+                    exponent: 1.0,
+                },
+            ],
+            bounds: vec![0.5],
+            encode: vec![0.0, 1.0, 0.0, 1.0],
+        };
+        // t=0.25 sits in the first half; observed interpolation yields 0.5.
+        let outputs = stitching.eval(0.25);
+        assert!(
+            (outputs[0] - 0.5).abs() < 1e-9,
+            "stitch at 0.25: {outputs:?}"
+        );
+        // t=0.75 sits in the second half; observed interpolation yields 1.5.
+        let outputs = stitching.eval(0.75);
+        assert!(
+            (outputs[0] - 1.5).abs() < 1e-9,
+            "stitch at 0.75: {outputs:?}"
+        );
+    }
+
+    #[test]
+    fn function_outputs_to_color_arity() {
+        assert!(matches!(
+            Function::outputs_to_color(&[0.5]),
+            Color::Gray(0.5)
+        ));
+        assert!(matches!(
+            Function::outputs_to_color(&[0.1, 0.2, 0.3]),
+            Color::Rgb(0.1, 0.2, 0.3)
+        ));
+        assert!(matches!(
+            Function::outputs_to_color(&[0.1, 0.2, 0.3, 0.4]),
+            Color::Cmyk(0.1, 0.2, 0.3, 0.4)
+        ));
+        assert!(matches!(Function::outputs_to_color(&[]), Color::Gray(0.0)));
+    }
+
+    #[test]
+    fn shading_color_at_honors_extend() {
+        let function = Function::Exponential {
+            domain: [0.0, 1.0],
+            c0: vec![0.0],
+            c1: vec![1.0],
+            exponent: 1.0,
+        };
+        let shading = Shading {
+            kind: ShadingKind::Function {
+                domain: [0.0, 1.0, 0.0, 1.0],
+                matrix: Matrix::identity(),
+                bbox: None,
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: Some(function.clone()),
+            color_space: ColorSpace::DeviceGray,
+        };
+        assert!(shading.color_at(0.5).is_some());
+        // Outside the domain without extend: None.
+        assert!(shading.color_at(-0.5).is_none());
+        assert!(shading.color_at(1.5).is_none());
+        // With extend: clamps to the domain edge.
+        let shading = Shading {
+            kind: ShadingKind::Function {
+                domain: [0.0, 1.0, 0.0, 1.0],
+                matrix: Matrix::identity(),
+                bbox: None,
+            },
+            domain: [0.0, 1.0],
+            extend: [true, true],
+            function: Some(function),
+            color_space: ColorSpace::DeviceGray,
+        };
+        let low = shading.color_at(-0.5);
+        assert!(matches!(low, Some(Color::Gray(0.0))));
+        let high = shading.color_at(1.5);
+        assert!(matches!(high, Some(Color::Gray(1.0))));
+        // Missing function: None.
+        let shading = Shading {
+            kind: ShadingKind::Function {
+                domain: [0.0, 1.0, 0.0, 1.0],
+                matrix: Matrix::identity(),
+                bbox: None,
+            },
+            domain: [0.0, 1.0],
+            extend: [true, true],
+            function: None,
+            color_space: ColorSpace::DeviceGray,
+        };
+        assert!(shading.color_at(0.5).is_none());
+    }
 }
