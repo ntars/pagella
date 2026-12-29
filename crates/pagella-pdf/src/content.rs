@@ -3238,8 +3238,7 @@ mod content_interpret_tests {
 mod content_coverage_tests {
     use super::*;
     use crate::geom::{
-        BlendMode, Color, ColorSpace, Device, FillRule, LineCap, LineJoin, Matrix, Path,
-        StrokeStyle, TextRun,
+        BlendMode, Color, FillRule, LineCap, LineJoin, Matrix, Path, StrokeStyle, TextRun,
     };
     use crate::object::Dict;
 
