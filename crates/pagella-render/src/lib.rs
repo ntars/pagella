@@ -1645,4 +1645,106 @@ mod render_helper_tests {
         assert!(pdf_error.to_string().contains("bad xref"));
         assert!(pdf_error.source().is_some());
     }
+
+    #[test]
+    fn shading_parameter_axial_radial_and_function() {
+        let axial = Shading {
+            kind: ShadingKind::Axial {
+                start: [0.0, 0.0],
+                end: [10.0, 0.0],
+            },
+            domain: [0.0, 1.0],
+            extend: [true, true],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        // t = projection onto the axis; off the segment it is clamped later.
+        assert_eq!(shading_parameter(&axial, 5.0, 3.0), Some(0.5));
+        assert_eq!(shading_parameter(&axial, -2.0, 0.0), Some(-0.2));
+        // Degenerate start==end returns None.
+        let degenerate = Shading {
+            kind: ShadingKind::Axial {
+                start: [1.0, 1.0],
+                end: [1.0, 1.0],
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        assert_eq!(shading_parameter(&degenerate, 5.0, 5.0), None);
+
+        let radial = Shading {
+            kind: ShadingKind::Radial {
+                start: [0.0, 0.0],
+                start_radius: 0.0,
+                end: [10.0, 0.0],
+                end_radius: 0.0,
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        assert_eq!(shading_parameter(&radial, 5.0, 0.0), Some(0.5));
+        // A concentric radial with equal radii has a degenerate quadratic:
+        // a == 0, and b == 0 when the point is on the axis line.
+        let concentric = Shading {
+            kind: ShadingKind::Radial {
+                start: [0.0, 0.0],
+                start_radius: 5.0,
+                end: [0.0, 0.0],
+                end_radius: 5.0,
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        assert_eq!(shading_parameter(&concentric, 1.0, 0.0), None);
+
+        // Function and mesh kinds return None.
+        let function = Shading {
+            kind: ShadingKind::Function {
+                domain: [0.0, 1.0, 0.0, 1.0],
+                matrix: Matrix::identity(),
+                bbox: None,
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        assert_eq!(shading_parameter(&function, 0.5, 0.5), None);
+    }
+
+    #[test]
+    fn shading_device_bounds_radial_and_axial() {
+        let shading = Shading {
+            kind: ShadingKind::Radial {
+                start: [50.0, 50.0],
+                start_radius: 10.0,
+                end: [50.0, 50.0],
+                end_radius: 40.0,
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        let bounds = shading_device_bounds(&shading, &Matrix::identity());
+        assert_eq!(bounds, Some((10.0, 10.0, 90.0, 90.0)));
+        // Axial and function kinds report no box.
+        let axial = Shading {
+            kind: ShadingKind::Axial {
+                start: [0.0, 0.0],
+                end: [10.0, 0.0],
+            },
+            domain: [0.0, 1.0],
+            extend: [false, false],
+            function: None,
+            color_space: ColorSpace::DeviceRgb,
+        };
+        assert_eq!(shading_device_bounds(&axial, &Matrix::identity()), None);
+    }
 }
