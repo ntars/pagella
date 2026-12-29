@@ -1612,4 +1612,38 @@ mod render_helper_tests {
         let _ = pixel;
         let _ = rendered.rgb.len();
     }
+
+    #[test]
+    fn render_page_rejects_invalid_dpi_and_degenerate_pages() {
+        let pdf = build_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+        ]);
+        let doc = Document::open(pdf).expect("open");
+        let page = doc.pages().expect("pages")[0].clone();
+        // dpi out of range
+        assert!(render_page(&doc, &page, 0.5).is_err());
+        assert!(render_page(&doc, &page, 3000.0).is_err());
+        // degenerate crop box
+        let mut bad = page.clone();
+        bad.crop_box = [0.0, 0.0, 0.0, 100.0];
+        assert!(render_page(&doc, &bad, 72.0).is_err());
+        // oversized raster
+        let mut huge = page.clone();
+        huge.crop_box = [0.0, 0.0, 1e5, 1e5];
+        assert!(render_page(&doc, &huge, 72.0).is_err());
+    }
+
+    #[test]
+    #[test]
+    fn render_error_variants_display_and_source() {
+        use std::error::Error;
+        let unsupported = RenderError::Unsupported("nope".to_owned());
+        assert_eq!(unsupported.to_string(), "nope");
+        assert!(unsupported.source().is_none());
+        let pdf_error = RenderError::from(pagella_pdf::PdfError::Syntax("bad xref".to_owned()));
+        assert!(pdf_error.to_string().contains("bad xref"));
+        assert!(pdf_error.source().is_some());
+    }
 }
