@@ -1939,7 +1939,6 @@ mod image_helper_tests {
     }
 
     #[test]
-    #[test]
     fn jpx_rejects_separation_and_devicen_color_spaces() {
         // PDFKit parity: DeviceN/Separation JPX XObjects stay unpainted.
         let document = minimal_document();
