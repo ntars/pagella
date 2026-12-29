@@ -1098,4 +1098,55 @@ mod tests {
             "real scanned pages case missing"
         );
     }
+
+    #[test]
+    fn pdf_render_suite_runs_and_metrics_are_consistent() {
+        let report = run_suite("pdf-render").expect("pdf-render registered");
+        assert_eq!(report.suite, "pdf-render");
+        assert!(!report.cases.is_empty());
+        let total = report
+            .metrics
+            .iter()
+            .find(|m| m.name == "cases_total")
+            .map(|m| m.value)
+            .unwrap_or(0.0);
+        assert!((total - report.cases.len() as f64).abs() < 1e-9);
+        let rate = report
+            .metrics
+            .iter()
+            .find(|m| m.name == "pass_rate")
+            .map(|m| m.value)
+            .unwrap_or(0.0);
+        assert!(rate >= 0.0 && rate <= 1.0);
+        assert!(
+            report
+                .metrics
+                .iter()
+                .any(|m| m.name == "p95_case_ms" && m.value >= 0.0)
+        );
+    }
+
+    #[test]
+    fn suite_lookup_and_names_are_consistent() {
+        let names = suite_names();
+        assert_eq!(names.len(), suites().len());
+        for suite in suites() {
+            assert!(names.contains(&suite.name));
+            assert!(!suite.description.is_empty());
+            assert_eq!(find_suite(suite.name).unwrap().name, suite.name);
+        }
+        assert!(find_suite("definitely-not-a-suite").is_none());
+    }
+
+    #[test]
+    fn report_json_carries_machine_and_metrics() {
+        let report = run_suite("smoke").expect("smoke");
+        let value = report.to_json();
+        assert_eq!(value["suite"], "smoke");
+        assert!(value["machine"].is_object());
+        assert!(value["metrics"].is_array());
+        assert!(!value["cases"].as_array().expect("cases").is_empty());
+        let text = value.to_string();
+        assert!(text.contains("started_at"));
+    }
 }
