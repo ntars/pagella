@@ -1510,4 +1510,88 @@ mod tests {
         let pdf = build_doc(&objects, trailer);
         assert!(Document::open_with_password_reparse(pdf, None).is_err());
     }
+
+    #[test]
+    fn get_object_and_resolve_reference_chains() {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+            b"<< /Value 42 >>".to_vec(),
+        ];
+        let pdf = build_doc(&objects, "<< /Size 5 /Root 1 0 R >>");
+        let doc = Document::open(pdf).expect("open");
+        // Direct fetch of a dictionary object.
+        let object = doc.get_object(4).expect("object 4");
+        assert!(matches!(object, Object::Dict(_)));
+        // Resolving a reference walks to the target; missing refs become Null.
+        let reference = Object::Reference((4, 0));
+        let resolved = doc.resolve(&reference);
+        assert!(matches!(resolved, Object::Dict(_)));
+        let missing = Object::Reference((99, 0));
+        let resolved = doc.resolve(&missing);
+        assert!(matches!(resolved, Object::Null));
+        // Resolving a plain value returns it unchanged.
+        let plain = Object::Integer(7);
+        assert!(doc.resolve(&plain) == Object::Integer(7));
+    }
+
+    #[test]
+    fn get_object_reports_not_found() {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ];
+        let pdf = build_doc(&objects, "<< /Size 4 /Root 1 0 R >>");
+        let doc = Document::open(pdf).expect("open");
+        assert!(matches!(doc.get_object(99), Err(PdfError::NotFound(_))));
+    }
+
+    #[test]
+    fn catalog_lookup_and_stream_decoding() {
+        let content = b"1 g";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+            {
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"endstream");
+                stream
+            },
+        ];
+        let pdf = build_doc(&objects, "<< /Size 5 /Root 1 0 R >>");
+        let doc = Document::open(pdf).expect("open");
+        let catalog = doc.catalog().expect("catalog");
+        assert!(catalog.get("Pages").is_some());
+        // decode_stream_object resolves a reference to a stream.
+        let reference = Object::Reference((4, 0));
+        let decoded = doc
+            .decode_stream_object(&reference)
+            .expect("decoded stream");
+        assert_eq!(decoded, content);
+        // A non-stream object is a syntax error.
+        assert!(
+            doc.decode_stream_object(&Object::Reference((1, 0)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn pages_with_refs_returns_references() {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 20] >>".to_vec(),
+        ];
+        let pdf = build_doc(&objects, "<< /Size 4 /Root 1 0 R >>");
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages_with_refs().expect("pages");
+        assert_eq!(pages.len(), 1);
+        assert!(matches!(pages[0].0, Some(_)));
+        assert!((pages[0].1.width() - 10.0).abs() < f64::EPSILON);
+        assert!((pages[0].1.height() - 20.0).abs() < f64::EPSILON);
+    }
 }
