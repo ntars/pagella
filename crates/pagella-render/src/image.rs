@@ -383,4 +383,109 @@ mod image_draw_tests {
         };
         assert_eq!(sample(&mask, 0.0, 1.0, [9, 8, 7]), (9, 8, 7, 255));
     }
+
+    #[test]
+    fn draw_image_interpolates_gradient_and_nearest_samples() {
+        // A 4x4 gradient: left column black, right column white.
+        let mut rgb = vec![0u8; 4 * 4 * 3];
+        for y in 0..4 {
+            for x in 0..4 {
+                let value = (x * 63 / 3) as u8;
+                rgb[(y * 4 + x) * 3] = value;
+                rgb[(y * 4 + x) * 3 + 1] = value;
+                rgb[(y * 4 + x) * 3 + 2] = value;
+            }
+        }
+        for interpolate in [false, true] {
+            let image = Image {
+                width: 4,
+                height: 4,
+                rgb: rgb.clone(),
+                alpha: None,
+                is_mask: false,
+                interpolate,
+            };
+            let mut canvas = canvas_for(&image);
+            draw_image(
+                &mut canvas,
+                &Matrix::identity(),
+                &image,
+                &Matrix::new(8.0, 0.0, 0.0, 8.0, 10.0, 10.0),
+                Color::Gray(1.0),
+                1.0,
+            );
+            // A pixel near the left edge is dark, near the right edge is light.
+            let left = &canvas.rgb[((12 * 64) + 11) * 3..((12 * 64) + 11) * 3 + 3];
+            let right = &canvas.rgb[((12 * 64) + 18) * 3..((12 * 64) + 18) * 3 + 3];
+            assert!(
+                left[0] < 60,
+                "left pixel should be dark: {left:?} interpolate={interpolate}"
+            );
+            assert!(
+                right[0] > 180,
+                "right pixel should be light: {right:?} interpolate={interpolate}"
+            );
+        }
+    }
+
+    #[test]
+    fn draw_image_degenerate_transform_and_out_of_canvas() {
+        let image = Image {
+            width: 2,
+            height: 2,
+            rgb: vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        };
+        // Zero-determinant transform paints nothing.
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::new(0.0, 0.0, 0.0, 0.0, 10.0, 10.0),
+            Color::Gray(1.0),
+            1.0,
+        );
+        assert!(canvas.rgb.iter().all(|&byte| byte == 255));
+        // A transform fully outside the canvas paints nothing.
+        let mut canvas = canvas_for(&image);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::new(10.0, 0.0, 0.0, 10.0, 500.0, 500.0),
+            Color::Gray(1.0),
+            1.0,
+        );
+        assert!(canvas.rgb.iter().all(|&byte| byte == 255));
+    }
+
+    #[test]
+    fn draw_image_respects_knockout_backdrop() {
+        let image = Image {
+            width: 2,
+            height: 2,
+            rgb: vec![255, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0],
+            alpha: None,
+            is_mask: false,
+            interpolate: false,
+        };
+        let mut canvas = canvas_for(&image);
+        canvas.knockout_backdrop = Some([0, 0, 255]);
+        draw_image(
+            &mut canvas,
+            &Matrix::identity(),
+            &image,
+            &Matrix::new(8.0, 0.0, 0.0, 8.0, 10.0, 10.0),
+            Color::Gray(1.0),
+            1.0,
+        );
+        // The painted region must not blend with the backdrop: a pixel inside
+        // the image is the pure red image pixel, not a red-blue mix.
+        let index = (12 * 64 + 12) * 3;
+        let pixel = &canvas.rgb[index..index + 3];
+        assert_eq!(pixel[0], 255, "knockout should keep source red: {pixel:?}");
+    }
 }
