@@ -51,3 +51,25 @@ impl fmt::Display for CliError {
 }
 
 impl std::error::Error for CliError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn exit_codes_match_the_contract() {
+        assert_eq!(CliError::Usage("u".into()).code(), 2);
+        assert_eq!(CliError::Runtime("r".into()).code(), 1);
+        assert_eq!(CliError::Validation("v".into()).code(), 3);
+        assert_eq!(EXIT_SUCCESS, 0);
+    }
+
+    #[test]
+    fn display_and_error_impl() {
+        let error = CliError::Validation("gate failed".into());
+        assert_eq!(error.to_string(), "gate failed");
+        let boxed: Box<dyn Error> = Box::new(error);
+        assert_eq!(boxed.to_string(), "gate failed");
+    }
+}

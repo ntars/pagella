@@ -3724,3 +3724,31 @@ fn edit_encrypted_pdf_reencrypts_new_objects() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+#[test]
+fn every_command_help_and_unknown_command() {
+    // Every listed command supports `--help` with a usage line.
+    for command in [
+        "render", "convert", "ocr", "edit", "sign", "validate", "merge", "split", "models",
+        "bench", "serve", "tag", "sbom", "text", "info", "diff", "gm", "interop", "typeset",
+        "reverse", "invoice", "license", "ofd", "math", "oracle",
+    ] {
+        let output = pagella(&[command, "--help"]);
+        assert_eq!(output.status.code(), Some(0), "`{command} --help`");
+        assert!(
+            stdout(&output).contains("USAGE:"),
+            "`{command} --help` missing usage"
+        );
+    }
+    // The `help` verb prints the top-level help, or a per-command help.
+    let output = pagella(&["help"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains("USAGE:"));
+    let output = pagella(&["help", "info"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stdout(&output).contains("info"));
+    // Unknown commands are usage errors with the contract exit code.
+    let output = pagella(&["frobnicate"]);
+    assert_eq!(output.status.code(), Some(2));
+    let output = pagella(&["help", "frobnicate"]);
+    assert_eq!(output.status.code(), Some(2));
+}

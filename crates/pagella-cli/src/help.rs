@@ -484,3 +484,32 @@ pub fn command_help(command: &CommandSpec) -> String {
     );
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_table_covers_all_implemented_subcommands() {
+        let names: Vec<&str> = COMMANDS.iter().map(|spec| spec.name).collect();
+        for expected in [
+            "render", "info", "text", "diff", "edit", "merge", "split", "sbom",
+        ] {
+            assert!(names.contains(&expected), "missing {expected}");
+        }
+        for spec in COMMANDS {
+            assert!(!spec.usage.is_empty());
+            assert!(!spec.summary.is_empty());
+        }
+    }
+
+    #[test]
+    fn renders_top_level_and_command_help() {
+        let top = top_level_help("1.0.0");
+        assert!(top.contains("pagella 1.0.0"));
+        let spec = find_command("info").expect("info spec");
+        let help = command_help(spec);
+        assert!(help.contains("info"));
+        assert!(find_command("nope").is_none());
+    }
+}
