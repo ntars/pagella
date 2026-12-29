@@ -865,4 +865,36 @@ mod text_render_tests {
         assert!(wrap_cff(&[1, 2, 3]).is_none());
         assert!(wrap_cff(&[]).is_none());
     }
+
+    #[test]
+    fn next_offset_adds_word_and_char_spacing() {
+        let font = base_font(None);
+        // A space adds word spacing; other codes add only char spacing.
+        let with_word = next_offset(&font, 32, 0.0, 0.0, 5.0, 10.0);
+        let without_word = next_offset(&font, 32, 0.0, 0.0, 0.0, 10.0);
+        assert!(with_word > without_word, "word spacing must widen the space advance");
+        let spaced = next_offset(&font, 65, 0.0, 2.0, 0.0, 10.0);
+        let plain = next_offset(&font, 65, 0.0, 0.0, 0.0, 10.0);
+        assert!(spaced > plain, "char spacing must widen the advance");
+    }
+
+    #[test]
+    fn fallback_skips_unsupported_scripts_and_render_mode_3() {
+        // A CID-style font without Unicode for the code draws nothing.
+        let mut font = base_font(None);
+        font.is_cid = true;
+        let mut run = run_for_font(&font);
+        run.bytes = vec![1];
+        let mut canvas = Canvas::new(32, 32);
+        let mut cache = HashMap::new();
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+        assert!(canvas.rgb.iter().all(|&byte| byte == 255));
+        // Render mode 3 (neither fill nor stroke) paints nothing.
+        let mut run = run_for_font(&base_font(None));
+        run.render_mode = 3;
+        run.bytes = b"Hi".to_vec();
+        let mut canvas = Canvas::new(32, 32);
+        render_text(&mut canvas, &Matrix::identity(), &run, &mut cache);
+        assert!(canvas.rgb.iter().all(|&byte| byte == 255));
+    }
 }
