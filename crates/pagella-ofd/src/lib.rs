@@ -1472,3 +1472,134 @@ mod signing_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ofd_coverage_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn error_display_and_debug() {
+        let cases: Vec<(OfdError, &str)> = vec![
+            (OfdError::Zip("bad".into()), "OFD zip error: bad"),
+            (
+                OfdError::MissingPart("x".into()),
+                "OFD package is missing required part: x",
+            ),
+            (
+                OfdError::Encoding("e".into()),
+                "OFD text part is not UTF-8: e",
+            ),
+            (OfdError::Xml("x".into()), "OFD XML error: x"),
+            (OfdError::MissingDocRoot, "OFD.xml has no DocRoot"),
+            (OfdError::Signing("s".into()), "OFD signing error: s"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), *expected);
+            assert!(!format!("{error:?}").is_empty());
+        }
+    }
+
+    #[test]
+    fn error_is_std_error() {
+        use std::error::Error;
+        let error = OfdError::Zip("z".into());
+        let boxed: Box<dyn Error> = Box::new(error);
+        assert!(boxed.to_string().contains("z"));
+        assert!(boxed.source().is_none());
+    }
+
+    #[test]
+    fn parse_rejects_non_zip_bytes() {
+        let result = OfdPackage::parse(b"not a zip at all");
+        assert!(matches!(result, Err(OfdError::Zip(_))));
+    }
+
+    #[test]
+    fn parse_rejects_missing_ofd_xml() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("Doc_0/Document.xml", options)
+                .expect("start");
+            writer
+                .write_all(b"<?xml version=\"1.0\"?><ofd:Document/>")
+                .expect("write");
+            writer.finish().expect("finish");
+        }
+        let bytes = cursor.into_inner();
+        let result = OfdPackage::parse(&bytes);
+        assert!(matches!(result, Err(OfdError::MissingPart(part)) if part == "OFD.xml"));
+    }
+
+    #[test]
+    fn parse_rejects_missing_doc_root() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("OFD.xml", options).expect("start");
+            writer
+                .write_all(
+                    b"<?xml version=\"1.0\"?><ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\"/>",
+                )
+                .expect("write");
+            writer.finish().expect("finish");
+        }
+        let bytes = cursor.into_inner();
+        assert!(matches!(
+            OfdPackage::parse(&bytes),
+            Err(OfdError::MissingDocRoot)
+        ));
+    }
+
+    #[test]
+    fn parse_rejects_missing_document_part() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("OFD.xml", options).expect("start");
+            writer
+                .write_all(
+                    b"<?xml version=\"1.0\"?><ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>",
+                )
+                .expect("write");
+            writer.finish().expect("finish");
+        }
+        let bytes = cursor.into_inner();
+        let result = OfdPackage::parse(&bytes);
+        assert!(matches!(result, Err(OfdError::MissingPart(part)) if part == "Doc_0/Document.xml"));
+    }
+
+    #[test]
+    fn parse_rejects_non_utf8_part() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("OFD.xml", options).expect("start");
+            let mut data = b"<?xml version=\"1.0\"?><ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\"><ofd:DocBody><ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot></ofd:DocBody></ofd:OFD>".to_vec();
+            data.extend_from_slice(&[0xFF, 0xFE]);
+            writer.write_all(&data).expect("write");
+            writer.finish().expect("finish");
+        }
+        let bytes = cursor.into_inner();
+        assert!(matches!(
+            OfdPackage::parse(&bytes),
+            Err(OfdError::Encoding(_))
+        ));
+    }
+
+    #[test]
+    fn validate_flags_malformed_package() {
+        let issues = validate_ofd11(b"garbage");
+        assert!(issues.iter().any(|issue| issue.code == "ofd11.package"));
+    }
+}
