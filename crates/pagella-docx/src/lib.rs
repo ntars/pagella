@@ -2014,4 +2014,127 @@ mod tests {
                 }
         }));
     }
+
+    #[test]
+    fn error_variants_display_and_implement_error() {
+        use std::error::Error;
+        assert_eq!(
+            DocxError::Zip("boom".to_owned()).to_string(),
+            "DOCX zip error: boom"
+        );
+        assert_eq!(
+            DocxError::MissingPart("word/document.xml".to_owned()).to_string(),
+            "DOCX package is missing required part: word/document.xml"
+        );
+        assert_eq!(
+            DocxError::Encoding("bad".to_owned()).to_string(),
+            "DOCX text part is not UTF-8: bad"
+        );
+        assert_eq!(
+            DocxError::Xml("bad".to_owned()).to_string(),
+            "DOCX XML error: bad"
+        );
+        assert_eq!(
+            DocxError::MissingBody.to_string(),
+            "DOCX document.xml has no w:body element"
+        );
+        assert_eq!(
+            DocxError::Write("boom".to_owned()).to_string(),
+            "DOCX write error: boom"
+        );
+        assert_eq!(
+            DocxError::Invalid("bad".to_owned()).to_string(),
+            "DOCX invalid value: bad"
+        );
+        let boxed: Box<dyn Error> = Box::new(DocxError::Zip("x".to_owned()));
+        assert_eq!(boxed.to_string(), "DOCX zip error: x");
+    }
+
+    #[test]
+    fn parse_rejects_non_zip_and_missing_parts() {
+        // Non-ZIP bytes are a container error.
+        let error = DocxPackage::parse(b"not a zip").expect_err("reject");
+        assert!(matches!(error, DocxError::Zip(_)));
+        // A ZIP without document.xml reports the missing part.
+        let bytes = docx_archive(None, None);
+        assert_eq!(
+            DocxPackage::parse(&bytes),
+            Err(DocxError::MissingPart("word/document.xml".to_owned()))
+        );
+    }
+
+    #[test]
+    fn convert_reports_missing_body_and_collects_warnings() {
+        // Valid package but no w:body element.
+        let no_body = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:other/></w:document>"#;
+        let bytes = docx_archive(Some(no_body), None);
+        assert_eq!(docx_to_ir(&bytes), Err(DocxError::MissingBody));
+        // A broken XML part is an XML error.
+        let broken = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body""#;
+        let bytes = docx_archive(Some(broken), None);
+        assert!(matches!(docx_to_ir(&bytes), Err(DocxError::Xml(_))));
+        // An unknown body element produces a warning while preserving the rest.
+        let unknown = r#"<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:weird/><w:p><w:r><w:t>Kept</w:t></w:r></w:p></w:body></w:document>"#;
+        let bytes = docx_archive(Some(unknown), None);
+        let (ir, warnings) = docx_to_ir_with_warnings(&bytes).expect("convert with warnings");
+        assert!(
+            warnings.iter().any(
+                |warning| matches!(warning, DocxWarning::UnknownBodyElement(tag) if tag == "weird")
+            ),
+            "{warnings:?}"
+        );
+        assert!(
+            ir.pages[0]
+                .blocks
+                .iter()
+                .any(|block| matches!(&block.kind, BlockKind::Text(text) if text == "Kept"))
+        );
+    }
+
+    #[test]
+    fn package_collects_headers_footers_and_media() {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer
+                .start_file("[Content_Types].xml", options)
+                .expect("content types");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+                )
+                .expect("write");
+            writer.start_file("_rels/.rels", options).expect("rels");
+            writer
+                .write_all(
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+                )
+                .expect("write");
+            for name in ["word/document.xml", "word/header1.xml", "word/footer1.xml"] {
+                writer.start_file(name, options).expect("part");
+                writer
+                    .write_all(DOCUMENT_XML.as_bytes())
+                    .expect("write part");
+            }
+            writer
+                .start_file("word/media/pic.png", options)
+                .expect("media");
+            writer
+                .write_all(&[0x89, 0x50, 0x4E, 0x47])
+                .expect("media bytes");
+            writer.finish().expect("finish");
+        }
+        let package = DocxPackage::parse(&cursor.into_inner()).expect("parse parts");
+        assert_eq!(package.headers.len(), 1);
+        assert_eq!(package.headers[0].name, "word/header1.xml");
+        assert_eq!(package.footers.len(), 1);
+        assert_eq!(package.footers[0].name, "word/footer1.xml");
+        assert!(package.media.get("word/media/pic.png").is_some());
+        assert!(package.styles_xml.is_none());
+        assert!(package.footnotes.is_none());
+        assert!(package.endnotes.is_none());
+        assert!(package.comments.is_none());
+    }
 }
