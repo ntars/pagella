@@ -1094,6 +1094,155 @@ mod tests {
         assert_eq!(&rendered.rgb[0..3], &[255, 255, 255]);
     }
 
+    #[test]
+    fn render_page_rejects_bad_dpi() {
+        let content = b"1 0 0 rg 10 10 80 80 re f";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+            {
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"endstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        assert!(render_page(&doc, &pages[0], 0.5).is_err());
+        assert!(render_page(&doc, &pages[0], 2401.0).is_err());
+        assert!(render_page(&doc, &pages[0], -1.0).is_err());
+    }
+
+    #[test]
+    fn render_page_rejects_degenerate_crop_box() {
+        let content = b"1 0 0 rg 10 10 80 80 re f";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Contents 4 0 R >>".to_vec(),
+            {
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"endstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        assert!(render_page(&doc, &pages[0], 72.0).is_err());
+    }
+
+    #[test]
+    fn render_page_rotations_swap_and_keep_dimensions() {
+        let content = b"1 0 0 rg 10 10 50 50 re f";
+        for (rotate, expected_w, expected_h) in
+            [(90, 200usize, 100usize), (180, 100, 200), (270, 200, 100)]
+        {
+            let objects: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 200] /Rotate {rotate} /Contents 4 0 R >>").into_bytes(),
+                {
+                    let mut stream =
+                        format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                    stream.extend_from_slice(content);
+                    stream.extend_from_slice(b"endstream");
+                    stream
+                },
+            ];
+            let pdf = build_pdf(&objects);
+            let doc = Document::open(pdf).expect("open");
+            let pages = doc.pages().expect("pages");
+            let rendered = render_page(&doc, &pages[0], 72.0).expect("render");
+            assert_eq!(
+                (rendered.width, rendered.height),
+                (expected_w, expected_h),
+                "rotate {rotate}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_error_display_and_source() {
+        use std::error::Error;
+        let pdf_err = RenderError::Pdf(pagella_pdf::PdfError::Syntax("bad".into()));
+        assert!(pdf_err.to_string().contains("bad"));
+        assert!(pdf_err.source().is_some());
+        let unsupported = RenderError::Unsupported("nope".into());
+        assert_eq!(unsupported.to_string(), "nope");
+        assert!(unsupported.source().is_none());
+        let pdf_err = pagella_pdf::PdfError::Syntax("x".into());
+        let converted: RenderError = pdf_err.into();
+        assert!(matches!(converted, RenderError::Pdf(_)));
+    }
+
+    #[test]
+    fn render_page_empty_content_produces_white_page() {
+        let content = b"";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_vec(),
+            {
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"endstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render");
+        assert_eq!(rendered.width, 10);
+        assert_eq!(rendered.height, 10);
+        assert!(rendered.rgb.iter().all(|&byte| byte == 255));
+    }
+
+    #[test]
+    fn render_page_gray_and_cmyk_fills() {
+        let gray = b"0.5 g 0 0 100 100 re f";
+        let cmyk = b"0 1 0 0 k 0 0 100 100 re f";
+        let contents: &[&[u8]] = &[gray, cmyk];
+        for content in contents {
+            let objects: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+                {
+                    let mut stream =
+                        format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                    stream.extend_from_slice(content);
+                    stream.extend_from_slice(b"endstream");
+                    stream
+                },
+            ];
+            let pdf = build_pdf(&objects);
+            let doc = Document::open(pdf).expect("open");
+            let pages = doc.pages().expect("pages");
+            let rendered = render_page(&doc, &pages[0], 72.0).expect("render");
+            let index = (50 * rendered.width + 50) * 3;
+            if content == gray {
+                let r = rendered.rgb[index];
+                let g = rendered.rgb[index + 1];
+                let b = rendered.rgb[index + 2];
+                assert!((r as i32 - g as i32).abs() <= 2);
+                assert!((r as i32 - b as i32).abs() <= 2);
+                assert!(r > 100 && r < 160);
+            } else {
+                // Pure magenta in DeviceCMYK: R high, G low, B high.
+                // (The `k` operator sets CMYK; `c` is a bezier operator.)
+                let pixel = &rendered.rgb[index..index + 3];
+                assert!(pixel[0] > 200, "magenta R: {pixel:?}");
+                assert!(pixel[1] < 50, "magenta G: {pixel:?}");
+                assert!(pixel[2] > 200, "magenta B: {pixel:?}");
+            }
+        }
+    }
     fn build_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();

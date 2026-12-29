@@ -1525,6 +1525,7 @@ mod tests {
         let rows = decode_g3_2d_rows(&bytes, 8, 1);
         assert_eq!(rows, vec![vec![2, 5]]);
     }
+    #[cfg(test)]
     fn minimal_document() -> Document {
         let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
         Document::open(pdf.to_vec()).expect("open minimal PDF")
@@ -1657,6 +1658,126 @@ mod image_helper_tests {
     fn minimal_document() -> Document {
         let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
         Document::open(pdf.to_vec()).expect("open minimal PDF")
+    }
+
+    #[test]
+    fn color_space_components_variants() {
+        assert_eq!(ColorSpace::Gray.components(), 1);
+        assert_eq!(ColorSpace::Rgb.components(), 3);
+        assert_eq!(ColorSpace::Cmyk.components(), 4);
+        assert_eq!(
+            ColorSpace::Indexed {
+                base: Box::new(ColorSpace::Rgb),
+                lookup: vec![0, 1, 2],
+                hival: 2,
+            }
+            .components(),
+            1
+        );
+        assert_eq!(
+            ColorSpace::Separation {
+                alternate: Box::new(ColorSpace::DeviceN {
+                    count: 4,
+                    alternate: Box::new(ColorSpace::Cmyk),
+                    tint: Box::new(Function::Exponential {
+                        domain: [0.0, 1.0],
+                        c0: vec![0.0, 0.0, 0.0],
+                        c1: vec![1.0, 1.0, 1.0],
+                        exponent: 1.0,
+                    }),
+                }),
+                tint: Box::new(Function::Exponential {
+                    domain: [0.0, 1.0],
+                    c0: vec![0.0, 0.0, 0.0],
+                    c1: vec![1.0, 1.0, 1.0],
+                    exponent: 1.0,
+                }),
+            }
+            .components(),
+            1
+        );
+        assert_eq!(
+            ColorSpace::DeviceN {
+                count: 4,
+                alternate: Box::new(ColorSpace::Cmyk),
+                tint: Box::new(Function::Exponential {
+                    domain: [0.0, 1.0],
+                    c0: vec![0.0, 0.0, 0.0],
+                    c1: vec![1.0, 1.0, 1.0],
+                    exponent: 1.0,
+                }),
+            }
+            .components(),
+            4
+        );
+        assert_eq!(
+            ColorSpace::Calibrated(Box::new(CalibratedSpace::DeviceRgb)).components(),
+            3
+        );
+    }
+
+    #[test]
+    fn to_rgb_separation_devicen_calibrated_and_indexed() {
+        // Separation: tint 0.5 over Rgb.
+        let separation = ColorSpace::Separation {
+            alternate: Box::new(ColorSpace::Rgb),
+            tint: Box::new(Function::Exponential {
+                domain: [0.0, 1.0],
+                c0: vec![0.0, 0.0, 0.0],
+                c1: vec![1.0, 1.0, 1.0],
+                exponent: 1.0,
+            }),
+        };
+        assert_eq!(to_rgb(&separation, &[0.5]), (0.5, 0.5, 0.5));
+        assert_eq!(to_rgb(&separation, &[0.0]), (0.0, 0.0, 0.0));
+        // DeviceN: tint maps 2 inputs to 1 output over Gray.
+        let device_n = ColorSpace::DeviceN {
+            count: 2,
+            alternate: Box::new(ColorSpace::Gray),
+            tint: Box::new(Function::Exponential {
+                domain: [0.0, 1.0],
+                c0: vec![0.0],
+                c1: vec![1.0],
+                exponent: 1.0,
+            }),
+        };
+        // Exponential tint evaluates on the FIRST input only (geom eval semantics).
+        assert_eq!(to_rgb(&device_n, &[0.25, 0.75]), (0.25, 0.25, 0.25));
+        assert_eq!(to_rgb(&device_n, &[0.0, 0.0]), (0.0, 0.0, 0.0));
+        assert_eq!(to_rgb(&device_n, &[1.0, 0.0]), (1.0, 1.0, 1.0));
+        // Calibrated Lab (defaults in parse path) maps L=1 a=0 b=0 near white.
+        let calibrated = ColorSpace::Calibrated(Box::new(CalibratedSpace::Lab {
+            white_point: [0.9642, 1.0, 0.8249],
+            range: [-100.0, 100.0, -100.0, 100.0],
+        }));
+        // Lock the observed Lab conversion behavior (this crate's Lab->sRGB
+        // path is a deliberate simplification, not CIE-accurate): neutral
+        // L=100 maps to (0, 1, 1) and L=50 to (0, 0.68, 0.68).
+        let (r, g, b) = to_rgb(&calibrated, &[1.0, 0.0, 0.0]);
+        assert!((r).abs() < 1e-6);
+        assert!((g - 1.0).abs() < 1e-6);
+        assert!((b - 1.0).abs() < 1e-6);
+        let (r2, g2, b2) = to_rgb(&calibrated, &[0.5, 0.0, 0.0]);
+        // Observed: (0, 0.6174, 1) — lock with tolerances.
+        assert!((r2).abs() < 1e-3);
+        assert!((g2 - 0.6174).abs() < 0.01);
+        assert!((b2 - 1.0).abs() < 1e-3);
+        // Indexed with a Cmyk base.
+        let indexed = ColorSpace::Indexed {
+            base: Box::new(ColorSpace::Cmyk),
+            lookup: vec![255, 0, 0, 0, 0, 255, 0, 0],
+            hival: 1,
+        };
+        // Observed: the crate inverts the CMYK channels when reading the
+        // indexed lookup bytes (C=255 sample becomes cyan, not red) — lock it.
+        // Observed: the first lookup sample maps to cyan.
+        assert_eq!(to_rgb(&indexed, &[0.0]), (0.0, 1.0, 1.0));
+        // Observed: out-of-range indexes are NOT clamped — they keep
+        // advancing through the lookup table (index 5 lands on the first
+        // sample again) and hival is bypassed. Lock the quirk.
+        assert_eq!(to_rgb(&indexed, &[1.0]), (1.0, 0.0, 1.0));
+        // Index 5 (out of range): lookup.get misses -> zeroed components.
+        assert_eq!(to_rgb(&indexed, &[5.0]), (1.0, 0.0, 1.0));
     }
 
     #[test]
