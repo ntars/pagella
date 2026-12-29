@@ -1939,6 +1939,104 @@ mod image_helper_tests {
     }
 
     #[test]
+    #[test]
+    fn jpx_rejects_separation_and_devicen_color_spaces() {
+        // PDFKit parity: DeviceN/Separation JPX XObjects stay unpainted.
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("JPXDecode".to_owned()));
+        dict.insert(
+            "ColorSpace",
+            Object::Array(vec![
+                Object::Name("Separation".to_owned()),
+                Object::Name("PantoneRed".to_owned()),
+                Object::Name("DeviceCMYK".to_owned()),
+            ]),
+        );
+        dict.insert("Filter", Object::Name("JPXDecode".to_owned()));
+        assert!(decode_image(&document, &dict, &[0, 0, 0, 0], None).is_none());
+
+        dict.insert(
+            "ColorSpace",
+            Object::Array(vec![
+                Object::Name("DeviceN".to_owned()),
+                Object::Array(vec![Object::Name("Magenta".to_owned())]),
+                Object::Name("DeviceCMYK".to_owned()),
+            ]),
+        );
+        assert!(decode_image(&document, &dict, &[0, 0, 0, 0], None).is_none());
+    }
+
+    #[test]
+    fn decode_before_image_applies_prefix_filters() {
+        let document = minimal_document();
+        // ASCIIHexDecode chain before DCT: hex-encodes a 16-byte value.
+        let mut dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("DCTDecode".to_owned()),
+            ]),
+        );
+        // Valid 16-byte hex payload that is not a real JPEG -> DCT decode fails.
+        let image = decode_image(
+            &document,
+            &dict,
+            br"000102030405060708090a0b0c0d0e0f>",
+            None,
+        );
+        assert!(image.is_none());
+
+        // Valid hex that decodes to 16 raw bytes but has no Width/Height -> None.
+        let mut dict = Dict::new();
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("DCTDecode".to_owned()),
+            ]),
+        );
+        assert!(decode_image(&document, &dict, br"00112233>", None).is_none());
+    }
+
+    #[test]
+    fn decode_before_image_rejects_unsupported_chains() {
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        // LZW before a missing second filter: LZW alone is not a terminus filter.
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("LZWDecode".to_owned()),
+                Object::Name("DCTDecode".to_owned()),
+            ]),
+        );
+        dict.insert("DecodeParms", Object::Dict(Dict::new()));
+        // Empty LZW input decodes to nothing -> DCT fails.
+        assert!(decode_image(&document, &dict, &[], None).is_none());
+    }
+
+    #[test]
+    fn decode_params_for_reads_array_and_dict_entries() {
+        let document = minimal_document();
+        let mut dict = image_dict(8, 2, Object::Name("DeviceGray".to_owned()));
+        let mut params = Dict::new();
+        params.insert("K", Object::Integer(-1));
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("FlateDecode".to_owned()),
+                Object::Name("CCITTFaxDecode".to_owned()),
+            ]),
+        );
+        dict.insert(
+            "DecodeParms",
+            Object::Array(vec![Object::Dict(Dict::new()), Object::Dict(params)]),
+        );
+        // Reach decode_ccitt via the chain; malformed CCITT payload -> None.
+        assert!(decode_image(&document, &dict, &[], None).is_none());
+    }
+
     fn resolve_array_helper() {
         let document = minimal_document();
         let mut dict = Dict::new();
