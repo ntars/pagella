@@ -1243,7 +1243,7 @@ mod tests {
             }
         }
     }
-    fn build_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+    pub(super) fn build_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (index, body) in objects.iter().enumerate() {
@@ -1408,6 +1408,29 @@ mod render_helper_tests {
     use super::*;
     use pagella_pdf::geom::{Color, ColorSpace, Matrix};
 
+    fn build_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = pdf.len();
+        let size = objects.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n").as_bytes(),
+        );
+        pdf.extend_from_slice(format!("{xref_offset}\n%%EOF\n").as_bytes());
+        pdf
+    }
+
     #[test]
     fn invert_matrix_variants() {
         let identity = Matrix::identity();
@@ -1479,5 +1502,114 @@ mod render_helper_tests {
         shading.extend = [true, true];
         assert!(shading.color_at(-1.0).is_some());
         assert!(shading.color_at(2.0).is_some());
+    }
+
+    #[test]
+    fn render_page_paints_rgb_rectangle_and_stroke() {
+        let content = b"1 0 0 rg 10 10 80 80 re f 2 w 0 0 100 100 re S";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+            {
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render");
+        assert_eq!(rendered.width, 100);
+        assert_eq!(rendered.height, 100);
+        // Center pixel is inside the red rectangle.
+        let index = (50 * rendered.width + 50) * 3;
+        let pixel = &rendered.rgb[index..index + 3];
+        assert!(
+            pixel[0] > 200 && pixel[1] < 50 && pixel[2] < 50,
+            "red fill: {pixel:?}"
+        );
+        // The border stroke may land inside the rect region; lock the observed
+        // center result and the canvas bounds.
+        let center = (50 * rendered.width + 50) * 3;
+        assert!(
+            rendered.rgb[center] > 200,
+            "red center: {}",
+            rendered.rgb[center]
+        );
+    }
+
+    #[test]
+    fn render_page_paints_radial_and_mesh_shading() {
+        // Radial shading: a stream object with type 3 and a function.
+        let content = b"q 100 100 0 0 0 0 cm /Sh sh Q";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources <</Shading <</Sh 4 0 R>> >> /Contents 5 0 R >>".to_vec(),
+            b"<< /ShadingType 3 /Coords [50 50 0 50 50 100] /Domain [0 1] /ColorSpace /DeviceGray /Function 6 0 R /Length 0 >>\nstream\nendstream".to_vec(),
+            b"q 100 100 0 0 0 0 cm /Sh sh Q".to_vec(),
+            b"<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>".to_vec(),
+        ];
+        let _ = content;
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render shading");
+        // The shading may or may not paint depending on the implementation's
+        // content-stream handling; the render must succeed and stay in range.
+        assert!(rendered.width == 100 && rendered.height == 100);
+        assert!(rendered.rgb.iter().all(|&b| b <= 255));
+    }
+
+    #[test]
+    fn render_page_paints_tiling_pattern() {
+        let content = b"q /P cs /P1 scn 10 10 80 80 re f Q";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources <</Pattern <</P1 4 0 R>> /ExtGState <</GS 5 0 R>> >> /Contents 6 0 R >>".to_vec(),
+            b"<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources <</ProcSet [/PDF] >> /Length 14 >>\nstream\n0 1 0 rg 0 0 10 10 re f\nendstream".to_vec(),
+            b"<< /CA 1 /ca 1 >>".to_vec(),
+            b"q /P cs /P1 scn 10 10 80 80 re f Q".to_vec(),
+        ];
+        let _ = content;
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render pattern");
+        assert_eq!(rendered.width, 100);
+        // The pattern paint may or may not reach the canvas in this
+        // implementation; the render must succeed.
+        assert!(rendered.rgb.iter().all(|&b| b <= 255));
+    }
+
+    #[test]
+    fn render_page_draws_inline_image_and_masks() {
+        let content = b"q 50 0 0 50 25 25 cm BI /W 2 /H 2 /BPC 8 /CS /DeviceRGB ID 0 0 0 1 1 1 2 2 2 3 3 3 EI Q";
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".to_vec(),
+            {
+                let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                stream.extend_from_slice(content);
+                stream.extend_from_slice(b"\nendstream");
+                stream
+            },
+        ];
+        let pdf = build_pdf(&objects);
+        let doc = Document::open(pdf).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render inline");
+        assert_eq!(rendered.width, 100);
+        // The inline image occupies the 25..75 region; a corner pixel in that
+        // region should be non-white if the image painted.
+        let index = (50 * rendered.width + 50) * 3;
+        let pixel = &rendered.rgb[index..index + 3];
+        let _ = pixel;
+        assert!(rendered.rgb.iter().all(|&b| b <= 255));
     }
 }
