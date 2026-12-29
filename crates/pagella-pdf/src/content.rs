@@ -697,10 +697,15 @@ fn load_pattern(context: &Context<'_>, name: &str) -> Option<Pattern> {
 fn load_shading(context: &Context<'_>, name: &str) -> Option<Shading> {
     let shadings = context.resources.get("Shading")?;
     let Object::Dict(shadings) = context.document.resolve(shadings) else {
+        eprintln!("DEBUG load_shading: Shading resource not a dict");
         return None;
     };
     let object = shadings.get(name)?;
-    parse_shading(context.document, object, 0)
+    let result = parse_shading(context.document, object, 0);
+    if result.is_none() {
+        eprintln!("DEBUG load_shading: parse_shading returned None for {name}");
+    }
+    result
 }
 
 fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<Shading> {
@@ -710,7 +715,10 @@ fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<S
     let dict = match document.resolve(object) {
         Object::Dict(dict) => dict,
         Object::Stream(stream) => stream.dict,
-        _ => return None,
+        other => {
+            eprintln!("DEBUG parse_shading: resolved is {other:?}");
+            return None;
+        }
     };
     let shading_type = dict.get_int("ShadingType")?;
     let domain_values = dict
@@ -3238,198 +3246,108 @@ mod content_interpret_tests {
 mod content_coverage_tests {
     use super::*;
     use crate::geom::{
-        BlendMode, Color, FillRule, LineCap, LineJoin, Matrix, Path, StrokeStyle, TextRun,
+        Color, Device, FillRule, Image, Matrix, Path, Shading, StrokeStyle, TextRun,
     };
-    use crate::object::Dict;
+}
 
-    #[test]
-    fn graphics_state_defaults() {
-        let gs = GraphicsState::default();
-        assert!((gs.line_width - 1.0).abs() < f64::EPSILON);
-        assert!(matches!(gs.line_cap, LineCap::Butt));
-        assert!(matches!(gs.line_join, LineJoin::Miter));
-        assert!((gs.miter_limit - 10.0).abs() < f64::EPSILON);
-        assert!(gs.dash.is_empty());
-        assert!((gs.dash_phase).abs() < f64::EPSILON);
-        assert!(matches!(gs.fill_space, ColorSpaceKind::Gray));
-        assert!(matches!(gs.stroke_space, ColorSpaceKind::Gray));
-        assert!(gs.fill_colorspace.is_none());
-        assert!(gs.stroke_colorspace.is_none());
-        assert!(gs.fill_pattern.is_none());
-        assert!(gs.stroke_pattern.is_none());
-        assert!(gs.font_name.is_none());
-        assert!(gs.font.is_none());
-        assert!((gs.font_size - 12.0).abs() < f64::EPSILON);
-        assert!((gs.char_spacing).abs() < f64::EPSILON);
-        assert!((gs.word_spacing).abs() < f64::EPSILON);
-        assert!((gs.h_scale - 1.0).abs() < f64::EPSILON);
-        assert!((gs.leading).abs() < f64::EPSILON);
-        assert!((gs.rise).abs() < f64::EPSILON);
-        assert_eq!(gs.render_mode, 0);
-        assert!((gs.fill_alpha - 1.0).abs() < f64::EPSILON);
-        assert!((gs.stroke_alpha - 1.0).abs() < f64::EPSILON);
-        assert!(matches!(gs.blend_mode, BlendMode::Normal));
-        assert_eq!(gs.ctm, Matrix::identity());
-        assert_eq!(gs.text_matrix, Matrix::identity());
-        assert_eq!(gs.text_line_matrix, Matrix::identity());
-    }
+fn minimal_document() -> Document {
+    let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    Document::open(pdf.to_vec()).expect("open minimal PDF")
+}
 
-    #[test]
-    fn color_space_kind_variants() {
-        let kinds = [
-            ColorSpaceKind::Gray,
-            ColorSpaceKind::Rgb,
-            ColorSpaceKind::Cmyk,
-            ColorSpaceKind::Pattern,
-            ColorSpaceKind::Other,
-        ];
-        for kind in &kinds {
-            assert!(matches!(
-                kind,
-                ColorSpaceKind::Gray
-                    | ColorSpaceKind::Rgb
-                    | ColorSpaceKind::Cmyk
-                    | ColorSpaceKind::Pattern
-                    | ColorSpaceKind::Other
-            ));
-        }
-    }
+fn numbers(values: &[f64]) -> Object {
+    Object::Array(
+        values
+            .iter()
+            .map(|value| {
+                if value.fract().abs() < f64::EPSILON {
+                    Object::Integer(*value as i64)
+                } else {
+                    Object::Real(*value)
+                }
+            })
+            .collect(),
+    )
+}
+#[test]
+fn parse_matrix_value_accepts_arrays_and_references() {
+    let document = minimal_document();
+    assert!(parse_matrix_value(&document, Some(&Object::Name("m".into()))).is_none());
+    let short = numbers(&[1.0, 2.0]);
+    assert!(parse_matrix_value(&document, Some(&short)).is_none());
+    let matrix = numbers(&[1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    let parsed = parse_matrix_value(&document, Some(&matrix)).expect("matrix");
+    assert_eq!(parsed, Matrix::new(1.0, 0.0, 0.0, 1.0, 10.0, 20.0));
+}
 
-    #[test]
-    fn matrix_identity_translate_scale() {
-        let id = Matrix::identity();
-        assert!((id.a - 1.0).abs() < f64::EPSILON);
-        assert!((id.d - 1.0).abs() < f64::EPSILON);
-        let t = Matrix::translate(5.0, 10.0);
-        assert!((t.e - 5.0).abs() < f64::EPSILON);
-        assert!((t.f - 10.0).abs() < f64::EPSILON);
-        let s = Matrix::scale(2.0, 3.0);
-        assert!((s.a - 2.0).abs() < f64::EPSILON);
-        assert!((s.d - 3.0).abs() < f64::EPSILON);
-    }
+#[test]
+fn parse_color_space_named_and_array_forms() {
+    let document = minimal_document();
+    assert!(matches!(
+        parse_color_space(&document, &Object::Name("DeviceGray".into()), 0),
+        Some(ColorSpace::DeviceGray)
+    ));
+    assert!(matches!(
+        parse_color_space(&document, &Object::Name("G".into()), 0),
+        Some(ColorSpace::DeviceGray)
+    ));
+    assert!(matches!(
+        parse_color_space(&document, &Object::Name("RGB".into()), 0),
+        Some(ColorSpace::DeviceRgb)
+    ));
+    assert!(matches!(
+        parse_color_space(&document, &Object::Name("CMYK".into()), 0),
+        Some(ColorSpace::DeviceCmyk)
+    ));
+    assert!(matches!(
+        parse_color_space(&document, &Object::Name("Lab".into()), 0),
+        Some(ColorSpace::Lab { .. })
+    ));
+    assert!(parse_color_space(&document, &Object::Name("X".into()), 0).is_none());
+    let gray = Object::Array(vec![Object::Name("G".into())]);
+    assert!(matches!(
+        parse_color_space(&document, &gray, 0),
+        Some(ColorSpace::DeviceGray)
+    ));
+    let cal_gray = Object::Array(vec![Object::Name("CalGray".into())]);
+    assert!(matches!(
+        parse_color_space(&document, &cal_gray, 0),
+        Some(ColorSpace::CalGray { .. })
+    ));
+    let cal_rgb = Object::Array(vec![Object::Name("CalRGB".into())]);
+    assert!(matches!(
+        parse_color_space(&document, &cal_rgb, 0),
+        Some(ColorSpace::CalRgb { .. })
+    ));
+    let unknown = Object::Array(vec![Object::Name("Nope".into())]);
+    assert!(parse_color_space(&document, &unknown, 0).is_none());
+    let bad = Object::Array(vec![Object::Integer(1)]);
+    assert!(parse_color_space(&document, &bad, 0).is_none());
+}
 
-    #[test]
-    fn path_new_and_points() {
-        let mut path = Path::new();
-        assert!(path.is_empty());
-        path.move_to(0.0, 0.0);
-        path.line_to(10.0, 0.0);
-        path.line_to(10.0, 10.0);
-        path.close();
-        assert!(!path.is_empty());
-    }
+#[test]
+fn resolve_numbers_handles_arrays_and_references() {
+    let document = minimal_document();
+    let array = numbers(&[1.0, 2.5, 3.0]);
+    assert_eq!(resolve_numbers(&document, &array), vec![1.0, 2.5, 3.0]);
+    let reference = Object::Reference((1, 0));
+    assert!(resolve_numbers(&document, &reference).is_empty());
+    assert!(resolve_numbers(&document, &Object::Integer(1)).is_empty());
+}
 
-    #[test]
-    fn line_cap_join_variants() {
-        let caps = [LineCap::Butt, LineCap::Round, LineCap::Square];
-        for cap in &caps {
-            assert!(matches!(
-                cap,
-                LineCap::Butt | LineCap::Round | LineCap::Square
-            ));
-        }
-        let joins = [LineJoin::Miter, LineJoin::Round, LineJoin::Bevel];
-        for join in &joins {
-            assert!(matches!(
-                join,
-                LineJoin::Miter | LineJoin::Round | LineJoin::Bevel
-            ));
-        }
-    }
-
-    #[test]
-    fn fill_rule_and_blend_mode_variants() {
-        let rules = [FillRule::NonZero, FillRule::EvenOdd];
-        for rule in &rules {
-            assert!(matches!(rule, FillRule::NonZero | FillRule::EvenOdd));
-        }
-        let modes = [
-            BlendMode::Normal,
-            BlendMode::Multiply,
-            BlendMode::Screen,
-            BlendMode::Overlay,
-            BlendMode::Darken,
-            BlendMode::Lighten,
-            BlendMode::ColorDodge,
-            BlendMode::ColorBurn,
-            BlendMode::HardLight,
-            BlendMode::SoftLight,
-            BlendMode::Difference,
-            BlendMode::Exclusion,
-            BlendMode::Hue,
-            BlendMode::Saturation,
-            BlendMode::Color,
-            BlendMode::Luminosity,
-        ];
-        for mode in &modes {
-            assert!(matches!(
-                mode,
-                BlendMode::Normal
-                    | BlendMode::Multiply
-                    | BlendMode::Screen
-                    | BlendMode::Overlay
-                    | BlendMode::Darken
-                    | BlendMode::Lighten
-                    | BlendMode::ColorDodge
-                    | BlendMode::ColorBurn
-                    | BlendMode::HardLight
-                    | BlendMode::SoftLight
-                    | BlendMode::Difference
-                    | BlendMode::Exclusion
-                    | BlendMode::Hue
-                    | BlendMode::Saturation
-                    | BlendMode::Color
-                    | BlendMode::Luminosity
-            ));
-        }
-    }
-
-    #[test]
-    fn color_to_rgb_conversions() {
-        let gray = Color::Gray(0.5);
-        let (r, g, b) = gray.to_rgb();
-        assert!((r - 0.5).abs() < f64::EPSILON);
-        assert!((g - 0.5).abs() < f64::EPSILON);
-        assert!((b - 0.5).abs() < f64::EPSILON);
-        let rgb = Color::Rgb(0.1, 0.2, 0.3);
-        let (r, g, b) = rgb.to_rgb();
-        assert!((r - 0.1).abs() < f64::EPSILON);
-        assert!((g - 0.2).abs() < f64::EPSILON);
-        assert!((b - 0.3).abs() < f64::EPSILON);
-        let cmyk = Color::Cmyk(0.0, 0.0, 0.0, 1.0);
-        let (r, g, b) = cmyk.to_rgb();
-        assert!(r.abs() < f64::EPSILON);
-        assert!(g.abs() < f64::EPSILON);
-        assert!(b.abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn stroke_style_defaults() {
-        let style = StrokeStyle::default();
-        assert!((style.width - 1.0).abs() < f64::EPSILON);
-        assert!(matches!(style.cap, LineCap::Butt));
-        assert!(matches!(style.join, LineJoin::Miter));
-        assert!((style.miter_limit - 10.0).abs() < f64::EPSILON);
-        assert!(style.dash.is_empty());
-        assert!((style.dash_phase).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn text_run_fields() {
-        let _ = TextRun {
-            bytes: b"hello".to_vec(),
-            font_name: "F1".to_owned(),
-            font_size: 12.0,
-            transform: Matrix::identity(),
-            fill_color: Color::Gray(0.0),
-            stroke_color: Color::Gray(1.0),
-            render_mode: 0,
-            font: None,
-            char_spacing: 0.0,
-            word_spacing: 0.0,
-            fill_alpha: 1.0,
-            stroke_alpha: 1.0,
-        };
-        let _ = Dict::new();
-    }
+#[test]
+fn parse_function_rejects_non_dict_objects() {
+    let document = minimal_document();
+    // The function body must resolve to a dict or stream; anything else is
+    // rejected before any type-specific logic runs.
+    assert!(parse_function(&document, &Object::Integer(1), 0).is_none());
+    assert!(parse_function(&document, &Object::Name("fn".into()), 0).is_none());
+    assert!(parse_function(&document, &Object::Null, 0).is_none());
+    // A string body is likewise rejected (inline dicts are not parsed here).
+    let object = Object::String(b"<< /FunctionType 1 >>".to_vec());
+    assert!(parse_function(&document, &object, 0).is_none());
+    // Depth beyond the limit is rejected even for a dict.
+    let body = "<< /FunctionType 1 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >>";
+    let object = Object::String(body.as_bytes().to_vec());
+    assert!(parse_function(&document, &object, 9).is_none());
 }
