@@ -3353,11 +3353,10 @@ mod content_coverage_tests {
         use super::*;
         use crate::document::Document;
         use crate::geom::{
-            BlendMode, Color, Device, FillRule, Image, Matrix, Path, Pattern, Shading, SoftMask,
+            BlendMode, Device, FillRule, Image, Matrix, Path, Pattern, Shading, SoftMask,
             StrokeStyle, TextRun,
         };
         use std::rc::Rc;
-        use std::sync::Arc;
 
         /// Records every device call for assertions.
         #[derive(Default)]
