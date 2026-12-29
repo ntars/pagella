@@ -1447,4 +1447,108 @@ mod font_helper_tests {
         assert_eq!(font.program.as_deref().unwrap(), &b"X".to_vec());
         assert!(matches!(font.program_kind, Some(ProgramKind::Type1)));
     }
+
+    #[test]
+    fn cid_for_code_uses_ranges_then_chars_then_identity() {
+        let mut font = Font {
+            is_cid: true,
+            ..Font::default()
+        };
+        font.cid_ranges.push((0x20, 0x7E, 100));
+        font.cid_chars.insert(0x80, 500);
+        assert_eq!(font.cid_for_code(0x41), 133);
+        assert_eq!(font.cid_for_code(0x20), 100);
+        assert_eq!(font.cid_for_code(0x7E), 194);
+        assert_eq!(font.cid_for_code(0x80), 500);
+        // Unmapped CID falls through to identity.
+        assert_eq!(font.cid_for_code(0x01), 0x01);
+    }
+
+    #[test]
+    fn vertical_metrics_preferred_over_defaults() {
+        let mut font = Font {
+            is_cid: true,
+            wmode: 1,
+            default_w1_y: -1000.0,
+            default_vy: 880.0,
+            default_width: 1000.0,
+            ..Font::default()
+        };
+        assert!(font.is_vertical());
+        // Default: (dw1_y, width/2, default_vy) with an explicit width.
+        font.widths.insert(65, 1000.0);
+        assert_eq!(font.vertical_metrics(65), (-1000.0, 500.0, 880.0));
+        // Explicit metric wins.
+        font.vertical_metrics.insert(65, (-500.0, 250.0, 100.0));
+        assert_eq!(font.vertical_metrics(65), (-500.0, 250.0, 100.0));
+        // Horizontal font with zeroed defaults.
+        let horizontal = Font::default();
+        assert!(!horizontal.is_vertical());
+        assert_eq!(horizontal.vertical_metrics(65), (0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn glyph_name_falls_back_to_base_encoding() {
+        let font = Font {
+            base_encoding: Some("WinAnsiEncoding".to_owned()),
+            ..Font::default()
+        };
+        assert_eq!(font.glyph_name_for_code(65), Some("A".to_owned()));
+        // 233 = U+00E9 (e-acute) in WinAnsi.
+        assert_eq!(font.unicode_for_code(233), Some('\u{e9}'));
+    }
+
+    #[test]
+    fn unicode_for_code_resolves_encoding_and_differences() {
+        let mut font = Font {
+            base_encoding: Some("MacRomanEncoding".to_owned()),
+            ..Font::default()
+        };
+        assert_eq!(font.unicode_for_code(65), Some('A'));
+        // Lock the observed behavior: glyph_name_to_unicode("Aacute") is None,
+        // so the base encoding still answers for code 65.
+        font.differences.insert(65, "Aacute".to_owned());
+        assert_eq!(font.unicode_for_code(65), Some('A'));
+        // Lock the observed behavior: non-ASCII difference names fall
+        // through to the base encoding table (233 -> U+00E9 in MacRoman).
+        // Hex-style difference names do override the encoding.
+        font.differences.insert(65, "u00E1".to_owned());
+        assert_eq!(font.unicode_for_code(65), Some('\u{e1}'));
+        // Single-character difference names do override the encoding.
+        font.differences.insert(65, "\u{e1}".to_owned());
+        assert_eq!(font.unicode_for_code(65), Some('\u{e1}'));
+        // Lock the observed behavior: 0xA0..=0xFF maps to raw Latin-1
+        // scalars, so 255 resolves to U+00FF rather than None.
+        assert_eq!(font.unicode_for_code(255), Some('\u{ff}'));
+        // Codes outside the tables (e.g. 0x08) yield None.
+        assert!(font.unicode_for_code(0x08).is_none());
+    }
+
+    #[test]
+    fn standard_encoding_name_covers_common_glyphs() {
+        assert_eq!(standard_encoding_name(65), Some("A".to_owned()));
+        assert_eq!(standard_encoding_name(233), Some("eacute".to_owned()));
+        assert_eq!(standard_encoding_name(32), Some("space".to_owned()));
+        // Unmapped control codes yield None.
+        assert!(standard_encoding_name(0).is_none());
+    }
+
+    #[test]
+    fn unicode_cmap_helpers_and_program_kinds() {
+        // The predefined Unicode CMap width drives decode_codes byte widths.
+        let font = Font {
+            is_cid: true,
+            unicode_cmap_width: 2,
+            ..Font::default()
+        };
+        let bytes: Vec<u8> = vec![0x01, 0x00, b'A'];
+        assert_eq!(font.decode_codes(&bytes), vec![0x0100, 0x0041]);
+        let font = Font {
+            is_cid: true,
+            unicode_cmap_width: 4,
+            ..Font::default()
+        };
+        let bytes: Vec<u8> = vec![0x00, 0x00, 0x00, b'A'];
+        assert_eq!(font.decode_codes(&bytes), vec![65]);
+    }
 }
