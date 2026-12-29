@@ -977,3 +977,256 @@ mod tests {
         assert_eq!(canvas.rgb[3], 127);
     }
 }
+
+#[cfg(test)]
+mod canvas_fill_tests {
+    use super::*;
+    use pagella_pdf::geom::{
+        BlendMode, FillRule, LineCap, LineJoin, Matrix, Path, Segment, StrokeStyle,
+    };
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<(f64, f64)> {
+        vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+    }
+
+    #[test]
+    fn fill_polygons_paints_interior() {
+        let mut canvas = Canvas::new(32, 32);
+        canvas.fill_polygons(
+            &[rect(10.0, 10.0, 10.0, 10.0)],
+            [255, 0, 0],
+            FillRule::NonZero,
+        );
+        let index = (15 * 32 + 15) * 3;
+        assert_eq!(&canvas.rgb[index..index + 3], &[255, 0, 0]);
+        // Zero alpha is a no-op.
+        let mut canvas = Canvas::new(32, 32);
+        canvas.fill_polygons_alpha(
+            &[rect(10.0, 10.0, 10.0, 10.0)],
+            [255, 0, 0],
+            FillRule::NonZero,
+            0.0,
+        );
+        let index = (15 * 32 + 15) * 3;
+        assert_eq!(&canvas.rgb[index..index + 3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn fill_polygons_even_odd_hole() {
+        let mut canvas = Canvas::new(32, 32);
+        canvas.fill_polygons(
+            &[rect(5.0, 5.0, 20.0, 20.0), rect(12.0, 12.0, 6.0, 6.0)],
+            [0, 0, 255],
+            FillRule::EvenOdd,
+        );
+        let center = (15 * 32 + 15) * 3;
+        assert_eq!(&canvas.rgb[center..center + 3], &[255, 255, 255]);
+        let edge = (9 * 32 + 9) * 3;
+        assert_eq!(&canvas.rgb[edge..edge + 3], &[0, 0, 255]);
+        // NonZero fills the inner ring too when both wind the same way.
+        let mut canvas = Canvas::new(32, 32);
+        canvas.fill_polygons(
+            &[rect(5.0, 5.0, 20.0, 20.0), rect(12.0, 12.0, 6.0, 6.0)],
+            [0, 0, 255],
+            FillRule::NonZero,
+        );
+        let center = (15 * 32 + 15) * 3;
+        assert_eq!(&canvas.rgb[center..center + 3], &[0, 0, 255]);
+    }
+
+    #[test]
+    fn clip_region_limits_filling() {
+        let mut canvas = Canvas::new(32, 32);
+        canvas.intersect_clip(&[rect(4.0, 4.0, 8.0, 8.0)], FillRule::NonZero);
+        let bounds = canvas.clip_bounds();
+        assert_eq!(bounds, Some((4, 4, 12, 12)));
+        // Filling the whole canvas is clipped to the region.
+        canvas.fill_polygons(
+            &[rect(0.0, 0.0, 32.0, 32.0)],
+            [10, 20, 30],
+            FillRule::NonZero,
+        );
+        let inside = (7 * 32 + 7) * 3;
+        assert_eq!(&canvas.rgb[inside..inside + 3], &[10, 20, 30]);
+        let outside = (25 * 32 + 25) * 3;
+        assert_eq!(&canvas.rgb[outside..outside + 3], &[255, 255, 255]);
+        // A second intersect shrinks the clip to the overlap.
+        canvas.intersect_clip(&[rect(8.0, 8.0, 16.0, 16.0)], FillRule::NonZero);
+        assert_eq!(canvas.clip_bounds(), Some((8, 8, 12, 12)));
+    }
+
+    #[test]
+    fn empty_clip_bounds_report_zero() {
+        let mut canvas = Canvas::new(16, 16);
+        canvas.intersect_clip(&[], FillRule::NonZero);
+        assert_eq!(canvas.clip_bounds(), Some((0, 0, 0, 0)));
+        let mut canvas = Canvas::new(16, 16);
+        canvas.intersect_clip(&[vec![(5.0, 5.0)]], FillRule::NonZero);
+        assert_eq!(canvas.clip_bounds(), Some((0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn downsample_boxes_average() {
+        let mut canvas = Canvas::new(4, 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                let index = (y * 4 + x) * 3;
+                canvas.rgb[index] = if x < 2 { 100 } else { 200 };
+                canvas.rgb[index + 1] = 0;
+                canvas.rgb[index + 2] = 0;
+            }
+        }
+        let small = canvas.downsample(2);
+        assert_eq!((small.width, small.height), (2, 2));
+        // Left cell averages the 100 column; right cell averages the 200 column.
+        let left = &small.rgb[0..3];
+        let right = &small.rgb[3..6];
+        assert!(left[0] < 150 && right[0] > 150, "{left:?} {right:?}");
+        let same = canvas.downsample(1);
+        assert_eq!((same.width, same.height), (4, 4));
+    }
+
+    #[test]
+    fn stroke_subpaths_builds_polygons() {
+        let subpath = FlatSubpath {
+            points: vec![(0.0, 5.0), (20.0, 5.0)],
+            closed: false,
+        };
+        let style = StrokeStyle {
+            width: 2.0,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+            miter_limit: 10.0,
+            dash: Vec::new(),
+            dash_phase: 0.0,
+        };
+        let polygons = stroke_subpaths(&[subpath], &style, 1.0);
+        assert!(polygons.iter().all(|p| p.len() >= 3));
+        // Zero width produces nothing.
+        let style = StrokeStyle {
+            width: 0.0,
+            ..style
+        };
+        assert!(
+            stroke_subpaths(
+                &[FlatSubpath {
+                    points: vec![(0.0, 0.0), (5.0, 0.0)],
+                    closed: false
+                }],
+                &style,
+                1.0
+            )
+            .is_empty()
+        );
+        // Dashed line splits the stroke into multiple parts.
+        let style = StrokeStyle {
+            dash: vec![3.0, 2.0],
+            ..StrokeStyle::default()
+        };
+        let long = FlatSubpath {
+            points: vec![(0.0, 0.0), (30.0, 0.0)],
+            closed: false,
+        };
+        let polygons = stroke_subpaths(&[long], &style, 1.0);
+        assert!(polygons.len() >= 2);
+        // Closed subpath gets its endpoint repeated.
+        let closed = FlatSubpath {
+            points: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)],
+            closed: true,
+        };
+        let style = StrokeStyle {
+            width: 2.0,
+            ..StrokeStyle::default()
+        };
+        let polygons = stroke_subpaths(&[closed], &style, 1.0);
+        assert!(polygons.iter().all(|p| p.len() >= 3));
+    }
+
+    #[test]
+    fn flatten_path_linear_and_cubic() {
+        let mut path = Path::new();
+        path.move_to(0.0, 0.0);
+        path.line_to(10.0, 0.0);
+        path.line_to(10.0, 10.0);
+        path.close();
+        let flat = flatten_path(&path, &Matrix::identity(), 0.5);
+        assert!(flat.iter().all(|s| s.points.len() >= 2));
+        let mut path = Path::new();
+        path.move_to(0.0, 0.0);
+        path.curve_to((5.0, 10.0), (15.0, 10.0), (20.0, 0.0));
+        path.close();
+        let flat = flatten_path(&path, &Matrix::identity(), 0.01);
+        assert!(flat.first().is_some_and(|s| s.points.len() >= 3));
+        // Transform scales the output.
+        let mut path = Path::new();
+        path.move_to(0.0, 0.0);
+        path.line_to(1.0, 0.0);
+        path.close();
+        let flat = flatten_path(&path, &Matrix::scale(10.0, 10.0), 0.5);
+        let last = *flat.first().unwrap().points.last().unwrap();
+        assert!((last.0 - 10.0).abs() < 1e-6);
+        // Degenerate segment (collinear with zero length) is deduped.
+        let mut path = Path::new();
+        path.move_to(0.0, 0.0);
+        path.line_to(10.0, 0.0);
+        path.line_to(10.0, 0.0);
+        path.close();
+        let flat = flatten_path(&path, &Matrix::identity(), 0.5);
+        assert!(flat.first().is_some_and(|s| s.points.len() >= 2));
+        let _ = Segment::Line(1.0, 1.0);
+    }
+
+    #[test]
+    fn all_blend_modes_run_without_panicking() {
+        let mut canvas = Canvas::new(8, 8);
+        for mode in [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::HardLight,
+            BlendMode::SoftLight,
+            BlendMode::Difference,
+            BlendMode::Exclusion,
+            BlendMode::Hue,
+            BlendMode::Saturation,
+            BlendMode::Color,
+        ] {
+            canvas.blend_mode = mode;
+            canvas.blend(3, 3, [200, 100, 50], 0.8);
+        }
+        // Knockout backdrop path.
+        let mut canvas = Canvas::new(8, 8);
+        canvas.blend_mode = BlendMode::Normal;
+        canvas.knockout_backdrop = Some([10, 20, 30]);
+        canvas.blend(3, 3, [200, 100, 50], 0.5);
+    }
+
+    #[test]
+    fn soft_mask_and_knockout_alpha_paths() {
+        let mut canvas = Canvas::new(8, 8);
+        canvas.soft_mask = Some(std::rc::Rc::new(vec![
+            0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255, 255,
+            255, 255, 0, 0, 0, 0, 255, 255, 255, 255,
+        ]));
+        canvas.blend(3, 3, [255, 0, 0], 1.0);
+        let mut canvas = Canvas::new(8, 8);
+        canvas.knockout_backdrop = Some([128; 3]);
+        canvas.blend(3, 3, [255, 0, 0], 1.0);
+    }
+
+    #[test]
+    fn blend_run_scans_with_coverage() {
+        let mut canvas = Canvas::new(16, 16);
+        canvas.blend_run_scalar(8, 4, &[0.0, 1.0, 4.0, 8.0, 0.0], [0, 128, 255], 1.0);
+        let hit = (8 * 16 + 7) * 3;
+        assert_ne!(&canvas.rgb[hit..hit + 3], &[255, 255, 255]);
+        let miss = (8 * 16 + 4) * 3;
+        assert_eq!(&canvas.rgb[miss..miss + 3], &[255, 255, 255]);
+        canvas.blend_run_simd(8, 4, &[8.0, 8.0], [0, 0, 128], 1.0);
+    }
+}

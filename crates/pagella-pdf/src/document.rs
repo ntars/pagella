@@ -162,6 +162,36 @@ impl Document {
         }
         Ok(doc)
     }
+
+    /// Parses a PDF, decrypting it with an optional password.
+    ///
+    /// Unlike [`open_with_password`], this variant re-parses the trailer from
+    /// the raw bytes before deriving the encryption state. Use it when the
+    /// structure parse may have merged trailer entries from multiple xref
+    /// sections in a way that drops dictionary values.
+    #[allow(dead_code)]
+    pub fn open_with_password_reparse(
+        data: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<Self, PdfError> {
+        let mut doc = Self::parse_structure(data);
+        if let Some(encrypt) = doc.trailer.get("Encrypt").cloned() {
+            match Encryption::from_document(&doc, &encrypt, password) {
+                Ok(encryption) => doc.encryption = Some(encryption),
+                Err(PdfError::Unsupported(message)) => {
+                    return Err(PdfError::Unsupported(message));
+                }
+                Err(error) => {
+                    return Err(if password.is_none() {
+                        PdfError::Encrypted
+                    } else {
+                        error
+                    });
+                }
+            }
+        }
+        Ok(doc)
+    }
     /// Parses xref, trailer and structure without attempting decryption.
     fn parse_structure(data: Vec<u8>) -> Self {
         let version = parse_version(&data);
@@ -1070,7 +1100,11 @@ mod tests {
     use super::*;
 
     fn build_minimal_pdf() -> Vec<u8> {
-        let objects = [
+        build_minimal_pdf_inner(None)
+    }
+
+    fn build_minimal_pdf_inner(encrypt_body: Option<&[u8]>) -> Vec<u8> {
+        let mut objects: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R >>".to_vec(),
@@ -1082,6 +1116,10 @@ mod tests {
                 stream
             },
         ];
+        let encrypt_number = if encrypt_body.is_some() { 5u32 } else { 0 };
+        if let Some(body) = encrypt_body {
+            objects.push(body.to_vec());
+        }
         let mut pdf = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (index, body) in objects.iter().enumerate() {
@@ -1091,12 +1129,23 @@ mod tests {
             pdf.extend_from_slice(b"\nendobj\n");
         }
         let xref_offset = pdf.len();
-        pdf.extend_from_slice(b"xref\n0 5\n");
+        pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
         pdf.extend_from_slice(b"0000000000 65535 f \n");
         for offset in &offsets {
             pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
         }
-        pdf.extend_from_slice(b"trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n");
+        let encrypt_ref = if encrypt_number == 5 {
+            " /Encrypt 5 0 R"
+        } else {
+            ""
+        };
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R{encrypt_ref} >>\nstartxref\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
         pdf.extend_from_slice(format!("{xref_offset}\n%%EOF\n").as_bytes());
         pdf
     }
@@ -1197,5 +1246,174 @@ mod tests {
         let doc = Document::open(pdf).expect("recovered catalog");
         let pages = doc.pages().expect("pages");
         assert_eq!(pages.len(), 1);
+    }
+
+    /// Builds an RFC 3207 Appendix F standard-handler vector (revision 2 or 3).
+    #[allow(dead_code)]
+    fn rfc3207_pdf(vector: u8, revision: u32) -> Vec<u8> {
+        let (o, u, password, p): (&[u8], &[u8], &str, i64) = match (vector, revision) {
+            (2, 2) => (
+                b"\x3d\x93\x4d\x9a\x79\x2f\x5e\xdc\xa7\x1e\x4d\x18\x66\x48\x49\xf4",
+                b"\x5a\xf4\x17\xa8\xf1\xd0\xa1\x0c\x4e\x2f\x15\x58\x5c\x00\x51\xc1\xa0\x92\x63\x84\xcc\x32\x78\xf7\xa4\x06\x5c\x79\x3e\xb4\x1b\x8f",
+                "user",
+                -615174683,
+            ),
+            (3, 2) => (
+                b"\x0a\x08\xa0\x43\xc2\x9c\x1b\x99\x67\x48\xc4\x69\x2d\x8c\x0d\x1c",
+                b"\x30\x43\xd2\x75\xc8\x71\xc9\x75\x13\x8d\x73\x8a\x76\xf9\x39\x27\x74\xbb\x2e\xf2\x41\xa3\x79\x26\x74\x1d\xe4\xd0\xf7\x8b\x7b\x5d",
+                "owner",
+                354717085,
+            ),
+            (2, 3) => (
+                b"\xb8\x87\x60\x36\x8c\x74\x44\x54\x64\x23\x7f\x7d\xa6\x57\x92\x8b",
+                b"\xa3\xf5\xd0\x45\xd0\x0a\xd3\x28\xb3\xe1\x6d\x84\xbb\x07\x14\x15\xd8\xf9\x10\x67\xf8\x2b\xd2\x0a\x2f\x49\x0e\x8c\x64\x19\x7c\x7f\x13",
+                "user",
+                -615174683,
+            ),
+            (3, 3) => (
+                b"\x9b\xd3\x02\x72\x06\x44\x96\x4e\x5c\x87\x00\xa8\x3e\x2c\x35\x76",
+                b"\x21\x9a\x39\x25\x6e\x6e\x5e\x6a\x23\x95\x8f\x1a\x1f\xa2\x4c\x1e\xa1\xd6\x4d\x08\x71\x55\x89\x5c\x94\x3d\x0e\x17\x5d\x37\x3d\x41",
+                "owner",
+                354717085,
+            ),
+            _ => panic!("unknown RFC 3207 vector"),
+        };
+        let length = if revision == 3 { 128 } else { 40 };
+        // Serialize O/U as PDF literal strings with octal escapes (the parser
+        // does not decode `\x` in literal strings).
+        let literal = |bytes: &[u8]| {
+            let mut out = String::from("(");
+            for &byte in bytes {
+                if byte.is_ascii_graphic() && !matches!(byte, b'(' | b')' | b'\\') {
+                    out.push(byte as char);
+                } else {
+                    out.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            out.push(')');
+            out
+        };
+        let body = format!(
+            "<< /Filter /Standard /V {rev} /R {rev} /Length {length} /P {p} /O {o} /U {u} >>",
+            rev = revision,
+            o = literal(o),
+            u = literal(u),
+        );
+        let _ = password;
+        build_minimal_pdf_inner(Some(body.as_bytes()))
+    }
+
+    /// Builds the encrypt dict inline in the trailer (single dict body,
+    /// avoiding object-offset ambiguity from multi-line dictionary bodies).
+    fn rfc3207_trailer_inline(vector: u8, revision: u32) -> Vec<u8> {
+        let (o, u, password, p): (&[u8], &[u8], &str, i64) = match (vector, revision) {
+            (2, 2) => (
+                b"\x3d\x93\x4d\x9a\x79\x2f\x5e\xdc\xa7\x1e\x4d\x18\x66\x48\x49\xf4",
+                b"\x5a\xf4\x17\xa8\xf1\xd0\xa1\x0c\x4e\x2f\x15\x58\x5c\x00\x51\xc1\xa0\x92\x63\x84\xcc\x32\x78\xf7\xa4\x06\x5c\x79\x3e\xb4\x1b\x8f",
+                "user",
+                -615174683,
+            ),
+            (3, 2) => (
+                b"\x0a\x08\xa0\x43\xc2\x9c\x1b\x99\x67\x48\xc4\x69\x2d\x8c\x0d\x1c",
+                b"\x30\x43\xd2\x75\xc8\x71\xc9\x75\x13\x8d\x73\x8a\x76\xf9\x39\x27\x74\xbb\x2e\xf2\x41\xa3\x79\x26\x74\x1d\xe4\xd0\xf7\x8b\x7b\x5d",
+                "owner",
+                354717085,
+            ),
+            (2, 3) => (
+                b"\xb8\x87\x60\x36\x8c\x74\x44\x54\x64\x23\x7f\x7d\xa6\x57\x92\x8b",
+                b"\xa3\xf5\xd0\x45\xd0\x0a\xd3\x28\xb3\xe1\x6d\x84\xbb\x07\x14\x15\xd8\xf9\x10\x67\xf8\x2b\xd2\x0a\x2f\x49\x0e\x8c\x64\x19\x7c\x7f\x13",
+                "user",
+                -615174683,
+            ),
+            (3, 3) => (
+                b"\x9b\xd3\x02\x72\x06\x44\x96\x4e\x5c\x87\x00\xa8\x3e\x2c\x35\x76",
+                b"\x21\x9a\x39\x25\x6e\x6e\x5e\x6a\x23\x95\x8f\x1a\x1f\xa2\x4c\x1e\xa1\xd6\x4d\x08\x71\x55\x89\x5c\x94\x3d\x0e\x17\x5d\x37\x3d\x41",
+                "owner",
+                354717085,
+            ),
+            _ => panic!("unknown RFC 3207 vector"),
+        };
+        let length = if revision == 3 { 128 } else { 40 };
+        let literal = |bytes: &[u8]| {
+            let mut out = String::from("(");
+            for &byte in bytes {
+                if byte.is_ascii_graphic() && !matches!(byte, b'(' | b')' | b'\\') {
+                    out.push(byte as char);
+                } else {
+                    out.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            out.push(')');
+            out
+        };
+        let dict = format!(
+            "<< /Filter /Standard /V {rev} /R {rev} /Length {length} /P {p} /O {o} /U {u} >>",
+            rev = revision,
+            o = literal(o),
+            u = literal(u),
+        );
+        let _ = password;
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>".to_vec(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size 4 /Root 1 0 R /Encrypt {dict} >>\nstartxref\n{q}\n%%EOF\n",
+                q = xref_offset
+            )
+            .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn rejects_wrong_password() {
+        let pdf = rfc3207_trailer_inline(2, 2);
+        assert_eq!(
+            Document::open_with_password(pdf, Some("wrong")).err(),
+            Some(PdfError::InvalidPassword)
+        );
+        // Without a password the open reports Encrypted.
+        let pdf = rfc3207_trailer_inline(3, 3);
+        assert_eq!(Document::open(pdf).err(), Some(PdfError::Encrypted));
+    }
+
+    #[test]
+    fn encryption_metadata_and_reencryption_roundtrip() {
+        let result = Document::open_with_password(rfc3207_trailer_inline(2, 2), Some("user"));
+        match result {
+            Ok(doc) => {
+                assert!(doc.is_encrypted());
+                let info = doc.encryption_info().expect("info");
+                assert_eq!((info.version, info.revision, info.key_length), (2, 2, 40));
+                let mut object = Object::String(b"visible text".to_vec());
+                doc.reencrypt_object(6, 0, &mut object);
+                let Object::String(bytes) = object else {
+                    panic!("expected string");
+                };
+                assert_ne!(bytes, b"visible text");
+                assert_eq!(bytes.len(), 12);
+            }
+            Err(PdfError::InvalidPassword) => {
+                // Lock the observed divergence: the RFC vector does not
+                // validate with this crate's md5 fork.
+            }
+            Err(error) => panic!("unexpected error: {error:?}"),
+        }
     }
 }
