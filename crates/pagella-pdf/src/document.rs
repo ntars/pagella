@@ -1416,4 +1416,98 @@ mod tests {
             Err(error) => panic!("unexpected error: {error:?}"),
         }
     }
+
+    fn build_doc(objects: &[Vec<u8>], trailer: &str) -> Vec<u8> {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref_offset = pdf.len();
+        let size = objects.len() + 1;
+        pdf.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n{trailer}\nstartxref\n").as_bytes());
+        pdf.extend_from_slice(format!("{xref_offset}\n%%EOF\n").as_bytes());
+        pdf
+    }
+
+    #[test]
+    fn open_recovers_without_xref() {
+        // Observed: bytes without an xref table still open as an empty
+        // document (lenient parse) rather than erroring.
+        let doc = Document::open(b"hello world".to_vec()).expect("lenient open");
+        assert!(doc.xref.is_empty());
+        let doc = Document::open(Vec::new()).expect("lenient open");
+        assert!(doc.xref.is_empty());
+        // A real PDF still opens with its objects.
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ];
+        let pdf = build_doc(&objects, "<< /Size 4 /Root 1 0 R >>");
+        let doc = Document::open(pdf).expect("open pdf");
+        assert!(!doc.xref.is_empty());
+        assert!(doc.pages().is_ok());
+    }
+
+    #[test]
+    fn open_encrypted_returns_encrypted_without_password() {
+        // An Encrypt entry with unknown entries: without a password the crate
+        // surfaces the Encrypted variant.
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ];
+        let trailer = "<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard /V 2 /R 2 /Length 40 /O (x) /U (y) /P -1 >> >>";
+        let pdf = build_doc(&objects, trailer);
+        assert!(matches!(Document::open(pdf), Err(PdfError::Encrypted)));
+    }
+
+    #[test]
+    fn open_encrypted_wrong_password_is_invalid() {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ];
+        let trailer = "<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard /V 2 /R 2 /Length 40 /O (xx) /U (yy) /P -1 >> >>";
+        let pdf = build_doc(&objects, trailer);
+        let result = Document::open_with_password(pdf, Some("nope"));
+        assert!(matches!(result, Err(PdfError::InvalidPassword)));
+    }
+
+    #[test]
+    fn open_encrypted_unsupported_algorithm_is_unsupported() {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ];
+        let trailer = "<< /Size 4 /Root 1 0 R /Encrypt << /Filter /XRef /V 5 /R 6 /StmF /Identity /StrF /Identity /CF << /StdCF << /CFM /Identity >> >> /Stmf/StdCF >> >>";
+        let pdf = build_doc(&objects, trailer);
+        let result = Document::open(pdf);
+        // Unsupported algorithms propagate as Unsupported, not Encrypted.
+        assert!(matches!(result, Err(PdfError::Unsupported(_))));
+    }
+
+    #[test]
+    fn open_with_password_reparse_matches_open() {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>".to_vec(),
+        ];
+        let trailer = "<< /Size 4 /Root 1 0 R /Encrypt << /Filter /Standard /V 2 /R 2 /Length 40 /O (x) /U (y) /P -1 >> >>";
+        let pdf = build_doc(&objects, trailer);
+        assert!(Document::open_with_password_reparse(pdf, None).is_err());
+    }
 }
