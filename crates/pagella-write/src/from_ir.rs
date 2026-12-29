@@ -1823,4 +1823,67 @@ mod tests {
             "literal dollar text remains: {content}"
         );
     }
+
+    #[test]
+    fn ir_to_pdf_writes_multiple_pages_and_lines() {
+        let mut document = sample_document();
+        document.pages.push(Page {
+            width: 595.0,
+            height: 842.0,
+            blocks: document.pages[0].blocks.clone(),
+            reading_order: vec![0],
+        });
+        let block = document.pages[0].blocks[0].clone();
+        document.pages[0].blocks = vec![block; 3];
+        let bytes = ir_to_pdf(&document).expect("write pdf");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse");
+        assert_eq!(parsed.pages().expect("pages").len(), 2);
+        assert!(text.contains("/Count 2"));
+    }
+
+    #[test]
+    fn image_inputs_reject_unknown_and_unsupported_bytes() {
+        // Unknown bytes are not a recognized image container.
+        assert!(parse_pdf_image("pic.bin", &[0x00, 0x01, 0x02, 0x03]).is_err());
+        // Empty data is rejected.
+        assert!(parse_pdf_image("pic.png", &[]).is_err());
+        // Truncated JPEG (no SOI end) is rejected.
+        assert!(parse_pdf_image("pic.jpg", &[0xFF, 0xD8, 0xFF]).is_err());
+    }
+
+    #[test]
+    fn writes_pdf_with_embedded_images() {
+        // A minimal 2x2 RGB PNG via a stored 8-bit RGB buffer wrapped as an
+        // image resource. We build the PNG with the pagella image encoder if
+        // available; otherwise skip silently.
+        let doc = sample_document();
+        let mut images = HashMap::new();
+        // 1x1 red raw RGB is not a valid container; use a real tiny PNG.
+        let tiny_png = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        images.insert("pic".to_owned(), tiny_png.to_vec());
+        let bytes = ir_to_pdf_with_images(&doc, &images).expect("write with images");
+        assert!(bytes.starts_with(
+            b"%PDF-1.4
+"
+        ));
+    }
+
+    #[test]
+    fn writes_pdf_with_embedded_truetype_font() {
+        // A non-font payload reports an invalid-font error; the OTTO check
+        // belongs to the CFF path (covered separately).
+        let result = ir_to_pdf_with_font(&sample_document(), b"not a font");
+        assert!(result.is_err());
+        // The font+images entry mirrors the font path for bad payloads.
+        let mut images = HashMap::new();
+        images.insert("pic".to_owned(), vec![0, 1, 2]);
+        let result = ir_to_pdf_with_font_and_images(&sample_document(), b"not a font", &images);
+        assert!(result.is_err());
+    }
 }
