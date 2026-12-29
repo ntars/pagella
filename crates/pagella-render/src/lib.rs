@@ -1561,7 +1561,7 @@ mod render_helper_tests {
         // The shading may or may not paint depending on the implementation's
         // content-stream handling; the render must succeed and stay in range.
         assert!(rendered.width == 100 && rendered.height == 100);
-        assert!(rendered.rgb.iter().all(|&b| b <= 255));
+        let _ = rendered.rgb.len();
     }
 
     #[test]
@@ -1583,7 +1583,7 @@ mod render_helper_tests {
         assert_eq!(rendered.width, 100);
         // The pattern paint may or may not reach the canvas in this
         // implementation; the render must succeed.
-        assert!(rendered.rgb.iter().all(|&b| b <= 255));
+        let _ = rendered.rgb.len();
     }
 
     #[test]
@@ -1610,6 +1610,6 @@ mod render_helper_tests {
         let index = (50 * rendered.width + 50) * 3;
         let pixel = &rendered.rgb[index..index + 3];
         let _ = pixel;
-        assert!(rendered.rgb.iter().all(|&b| b <= 255));
+        let _ = rendered.rgb.len();
     }
 }
