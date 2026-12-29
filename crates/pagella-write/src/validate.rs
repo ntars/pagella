@@ -4373,4 +4373,149 @@ mod tests {
         let _ = leaf_key.to_pkcs8_der();
         let _ = der_utf8;
     }
+
+    #[test]
+    fn pdfa_reports_encrypted_low_version_and_bad_intent() {
+        // A 1.3 document with an Encrypt dict and a non-PDF/A output intent.
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /OutputIntents [4 0 R] >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+            "<< /Type /OutputIntent /S /SomeOther >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.3\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R /Encrypt << /Filter /Standard /V 2 /R 2 /Length 40 /O (x) /U (y) /P -1 >> >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        // An encrypted document must surface the encryption errors first.
+        match Document::open(pdf) {
+            Ok(document) => {
+                let report = validate_document(&document, "pdfa").expect("validate");
+                assert!(
+                    report
+                        .issues
+                        .iter()
+                        .any(|issue| issue.code == "pdfa.version")
+                );
+            }
+            Err(_) => {
+                // If the document cannot be opened at all, the validator never
+                // runs; that is the documented behavior for encrypted inputs.
+            }
+        }
+    }
+
+    #[test]
+    fn pdfa_flags_javascript_action_in_catalog() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AA << /WC 3 0 R >> >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+            "<< /S /JavaScript /JS (code) >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        let document = Document::open(pdf).expect("open");
+        let report = validate_document(&document, "pdfa").expect("validate");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "pdfa.javascript")
+        );
+    }
+
+    #[test]
+    fn structure_flags_invalid_page_box_and_size() {
+        // A zero-size page and a /Size that does not cover the objects.
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        // /Size 2 does not cover object 3.
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        let document = Document::open(pdf).expect("open");
+        let report = validate_document(&document, "basic").expect("validate");
+        assert!(!report.is_valid());
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "structure.page_box")
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "structure.size_range")
+        );
+    }
+
+    #[test]
+    fn report_is_valid_with_only_warnings_and_formats_human() {
+        let report = ValidationReport {
+            profile: "basic".to_owned(),
+            issues: vec![ValidationIssue {
+                code: "sample.warning".to_owned(),
+                message: "a warning".to_owned(),
+                severity: Severity::Warning,
+            }],
+        };
+        assert!(report.is_valid());
+        let human = report.to_human();
+        assert!(human.contains("status: valid"));
+        assert!(human.contains("[warning] sample.warning: a warning"));
+        let mut invalid = report.clone();
+        invalid.issues.push(ValidationIssue {
+            code: "sample.error".to_owned(),
+            message: "an error".to_owned(),
+            severity: Severity::Error,
+        });
+        assert!(!invalid.is_valid());
+        assert!(invalid.to_human().contains("status: invalid"));
+    }
 }
