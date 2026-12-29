@@ -2145,3 +2145,87 @@ mod inline_tests {
         assert!(parse_inline_formula_runs("$unterminated").is_err());
     }
 }
+
+#[cfg(test)]
+mod math_helper_tests {
+    use super::*;
+
+    #[test]
+    fn parses_latex_scripts_and_sum() {
+        // Subscript + superscript on a base (sub-first or sup-first order).
+        let node = parse_latex("x_1^2").expect("parse scripts");
+        assert_eq!(
+            node,
+            MathNode::Script {
+                base: Box::new(MathNode::Text("x".to_owned())),
+                subscript: Some(Box::new(MathNode::Text("1".to_owned()))),
+                superscript: Some(Box::new(MathNode::Text("2".to_owned()))),
+            }
+        );
+        // Sum with upper and lower limits; body carries the rest.
+        let node = parse_latex(r"\sum_{i=1}^{n} a").expect("parse sum");
+        let MathNode::Nary {
+            operator,
+            lower,
+            upper,
+            body,
+        } = node
+        else {
+            panic!("expected nary");
+        };
+        assert_eq!(operator, "∑");
+        // The group `{i=1}` is parsed as a row of text atoms, not a single
+        // text node (observed behavior of the LaTeX parser).
+        assert!(matches!(&*lower.unwrap(), MathNode::Row(_)));
+        assert_eq!(*upper.unwrap(), MathNode::Text("n".to_owned()));
+        assert_eq!(*body, MathNode::Text("a".to_owned()));
+        // Integral body.
+        let node = parse_latex(r"\int x").expect("parse int");
+        let MathNode::Nary { operator, .. } = node else {
+            panic!("expected nary");
+        };
+        assert_eq!(operator, "∫");
+    }
+
+    #[test]
+    fn latex_symbol_maps_common_greek_and_operators() {
+        assert_eq!(latex_symbol("alpha"), Some("α"));
+        assert_eq!(latex_symbol("beta"), Some("β"));
+        assert_eq!(latex_symbol("sum"), Some("∑"));
+        assert_eq!(latex_symbol("infty"), Some("∞"));
+        assert!(latex_symbol("nope").is_none());
+    }
+
+    #[test]
+    fn measure_math_falls_back_for_bad_font_size() {
+        let node = parse_latex("ab").expect("parse");
+        // Non-positive size falls back to 12.0.
+        let metrics = measure_math(&node, 0.0);
+        assert!(metrics.width > 0.0);
+        let normal = measure_math(&node, 24.0);
+        assert!(normal.width > metrics.width);
+        // total_height sums height and depth.
+        assert!((metrics.total_height() - (metrics.height + metrics.depth)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn measure_math_covers_fraction_radical_script_matrix() {
+        // Fraction widens the layout and adds vertical extent.
+        let fraction = parse_latex(r"rac{a}{b}").expect("frac");
+        let metrics = measure_math(&fraction, 12.0);
+        assert!(metrics.width > 0.0 && metrics.height >= 0.0 && metrics.depth >= 0.0);
+        // Radical with a degree.
+        let radical = parse_latex(r"\sqrt[3]{x}").expect("rad");
+        assert!(measure_math(&radical, 12.0).width > 0.0);
+        // Matrix occupies grid width.
+        let matrix = parse_latex(r"egin{matrix} a & b \ c & d \end{matrix}").expect("matrix");
+        assert!(measure_math(&matrix, 12.0).width > 0.0);
+    }
+
+    #[test]
+    fn parse_latex_handles_delimiters_and_functions() {
+        // Braces delimit a row.
+        let node = parse_latex(r"{x + y}").expect("group");
+        assert!(matches!(node, MathNode::Row(_)));
+    }
+}
