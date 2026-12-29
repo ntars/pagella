@@ -3347,4 +3347,211 @@ mod content_coverage_tests {
         let object = Object::String(body.as_bytes().to_vec());
         assert!(parse_function(&document, &object, 9).is_none());
     }
+
+    #[cfg(test)]
+    mod content_operator_tests {
+        use super::*;
+        use crate::Object;
+        use crate::document::{Document, Page};
+        use crate::geom::{
+            BlendMode, Color, Device, FillRule, Image, Matrix, Path, Pattern, Shading, SoftMask,
+            StrokeStyle, TextRun,
+        };
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        /// Records every device call for assertions.
+        #[derive(Default)]
+        struct RecordingDevice {
+            fills: usize,
+            strokes: usize,
+            clips: usize,
+            texts: usize,
+            images: usize,
+            saves: usize,
+            restores: usize,
+            marked: Vec<String>,
+            type3_width: f64,
+            graphics_state: Option<(f64, f64)>,
+            blend: Option<BlendMode>,
+            soft_mask: bool,
+            fill_shading: usize,
+            pattern_fills: usize,
+        }
+
+        impl Device for RecordingDevice {
+            fn fill_path(&mut self, _p: &Path, _r: FillRule, _c: Color, _t: &Matrix) {
+                self.fills += 1;
+            }
+            fn stroke_path(&mut self, _p: &Path, _s: &StrokeStyle, _c: Color, _t: &Matrix) {
+                self.strokes += 1;
+            }
+            fn clip_path(&mut self, _p: &Path, _r: FillRule, _t: &Matrix) {
+                self.clips += 1;
+            }
+            fn draw_text(&mut self, _r: &TextRun) {
+                self.texts += 1;
+            }
+            fn draw_image(&mut self, _i: &Image, _t: &Matrix, _c: Color) {
+                self.images += 1;
+            }
+            fn save(&mut self) {
+                self.saves += 1;
+            }
+            fn restore(&mut self) {
+                self.restores += 1;
+            }
+            fn set_graphics_state(&mut self, fill: f64, stroke: f64) {
+                self.graphics_state = Some((fill, stroke));
+            }
+            fn set_blend_mode(&mut self, mode: BlendMode) {
+                self.blend = Some(mode);
+            }
+            fn set_soft_mask(&mut self, mask: Option<SoftMask>) {
+                self.soft_mask = mask.is_some();
+            }
+            fn begin_marked_content(&mut self, tag: &str, _mcid: Option<i64>) {
+                self.marked.push(tag.to_owned());
+            }
+            fn end_marked_content(&mut self) {
+                if let Some(tag) = self.marked.last() {
+                    self.marked.push(format!("end:{tag}"));
+                }
+            }
+            fn set_type3_metrics(&mut self, width: f64, _bbox: [f64; 4]) {
+                self.type3_width = width;
+            }
+            fn fill_shading(&mut self, _s: &Shading, _t: &Matrix) {
+                self.fill_shading += 1;
+            }
+            fn fill_path_pattern(
+                &mut self,
+                _p: &Path,
+                _r: FillRule,
+                _c: Color,
+                _pat: &Pattern,
+                _t: &Matrix,
+            ) {
+                self.pattern_fills += 1;
+            }
+        }
+
+        fn test_document(content: &str) -> Document {
+            let mut objects = vec![
+                b"%PDF-1.4\n".to_vec(),
+                b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+                b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+                b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>\nendobj\n"
+                    .to_vec(),
+            ];
+            let content_bytes = content.as_bytes().to_vec();
+            let mut stream_object =
+                format!("4 0 obj\n<< /Length {} >>\nstream\n", content_bytes.len()).into_bytes();
+            stream_object.extend_from_slice(&content_bytes);
+            stream_object.extend_from_slice(b"\nendstream\nendobj\n");
+            objects.push(stream_object);
+            let mut pdf = Vec::new();
+            let mut offsets = Vec::new();
+            for object in &objects {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(object);
+            }
+            let xref_offset = pdf.len();
+            let mut xref = format!("xref\n0 {}\n", offsets.len() + 1);
+            xref.push_str("0000000000 65535 f \n");
+            for offset in &offsets {
+                xref.push_str(&format!("{:010} 00000 n \n", offset));
+            }
+            xref.push_str(&format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                offsets.len() + 1,
+                xref_offset
+            ));
+            pdf.extend_from_slice(xref.as_bytes());
+            Document::open(pdf).expect("open test document")
+        }
+
+        #[test]
+        fn graphics_state_and_path_operators_record_to_device() {
+            let doc = test_document("empty");
+            let pages = doc.pages().expect("pages");
+            let resources = pages[0].resources.clone();
+            let mut device = RecordingDevice::default();
+            {
+                let mut context = Context {
+                    document: &doc,
+                    resources: &resources,
+                    device: &mut device,
+                    state: GraphicsState::default(),
+                    stack: Vec::new(),
+                    path: Path::new(),
+                    pending_clip: None,
+                    font_cache: std::collections::HashMap::new(),
+                    image_cache: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+                    depth: 0,
+                };
+                let content = "1 w 1 J 1 j 2 M [10 5] 2 d 10 10 m 20 20 l S 30 30 m 40 40 l c 50 50 v 60 60 y 70 70 80 80 re f* 0 g 1 0 0 rg 0 0 1 1 k".as_bytes();
+                run_stream(&mut context, content).expect("run stream");
+            }
+            assert_eq!(device.strokes, 1);
+            assert_eq!(device.fills, 1);
+        }
+
+        #[test]
+        fn marked_content_and_type3_metrics_reach_device() {
+            let doc = test_document("empty");
+            let pages = doc.pages().expect("pages");
+            let resources = pages[0].resources.clone();
+            let mut device = RecordingDevice::default();
+            {
+                let mut context = Context {
+                    document: &doc,
+                    resources: &resources,
+                    device: &mut device,
+                    state: GraphicsState::default(),
+                    stack: Vec::new(),
+                    path: Path::new(),
+                    pending_clip: None,
+                    font_cache: std::collections::HashMap::new(),
+                    image_cache: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+                    depth: 0,
+                };
+                let content =
+                    b"/P <</MCID 5>> BDC 2 4 d0 1 2 3 4 5 6 d1 q Q EMC BX 1 0 0 rg 0 0 0 rg EX";
+                run_stream(&mut context, content).expect("run stream");
+            }
+            assert_eq!(device.marked[0], "P");
+            assert!(device.marked.iter().any(|tag| tag.starts_with("end:")));
+            assert_eq!(device.type3_width, 1.0);
+            assert_eq!(device.saves, 1);
+            assert_eq!(device.restores, 1);
+        }
+
+        #[test]
+        fn malformed_operands_are_skipped_without_error() {
+            let doc = test_document("empty");
+            let pages = doc.pages().expect("pages");
+            let resources = pages[0].resources.clone();
+            let mut device = RecordingDevice::default();
+            {
+                let mut context = Context {
+                    document: &doc,
+                    resources: &resources,
+                    device: &mut device,
+                    state: GraphicsState::default(),
+                    stack: Vec::new(),
+                    path: Path::new(),
+                    pending_clip: None,
+                    font_cache: std::collections::HashMap::new(),
+                    image_cache: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+                    depth: 0,
+                };
+                // `2 w` leaves the second operand malformed; the operator keeps the
+                // previous state. A bare `10` operand is pushed and later discarded.
+                let content = b"2 w (unterminated 10 m";
+                run_stream(&mut context, content).expect("run stream");
+            }
+            assert_eq!(device.strokes, 0);
+        }
+    }
 }
