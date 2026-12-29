@@ -2131,7 +2131,7 @@ mod tests {
         assert_eq!(package.headers[0].name, "word/header1.xml");
         assert_eq!(package.footers.len(), 1);
         assert_eq!(package.footers[0].name, "word/footer1.xml");
-        assert!(package.media.get("word/media/pic.png").is_some());
+        assert!(package.media.contains_key("word/media/pic.png"));
         assert!(package.styles_xml.is_none());
         assert!(package.footnotes.is_none());
         assert!(package.endnotes.is_none());
