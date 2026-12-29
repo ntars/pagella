@@ -66,4 +66,47 @@ mod tests {
         let out = round_trip::<IdentityReader, IdentityWriter>(b"{}").expect("round trip");
         assert_eq!(out, b"{}");
     }
+
+    #[test]
+    fn round_trip_with_reader_error() {
+        struct FailingReader;
+        impl DocReader for FailingReader {
+            fn format() -> crate::source::SourceFormat {
+                crate::source::SourceFormat::Json
+            }
+            fn read(_bytes: &[u8]) -> Result<Document, IrError> {
+                Err(IrError::Other("boom".to_owned()))
+            }
+        }
+        let result = round_trip::<FailingReader, IdentityWriter>(b"{}");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn reader_format_returns_json() {
+        assert_eq!(
+            <IdentityReader as DocReader>::format(),
+            crate::source::SourceFormat::Json
+        );
+    }
+
+    #[test]
+    fn writer_format_returns_json() {
+        assert_eq!(
+            <IdentityWriter as DocWriter>::format(),
+            crate::source::SourceFormat::Json
+        );
+    }
+
+    #[test]
+    fn writer_identity_returns_braces() {
+        let out = IdentityWriter::write(&Document::default()).expect("write");
+        assert_eq!(out, b"{}");
+    }
+
+    #[test]
+    fn reader_identity_ignores_bytes() {
+        let doc = IdentityReader::read(b"anything at all").expect("read");
+        assert_eq!(doc, Document::default());
+    }
 }
