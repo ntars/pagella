@@ -1117,7 +1117,7 @@ mod tests {
             .find(|m| m.name == "pass_rate")
             .map(|m| m.value)
             .unwrap_or(0.0);
-        assert!(rate >= 0.0 && rate <= 1.0);
+        assert!((0.0..=1.0).contains(&rate));
         assert!(
             report
                 .metrics
