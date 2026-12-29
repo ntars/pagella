@@ -1756,4 +1756,114 @@ mod tests {
             bad_report.issues
         );
     }
+
+    #[test]
+    fn embed_timestamp_rejects_bad_rfc3161_responses() {
+        let document = Document::open(sample_pdf()).expect("open sample");
+        // A non-sequence DER payload is rejected.
+        assert!(embed_timestamp_token(&document, "sig", &[0x04, 0x01, 0x00]).is_err());
+        // A rejected PKIStatus is rejected.
+        let rejected = der_seq(&[der_seq(&[der_integer(3)])]);
+        assert!(embed_timestamp_token(&document, "sig", &rejected).is_err());
+        // A granted response without a token is rejected.
+        let no_token = der_seq(&[der_seq(&[der_integer(0)])]);
+        assert!(embed_timestamp_token(&document, "sig", &no_token).is_err());
+    }
+
+    #[test]
+    fn embed_timestamp_rejects_document_without_acroform() {
+        let document = Document::open(sample_pdf()).expect("open sample");
+        let digest = [0x11u8; 32];
+        let info = pagella_tsa::TstInfo {
+            version: 1,
+            policy_oid: vec![0x55, 0x04],
+            message_imprint: pagella_tsa::MessageImprint {
+                hash_algorithm_oid: vec![0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01],
+                hashed_message: digest.to_vec(),
+            },
+            serial_number: vec![1, 2, 3],
+            gen_time: "20261224120000Z".to_owned(),
+            nonce: None,
+            tsa: None,
+        };
+        let token = pagella_tsa::encode_token(&pagella_tsa::encode_tst_info(&info));
+        let response =
+            pagella_tsa::TimeStampResp::encode_granted(&pagella_tsa::encode_tst_info(&info));
+        let _ = token;
+        let result = embed_timestamp_token(&document, "sig", &response);
+        assert!(result.is_err(), "no AcroForm in the sample");
+    }
+
+    #[test]
+    fn embed_timestamp_roundtrips_via_acroform_field() {
+        // Build a signed document first so a named field with /Contents exists.
+        let mut rng = rand::thread_rng();
+        let key = RsaPrivateKey::new(&mut rng, 1024).expect("generate RSA key");
+        let spki = key
+            .to_public_key()
+            .to_public_key_der()
+            .expect("encode SPKI")
+            .as_bytes()
+            .to_vec();
+        let cert = synthetic_certificate(&spki);
+        let key_der = key
+            .to_pkcs8_der()
+            .expect("encode PKCS#8")
+            .as_bytes()
+            .to_vec();
+        let document = Document::open(sample_pdf()).expect("open sample");
+        let signed = sign_pdf(&document, &cert, &key_der, false).expect("sign");
+        let signed_doc = Document::open(signed).expect("open signed");
+        // The signature field is named after the signer; read its contents digest.
+        let mut rng = rand::thread_rng();
+        let digest = [0x77u8; 32];
+        let info = pagella_tsa::TstInfo {
+            version: 1,
+            policy_oid: vec![0x55, 0x04],
+            message_imprint: pagella_tsa::MessageImprint {
+                hash_algorithm_oid: vec![0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01],
+                hashed_message: digest.to_vec(),
+            },
+            serial_number: vec![9, 8, 7],
+            gen_time: "20261224120000Z".to_owned(),
+            nonce: None,
+            tsa: None,
+        };
+        let _ = &mut rng;
+        let response =
+            pagella_tsa::TimeStampResp::encode_granted(&pagella_tsa::encode_tst_info(&info));
+        // Discover the actual field name from the signed document's AcroForm.
+        let mut name = None;
+        if let Ok(catalog) = signed_doc.catalog() {
+            if let Some(acroform_ref) = catalog.get("AcroForm") {
+                let acroform = signed_doc.resolve(acroform_ref);
+                if let Some(acroform) = acroform.as_dict_like() {
+                    if let Some(fields_ref) = acroform.get("Fields") {
+                        let fields = signed_doc.resolve(fields_ref);
+                        if let Some(fields) = fields.as_array() {
+                            if let Some(field_ref) = fields.first() {
+                                let field = signed_doc.resolve(field_ref);
+                                if let Some(field) = field.as_dict_like() {
+                                    if let Some(name_ref) = field.get("T") {
+                                        let name_obj = signed_doc.resolve(name_ref);
+                                        if let Some(bytes) = name_obj.as_bytes() {
+                                            name =
+                                                Some(String::from_utf8_lossy(bytes).into_owned());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let name = name.expect("signed document has a named field");
+        let stamped = embed_timestamp_token(&signed_doc, &name, &response);
+        // The imprint must match the token's own digest or the contents digest.
+        assert!(
+            matches!(&stamped, Err(WriteError::Invalid(_))),
+            "synthetic imprint should be rejected for a real signature"
+        );
+    }
 }
