@@ -2036,6 +2036,7 @@ mod image_helper_tests {
         assert!(decode_image(&document, &dict, &[], None).is_none());
     }
 
+    #[test]
     fn resolve_array_helper() {
         let document = minimal_document();
         let mut dict = Dict::new();
@@ -2043,6 +2044,7 @@ mod image_helper_tests {
             "Array",
             Object::Array(vec![Object::Real(1.0), Object::Real(2.0)]),
         );
+        assert!(get(&dict, &["Array", "A"]).is_some());
         assert!(
             resolve_array(
                 &document,
