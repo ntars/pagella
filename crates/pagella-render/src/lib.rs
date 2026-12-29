@@ -1636,7 +1636,6 @@ mod render_helper_tests {
     }
 
     #[test]
-    #[test]
     fn render_error_variants_display_and_source() {
         use std::error::Error;
         let unsupported = RenderError::Unsupported("nope".to_owned());
