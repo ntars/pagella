@@ -3351,8 +3351,7 @@ mod content_coverage_tests {
     #[cfg(test)]
     mod content_operator_tests {
         use super::*;
-        use crate::Object;
-        use crate::document::{Document, Page};
+        use crate::document::Document;
         use crate::geom::{
             BlendMode, Color, Device, FillRule, Image, Matrix, Path, Pattern, Shading, SoftMask,
             StrokeStyle, TextRun,
