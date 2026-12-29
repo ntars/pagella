@@ -1590,7 +1590,7 @@ mod tests {
         let doc = Document::open(pdf).expect("open");
         let pages = doc.pages_with_refs().expect("pages");
         assert_eq!(pages.len(), 1);
-        assert!(matches!(pages[0].0, Some(_)));
+        assert!(pages[0].0.is_some());
         assert!((pages[0].1.width() - 10.0).abs() < f64::EPSILON);
         assert!((pages[0].1.height() - 20.0).abs() < f64::EPSILON);
     }
