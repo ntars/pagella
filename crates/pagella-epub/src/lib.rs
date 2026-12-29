@@ -1338,10 +1338,19 @@ mod writer_tests {
     fn error_display_and_debug() {
         let cases: Vec<(EpubError, &str)> = vec![
             (EpubError::Zip("bad".into()), "EPUB zip error: bad"),
-            (EpubError::MissingPart("x".into()), "EPUB package is missing required part: x"),
-            (EpubError::Encoding("e".into()), "EPUB text part is not UTF-8: e"),
+            (
+                EpubError::MissingPart("x".into()),
+                "EPUB package is missing required part: x",
+            ),
+            (
+                EpubError::Encoding("e".into()),
+                "EPUB text part is not UTF-8: e",
+            ),
             (EpubError::Xml("x".into()), "EPUB XML error: x"),
-            (EpubError::MissingRootfile, "EPUB container.xml has no rootfile"),
+            (
+                EpubError::MissingRootfile,
+                "EPUB container.xml has no rootfile",
+            ),
         ];
         for (error, expected) in &cases {
             assert_eq!(error.to_string(), *expected);

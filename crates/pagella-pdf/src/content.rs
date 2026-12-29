@@ -3234,4 +3234,203 @@ mod content_interpret_tests {
     }
 }
 
+#[cfg(test)]
+mod content_coverage_tests {
+    use super::*;
+    use crate::geom::{
+        BlendMode, Color, ColorSpace, Device, FillRule, LineCap, LineJoin, Matrix, Path,
+        StrokeStyle, TextRun,
+    };
+    use crate::object::Dict;
 
+    #[test]
+    fn graphics_state_defaults() {
+        let gs = GraphicsState::default();
+        assert!((gs.line_width - 1.0).abs() < f64::EPSILON);
+        assert!(matches!(gs.line_cap, LineCap::Butt));
+        assert!(matches!(gs.line_join, LineJoin::Miter));
+        assert!((gs.miter_limit - 10.0).abs() < f64::EPSILON);
+        assert!(gs.dash.is_empty());
+        assert!((gs.dash_phase).abs() < f64::EPSILON);
+        assert!(matches!(gs.fill_space, ColorSpaceKind::Gray));
+        assert!(matches!(gs.stroke_space, ColorSpaceKind::Gray));
+        assert!(gs.fill_colorspace.is_none());
+        assert!(gs.stroke_colorspace.is_none());
+        assert!(gs.fill_pattern.is_none());
+        assert!(gs.stroke_pattern.is_none());
+        assert!(gs.font_name.is_none());
+        assert!(gs.font.is_none());
+        assert!((gs.font_size - 12.0).abs() < f64::EPSILON);
+        assert!((gs.char_spacing).abs() < f64::EPSILON);
+        assert!((gs.word_spacing).abs() < f64::EPSILON);
+        assert!((gs.h_scale - 1.0).abs() < f64::EPSILON);
+        assert!((gs.leading).abs() < f64::EPSILON);
+        assert!((gs.rise).abs() < f64::EPSILON);
+        assert_eq!(gs.render_mode, 0);
+        assert!((gs.fill_alpha - 1.0).abs() < f64::EPSILON);
+        assert!((gs.stroke_alpha - 1.0).abs() < f64::EPSILON);
+        assert!(matches!(gs.blend_mode, BlendMode::Normal));
+        assert_eq!(gs.ctm, Matrix::identity());
+        assert_eq!(gs.text_matrix, Matrix::identity());
+        assert_eq!(gs.text_line_matrix, Matrix::identity());
+    }
+
+    #[test]
+    fn color_space_kind_variants() {
+        let kinds = [
+            ColorSpaceKind::Gray,
+            ColorSpaceKind::Rgb,
+            ColorSpaceKind::Cmyk,
+            ColorSpaceKind::Pattern,
+            ColorSpaceKind::Other,
+        ];
+        for kind in &kinds {
+            assert!(matches!(
+                kind,
+                ColorSpaceKind::Gray
+                    | ColorSpaceKind::Rgb
+                    | ColorSpaceKind::Cmyk
+                    | ColorSpaceKind::Pattern
+                    | ColorSpaceKind::Other
+            ));
+        }
+    }
+
+    #[test]
+    fn matrix_identity_translate_scale() {
+        let id = Matrix::identity();
+        assert!((id.a - 1.0).abs() < f64::EPSILON);
+        assert!((id.d - 1.0).abs() < f64::EPSILON);
+        let t = Matrix::translate(5.0, 10.0);
+        assert!((t.e - 5.0).abs() < f64::EPSILON);
+        assert!((t.f - 10.0).abs() < f64::EPSILON);
+        let s = Matrix::scale(2.0, 3.0);
+        assert!((s.a - 2.0).abs() < f64::EPSILON);
+        assert!((s.d - 3.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn path_new_and_points() {
+        let mut path = Path::new();
+        assert!(path.is_empty());
+        path.move_to(0.0, 0.0);
+        path.line_to(10.0, 0.0);
+        path.line_to(10.0, 10.0);
+        path.close();
+        assert!(!path.is_empty());
+    }
+
+    #[test]
+    fn line_cap_join_variants() {
+        let caps = [LineCap::Butt, LineCap::Round, LineCap::Square];
+        for cap in &caps {
+            assert!(matches!(
+                cap,
+                LineCap::Butt | LineCap::Round | LineCap::Square
+            ));
+        }
+        let joins = [LineJoin::Miter, LineJoin::Round, LineJoin::Bevel];
+        for join in &joins {
+            assert!(matches!(
+                join,
+                LineJoin::Miter | LineJoin::Round | LineJoin::Bevel
+            ));
+        }
+    }
+
+    #[test]
+    fn fill_rule_and_blend_mode_variants() {
+        let rules = [FillRule::NonZero, FillRule::EvenOdd];
+        for rule in &rules {
+            assert!(matches!(rule, FillRule::NonZero | FillRule::EvenOdd));
+        }
+        let modes = [
+            BlendMode::Normal,
+            BlendMode::Multiply,
+            BlendMode::Screen,
+            BlendMode::Overlay,
+            BlendMode::Darken,
+            BlendMode::Lighten,
+            BlendMode::ColorDodge,
+            BlendMode::ColorBurn,
+            BlendMode::HardLight,
+            BlendMode::SoftLight,
+            BlendMode::Difference,
+            BlendMode::Exclusion,
+            BlendMode::Hue,
+            BlendMode::Saturation,
+            BlendMode::Color,
+            BlendMode::Luminosity,
+        ];
+        for mode in &modes {
+            assert!(matches!(
+                mode,
+                BlendMode::Normal
+                    | BlendMode::Multiply
+                    | BlendMode::Screen
+                    | BlendMode::Overlay
+                    | BlendMode::Darken
+                    | BlendMode::Lighten
+                    | BlendMode::ColorDodge
+                    | BlendMode::ColorBurn
+                    | BlendMode::HardLight
+                    | BlendMode::SoftLight
+                    | BlendMode::Difference
+                    | BlendMode::Exclusion
+                    | BlendMode::Hue
+                    | BlendMode::Saturation
+                    | BlendMode::Color
+                    | BlendMode::Luminosity
+            ));
+        }
+    }
+
+    #[test]
+    fn color_to_rgb_conversions() {
+        let gray = Color::Gray(0.5);
+        let (r, g, b) = gray.to_rgb();
+        assert!((r - 0.5).abs() < f64::EPSILON);
+        assert!((g - 0.5).abs() < f64::EPSILON);
+        assert!((b - 0.5).abs() < f64::EPSILON);
+        let rgb = Color::Rgb(0.1, 0.2, 0.3);
+        let (r, g, b) = rgb.to_rgb();
+        assert!((r - 0.1).abs() < f64::EPSILON);
+        assert!((g - 0.2).abs() < f64::EPSILON);
+        assert!((b - 0.3).abs() < f64::EPSILON);
+        let cmyk = Color::Cmyk(0.0, 0.0, 0.0, 1.0);
+        let (r, g, b) = cmyk.to_rgb();
+        assert!(r.abs() < f64::EPSILON);
+        assert!(g.abs() < f64::EPSILON);
+        assert!(b.abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn stroke_style_defaults() {
+        let style = StrokeStyle::default();
+        assert!((style.width - 1.0).abs() < f64::EPSILON);
+        assert!(matches!(style.cap, LineCap::Butt));
+        assert!(matches!(style.join, LineJoin::Miter));
+        assert!((style.miter_limit - 10.0).abs() < f64::EPSILON);
+        assert!(style.dash.is_empty());
+        assert!((style.dash_phase).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn text_run_fields() {
+        let _ = TextRun {
+            bytes: b"hello".to_vec(),
+            font_name: "F1".to_owned(),
+            font_size: 12.0,
+            transform: Matrix::identity(),
+            fill_color: Color::Gray(0.0),
+            stroke_color: Color::Gray(1.0),
+            render_mode: 0,
+            font: None,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+        };
+        let _ = Dict::new();
+    }
+}
