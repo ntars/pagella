@@ -696,6 +696,124 @@ mod auth_tests {
     }
 
     #[test]
+    fn base64_encode_known_vectors() {
+        // RFC 4648 test vectors.
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn tool_call_error_paths() {
+        // pdf_text without a path.
+        let resp = tool_call("pdf_text", &json!({}));
+        assert_eq!(resp.status, 400);
+        // pdf_text with a nonexistent file.
+        let resp = tool_call("pdf_text", &json!({"path": "/no/such/file.pdf"}));
+        assert_eq!(resp.status, 400);
+        // info without a path.
+        let resp = tool_call("info", &json!({}));
+        assert_eq!(resp.status, 400);
+        // render_page without a path.
+        let resp = tool_call("render_page", &json!({}));
+        assert_eq!(resp.status, 400);
+        // validate_pdf without a path.
+        let resp = tool_call("validate_pdf", &json!({}));
+        assert_eq!(resp.status, 400);
+        // math_parse without a latex.
+        let resp = tool_call("math_parse", &json!({}));
+        assert_eq!(resp.status, 400);
+        // Unknown tool.
+        let resp = tool_call("bogus_tool", &json!({}));
+        assert_eq!(resp.status, 404);
+    }
+
+    #[test]
+    fn tool_call_math_parse_valid_latex() {
+        let resp = tool_call("math_parse", &json!({"latex": "x^2"}));
+        assert_eq!(resp.status, 200);
+        assert!(resp.body["tree"].is_string());
+    }
+
+    #[test]
+    fn tool_call_render_page_out_of_range() {
+        // Create a minimal PDF with one page, then request page 5.
+        let dir = std::env::temp_dir().join(format!("pagella-serve-oor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("one.pdf");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, body).as_bytes());
+        }
+        let xref_offset = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        pdf.extend_from_slice(b"0000000000 65535 f \n");
+        for offset in &offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}",
+                objects.len() + 1,
+                xref_offset
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(b"%%EOF\n");
+        std::fs::write(&path, &pdf).expect("write pdf");
+        // Page 5 is out of range.
+        let resp = tool_call(
+            "render_page",
+            &json!({"path": path.to_str().unwrap(), "page": 5}),
+        );
+        assert_eq!(resp.status, 400);
+        // Page 0 is invalid.
+        let resp = tool_call(
+            "render_page",
+            &json!({"path": path.to_str().unwrap(), "page": 0}),
+        );
+        assert_eq!(resp.status, 400);
+    }
+
+    #[test]
+    fn mcp_request_unknown_method_and_invalid_json() {
+        let resp = mcp_request(&json!({"method": "bogus", "id": 1}));
+        assert_eq!(resp.status, 404);
+        // Invalid JSON via handle_request.
+        let req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/mcp".to_owned(),
+            body: b"not json".to_vec(),
+            authorization: None,
+        };
+        let resp = handle_request(&req);
+        assert_eq!(resp.status, 400);
+    }
+
+    #[test]
+    fn handle_request_invalid_tool_json() {
+        let req = HttpRequest {
+            method: "POST".to_owned(),
+            path: "/tool".to_owned(),
+            body: b"not json".to_vec(),
+            authorization: None,
+        };
+        let resp = handle_request(&req);
+        assert_eq!(resp.status, 400);
+    }
+
+    #[test]
     fn bearer_token_gates_non_health_endpoints() {
         let health =
             handle_request_with_token(&request_with_auth("GET", "/health", "", None), Some("tok"));
