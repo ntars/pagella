@@ -2047,3 +2047,231 @@ mod render_helper_tests {
         assert_eq!((rendered.width, rendered.height), (100, 100));
     }
 }
+
+#[cfg(test)]
+mod render_softmask_tests {
+    use super::tests::build_pdf;
+    use super::*;
+
+    fn page_with_content(resources: &str, content: &str) -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << {} >> >>",
+                resources
+            )
+            .into_bytes(),
+            {
+                let mut s = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                s.extend_from_slice(content.as_bytes());
+                s.extend_from_slice(b"\nendstream");
+                s
+            },
+        ]
+    }
+
+    fn form_stream(content: &str, extra: &str) -> Vec<u8> {
+        let mut s = format!(
+            "<< /Subtype /Form /BBox [0 0 100 100] {} /Length {} >>\nstream\n",
+            extra,
+            content.len()
+        )
+        .into_bytes();
+        s.extend_from_slice(content.as_bytes());
+        s.extend_from_slice(b"\nendstream");
+        s
+    }
+
+    #[test]
+    fn soft_mask_alpha_uses_painted_coverage() {
+        // The mask group paints a 0..50 square at full alpha; outside stays
+        // unpainted, so the mask coverage is 0 there.
+        let mut objects = page_with_content(
+            "/ExtGState << /GS 5 0 R >>",
+            "/GS gs 1 0 0 rg 0 0 100 100 re f",
+        );
+        objects.push(b"<< /SMask 6 0 R >>".to_vec());
+        objects.push(b"<< /S /Alpha /G 7 0 R /BC [1] >>".to_vec());
+        objects.push(form_stream(
+            "0 0 0 rg 0 0 50 50 re f",
+            "/Group << /S /Transparency >>",
+        ));
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render alpha mask");
+        let pixel = |x: usize, y: usize| {
+            let i = (y * rendered.width + x) * 3;
+            [rendered.rgb[i], rendered.rgb[i + 1], rendered.rgb[i + 2]]
+        };
+        // Content y=0..50 maps to pixel rows 50..100 (page y is flipped).
+        assert_eq!(pixel(25, 75), [255, 0, 0], "masked-in square is red");
+        assert_eq!(pixel(75, 25), [255, 255, 255], "unmasked area stays white");
+    }
+
+    #[test]
+    fn soft_mask_luminosity_uses_group_luminance() {
+        let mut objects = page_with_content(
+            "/ExtGState << /GS 5 0 R >>",
+            "/GS gs 0 0 1 rg 0 0 100 100 re f",
+        );
+        objects.push(b"<< /SMask 6 0 R >>".to_vec());
+        objects.push(b"<< /S /Luminosity /G 7 0 R /BC [1 1 1] >>".to_vec());
+        objects.push(form_stream(
+            "0.5 g 0 0 100 100 re f",
+            "/Group << /S /Transparency >>",
+        ));
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render lum mask");
+        let i = (50 * rendered.width + 50) * 3;
+        let pixel = [rendered.rgb[i], rendered.rgb[i + 1], rendered.rgb[i + 2]];
+        // 50% gray mask over blue fill: alpha ~0.5 -> blue blended with white.
+        assert!(
+            pixel[0] > 90 && pixel[2] > 200,
+            "half-transparent blue: {pixel:?}"
+        );
+        assert!(pixel[1] < 200, "green channel mid: {pixel:?}");
+    }
+
+    #[test]
+    fn soft_mask_transfer_function_remaps_alpha() {
+        let mut objects = page_with_content(
+            "/ExtGState << /GS 5 0 R >>",
+            "/GS gs 1 0 0 rg 0 0 100 100 re f",
+        );
+        objects.push(b"<< /SMask 6 0 R >>".to_vec());
+        objects.push(b"<< /S /Luminosity /G 7 0 R /BC [1 1 1] /TR 8 0 R >>".to_vec());
+        objects.push(form_stream(
+            "0.5 g 0 0 100 100 re f",
+            "/Group << /S /Transparency >>",
+        ));
+        objects.push(b"<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>".to_vec());
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render with TR");
+        let i = (50 * rendered.width + 50) * 3;
+        let pixel = [rendered.rgb[i], rendered.rgb[i + 1], rendered.rgb[i + 2]];
+        // TR inverts: mask 0.5 becomes ~0.5 still; page red visible.
+        assert!(pixel[0] > 200, "red channel visible: {pixel:?}");
+    }
+
+    #[test]
+    fn soft_mask_none_name_clears_mask() {
+        let mut objects = page_with_content(
+            "/ExtGState << /GS 5 0 R /GS2 6 0 R >>",
+            "1 0 0 rg 0 0 100 100 re f /GS gs 0 1 0 rg 0 0 50 50 re f /GS2 gs 0 0 1 rg 50 0 50 50 re f",
+        );
+        objects.push(b"<< /SMask 7 0 R >>".to_vec());
+        objects.push(b"<< /SMask /None >>".to_vec());
+        objects.push(b"<< /S /Alpha /G 8 0 R >>".to_vec());
+        // Mask only covers the left half (0..50) of the page: 0 0 0 rg 0 0 50 100 re f
+        objects.push(form_stream(
+            "0 0 0 rg 0 0 50 100 re f",
+            "/Group << /S /Transparency >>",
+        ));
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render mask none");
+        let pixel = |x: usize, y: usize| {
+            let i = (y * rendered.width + x) * 3;
+            [rendered.rgb[i], rendered.rgb[i + 1], rendered.rgb[i + 2]]
+        };
+        // After /SMask /None the blue fill at x>=50 is fully painted.
+        assert_eq!(pixel(75, 75), [0, 0, 255], "blue after clearing the mask");
+    }
+
+    #[test]
+    fn soft_mask_missing_group_stream_leaves_mask_unset() {
+        let mut objects = page_with_content(
+            "/ExtGState << /GS 5 0 R >>",
+            "/GS gs 1 0 0 rg 0 0 100 100 re f",
+        );
+        objects.push(b"<< /SMask 6 0 R >>".to_vec());
+        // SMask dict without a /G entry -> load_soft_mask returns None.
+        objects.push(b"<< /S /Alpha >>".to_vec());
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render missing G");
+        let i = (50 * rendered.width + 50) * 3;
+        assert_eq!(
+            &rendered.rgb[i..i + 3],
+            &[255, 0, 0],
+            "opaque red without mask"
+        );
+    }
+}
+
+#[cfg(test)]
+mod render_pattern_tests {
+    use super::tests::build_pdf;
+    use super::*;
+
+    fn page_with_resources(resources: &str, content: &str) -> Vec<Vec<u8>> {
+        vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << {} >> >>",
+                resources
+            )
+            .into_bytes(),
+            {
+                let mut s = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+                s.extend_from_slice(content.as_bytes());
+                s.extend_from_slice(b"\nendstream");
+                s
+            },
+        ]
+    }
+
+    #[test]
+    fn tiling_pattern_paints_repeated_cells() {
+        let mut objects = page_with_resources(
+            "/Pattern << /P1 5 0 R >>",
+            "/Pattern cs /P1 scn 0 0 100 100 re f",
+        );
+        let tile = b"0 0 1 rg 0 0 5 5 re f";
+        let mut stream = format!(
+            "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Length {} >>\nstream\n",
+            tile.len()
+        )
+        .into_bytes();
+        stream.extend_from_slice(tile);
+        stream.extend_from_slice(b"\nendstream");
+        objects.push(stream);
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render pattern");
+        assert_eq!((rendered.width, rendered.height), (100, 100));
+        // Some pixel must be non-white (pattern painted at least one tile).
+        let non_white = rendered
+            .rgb
+            .chunks_exact(3)
+            .filter(|p| *p != [255, 255, 255])
+            .count();
+        assert!(non_white > 0, "pattern should paint something");
+    }
+
+    #[test]
+    fn shading_pattern_fills_via_pattern_matrix() {
+        let mut objects = page_with_resources(
+            "/Pattern << /Sh1 5 0 R >>",
+            "/Pattern cs /Sh1 scn 0 0 100 100 re f",
+        );
+        objects.push(
+            b"<< /Type /Pattern /PatternType 2 /Matrix [1 0 0 1 0 0] /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [0 1] /Function 6 0 R >> >>".to_vec(),
+        );
+        objects.push(b"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>".to_vec());
+        let doc = Document::open(build_pdf(&objects)).expect("open");
+        let pages = doc.pages().expect("pages");
+        let rendered = render_page(&doc, &pages[0], 72.0).expect("render shading pattern");
+        assert_eq!((rendered.width, rendered.height), (100, 100));
+        let non_white = rendered
+            .rgb
+            .chunks_exact(3)
+            .filter(|p| *p != [255, 255, 255])
+            .count();
+        assert!(non_white > 0, "shading pattern should paint something");
+    }
+}
