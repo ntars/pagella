@@ -3752,3 +3752,102 @@ fn every_command_help_and_unknown_command() {
     let output = pagella(&["help", "frobnicate"]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn convert_list_formats_and_required_args() {
+    // --list (plain) prints the input/output extension matrices.
+    let output = pagella(&["convert", "--list"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert!(text.contains("inputs:"));
+    assert!(text.contains("outputs:"));
+    assert!(text.contains("docx"));
+    // --list --json prints a one-line JSON document.
+    let output = pagella(&["convert", "--list", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert_eq!(text.lines().count(), 1);
+    let value: Value = serde_json::from_str(&text).expect("valid JSON");
+    assert_eq!(value["schema"], "pagella.convert-matrix/v1");
+    assert!(value["inputs"].as_array().is_some_and(|a| a.len() > 10));
+    // Missing input.
+    let output = pagella(&["convert"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Missing output.
+    let output = pagella(&["convert", "in.docx"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Unexpected option.
+    let output = pagella(&["convert", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Nonexistent input file is a runtime error.
+    let output = pagella(&["convert", "/no/such/file.docx", "-o", "out.pdf"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn edit_requires_ops_and_output() {
+    // Missing input.
+    let output = pagella(&["edit"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Missing -o.
+    let output = pagella(&["edit", "in.pdf"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Missing --ops.
+    let output = pagella(&["edit", "in.pdf", "-o", "out.pdf"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Unexpected option.
+    let output = pagella(&[
+        "edit", "in.pdf", "-o", "out.pdf", "--ops", "ops.json", "--bogus",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    // Two positional inputs.
+    let output = pagella(&[
+        "edit", "a.pdf", "b.pdf", "-o", "out.pdf", "--ops", "ops.json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    // Nonexistent input is a runtime error.
+    let output = pagella(&[
+        "edit",
+        "/no/such/file.pdf",
+        "-o",
+        "out.pdf",
+        "--ops",
+        "ops.json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn render_requires_input_and_page_paths() {
+    // Missing input.
+    let output = pagella(&["render"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Missing output.
+    let output = pagella(&["render", "in.pdf"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Unexpected option.
+    let output = pagella(&["render", "in.pdf", "-o", "out.png", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2));
+    // Nonexistent input is a runtime error.
+    let output = pagella(&["render", "/no/such/file.pdf", "-o", "out.png"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn merge_split_range_errors() {
+    // merge: missing inputs.
+    let output = pagella(&["merge"]);
+    assert_eq!(output.status.code(), Some(2));
+    // merge: missing output.
+    let output = pagella(&["merge", "a.pdf"]);
+    assert_eq!(output.status.code(), Some(2));
+    // split: missing output.
+    let output = pagella(&["split", "in.pdf"]);
+    assert_eq!(output.status.code(), Some(2));
+    // split: invalid page range spec.
+    let output = pagella(&["split", "in.pdf", "-o", "out.pdf", "--ranges", "abc"]);
+    assert_eq!(output.status.code(), Some(2));
+    // split: out-of-order range.
+    let output = pagella(&["split", "in.pdf", "-o", "out.pdf", "--ranges", "5-2"]);
+    assert_eq!(output.status.code(), Some(2));
+}
