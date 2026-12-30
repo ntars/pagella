@@ -4519,3 +4519,90 @@ mod tests {
         assert!(invalid.to_human().contains("status: invalid"));
     }
 }
+
+#[cfg(test)]
+mod pdfa_annotation_tests {
+    use super::*;
+
+    fn build_annotation_pdf(annots: &[Vec<u8>]) -> Vec<u8> {
+        // objects: 1 Catalog, 2 Pages, 3 Page (Annots [5 0 R]), 4 Content, 5.. Annots
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Annots [5 0 R] >>".to_vec(),
+            b"<< /Length 2 >>\nstream\nq\nendstream".to_vec(),
+        ];
+        for body in annots {
+            objects.push(body.clone());
+        }
+        let count = objects.len() + 1;
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(
+                format!(
+                    "{} 0 obj\n{}\nendobj\n",
+                    index + 1,
+                    String::from_utf8_lossy(body)
+                )
+                .as_bytes(),
+            );
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
+        for offset in offsets {
+            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n")
+                .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn pdfa_annotation_type_when_annotation_is_not_a_dict() {
+        let objects = build_annotation_pdf(&[b"/Foo".to_vec()]);
+        let document = Document::open(objects).expect("open");
+        let report = validate_document(&document, "pdfa").expect("validate");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.code == "pdfa.annotation_type"),
+            "issues: {:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn pdfa_annotation_subtype_missing() {
+        let objects = build_annotation_pdf(&[b"<< /AP << /N 5 0 R >> >>".to_vec()]);
+        let document = Document::open(objects).expect("open");
+        let report = validate_document(&document, "pdfa").expect("validate");
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.code == "pdfa.annotation_subtype"),
+            "issues: {:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn pdfa_annotation_popup_is_skipped() {
+        let objects = build_annotation_pdf(&[b"<< /Subtype /Popup /AP << /N 5 0 R >> >>".to_vec()]);
+        let document = Document::open(objects).expect("open");
+        let report = validate_document(&document, "pdfa").expect("validate");
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|i| i.code.starts_with("pdfa.annotation")),
+            "issues: {:?}",
+            report.issues
+        );
+    }
+}
