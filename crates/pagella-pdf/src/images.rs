@@ -2478,7 +2478,7 @@ mod image_jpeg_tests {
         Document::open(pdf.to_vec()).expect("open")
     }
 
-    const JPEG_GRAY: &[u8] = &[
+    pub(super) const JPEG_GRAY: &[u8] = &[
         255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67,
         0, 2, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 2, 2, 2, 2, 4, 3, 2, 2, 2, 2, 5, 4, 4, 3, 4, 6, 5, 6,
         6, 6, 5, 6, 6, 6, 7, 9, 8, 6, 7, 9, 7, 6, 6, 8, 11, 8, 9, 10, 10, 10, 10, 10, 6, 8, 11, 12,
@@ -2634,5 +2634,186 @@ mod image_jpeg_tests {
         );
         let image = decode_image(&doc, &dict, &[0x80, 0x00], None).expect("16bit");
         assert_eq!(image.rgb[0], 128);
+    }
+}
+
+#[cfg(test)]
+mod image_smask_jpeg_tests {
+    use super::image_jpeg_tests::JPEG_GRAY;
+    use super::*;
+    use crate::document::Document;
+
+    fn minimal_document() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("open")
+    }
+
+    fn gray_image_dict(width: i64, height: i64) -> Dict {
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(width));
+        dict.insert("Height", Object::Integer(height));
+        dict.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+        dict.insert("BitsPerComponent", Object::Integer(8));
+        dict
+    }
+
+    fn smask_stream(dict: Dict, data: Vec<u8>) -> Object {
+        Object::Stream(crate::object::Stream { dict, data })
+    }
+
+    fn hex_of(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len() * 2 + 1);
+        for byte in bytes {
+            out.extend_from_slice(format!("{byte:02x}").as_bytes());
+        }
+        out.push(b'>');
+        out
+    }
+
+    #[test]
+    fn smask_rgb_colorspace_falls_back_to_decode_image() {
+        // The SMask has a DeviceRGB color space, so sample_smask rejects it and
+        // decode_image falls back to decoding the mask as a regular image and
+        // taking the red channel.
+        let document = minimal_document();
+        let mut mask_dict = Dict::new();
+        mask_dict.insert("Width", Object::Integer(1));
+        mask_dict.insert("Height", Object::Integer(1));
+        mask_dict.insert("ColorSpace", Object::Name("DeviceRGB".to_owned()));
+        mask_dict.insert("BitsPerComponent", Object::Integer(8));
+        let mask = smask_stream(mask_dict, vec![255, 0, 0]);
+        let mut dict = gray_image_dict(2, 2);
+        dict.insert("SMask", mask);
+        let image = decode_image(&document, &dict, &[10, 20, 30, 40], None).expect("image");
+        let alpha = image.alpha.expect("alpha");
+        assert_eq!(alpha, vec![255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn smask_16bit_gray_uses_65535_scale() {
+        let document = minimal_document();
+        let mut mask_dict = gray_image_dict(1, 1);
+        mask_dict.insert("BitsPerComponent", Object::Integer(16));
+        let mask = smask_stream(mask_dict, vec![0xFF, 0xFF]);
+        let mut dict = gray_image_dict(1, 1);
+        dict.insert("SMask", mask);
+        let image = decode_image(&document, &dict, &[100], None).expect("image");
+        assert_eq!(image.alpha.expect("alpha"), vec![255]);
+    }
+
+    #[test]
+    fn smask_decode_array_is_applied() {
+        let document = minimal_document();
+        let mut mask_dict = gray_image_dict(1, 1);
+        mask_dict.insert(
+            "Decode",
+            Object::Array(vec![Object::Real(1.0), Object::Real(0.0)]),
+        );
+        let mask = smask_stream(mask_dict, vec![0xFF]);
+        let mut dict = gray_image_dict(1, 1);
+        dict.insert("SMask", mask);
+        let image = decode_image(&document, &dict, &[100], None).expect("image");
+        assert_eq!(image.alpha.expect("alpha"), vec![0]);
+    }
+
+    #[test]
+    fn smask_short_data_breaks_row_loop() {
+        let document = minimal_document();
+        let mut mask_dict = gray_image_dict(1, 4);
+        let mask = smask_stream(mask_dict.clone(), vec![0x80]);
+        let mut dict = gray_image_dict(2, 2);
+        dict.insert("SMask", mask);
+        let image = decode_image(&document, &dict, &[10, 20, 30, 40], None).expect("image");
+        let alpha = image.alpha.expect("alpha");
+        assert_eq!(&alpha[0..2], &[128, 128]);
+        assert_eq!(&alpha[2..4], &[0, 0]);
+        mask_dict.insert("BitsPerComponent", Object::Integer(8));
+        assert!(mask_dict.get("Width").is_some());
+    }
+
+    #[test]
+    fn image_short_row_data_breaks_and_leaves_black() {
+        let document = minimal_document();
+        // 4x2 gray image with exactly one row of data: the second row breaks.
+        let dict = gray_image_dict(4, 2);
+        let image = decode_image(&document, &dict, &[0xFF, 0xFF, 0xFF, 0xFF], None).expect("image");
+        // First row filled (255), second row left at the zero fill.
+        assert_eq!(&image.rgb[0..3], &[255, 255, 255]);
+        assert_eq!(&image.rgb[12..15], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn decode_jpeg_with_asciihex_prefix_filter() {
+        let document = minimal_document();
+        let encoded = hex_of(JPEG_GRAY);
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(1));
+        dict.insert("Height", Object::Integer(1));
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("DCTDecode".to_owned()),
+            ]),
+        );
+        let image = decode_image(&document, &dict, &encoded, None).expect("jpeg via hex");
+        assert_eq!(image.width, 1);
+        assert!((120..=135).contains(&image.rgb[0]));
+    }
+
+    #[test]
+    fn decode_jpeg_prefix_filter_with_decodeparms_array() {
+        let document = minimal_document();
+        let encoded = hex_of(JPEG_GRAY);
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(1));
+        dict.insert("Height", Object::Integer(1));
+        dict.insert(
+            "Filter",
+            Object::Array(vec![
+                Object::Name("ASCIIHexDecode".to_owned()),
+                Object::Name("DCTDecode".to_owned()),
+            ]),
+        );
+        dict.insert(
+            "DecodeParms",
+            Object::Array(vec![Object::Null, Object::Null]),
+        );
+        let image = decode_image(&document, &dict, &encoded, None).expect("jpeg via hex");
+        assert_eq!(image.width, 1);
+    }
+
+    #[test]
+    fn decode_jpeg_decode_array_inverts_sample() {
+        let document = minimal_document();
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(1));
+        dict.insert("Height", Object::Integer(1));
+        dict.insert("Filter", Object::Name("DCTDecode".to_owned()));
+        dict.insert(
+            "Decode",
+            Object::Array(vec![Object::Real(1.0), Object::Real(0.0)]),
+        );
+        let image = decode_image(&document, &dict, JPEG_GRAY, None).expect("jpeg inverted");
+        assert!(
+            (120..=135).contains(&image.rgb[0]),
+            "inverted 128 stays ~127, got {}",
+            image.rgb[0]
+        );
+    }
+
+    #[test]
+    fn decode_jpeg_with_smask_stream_sets_alpha() {
+        let document = minimal_document();
+        let mut mask_dict = gray_image_dict(1, 1);
+        mask_dict.insert("BitsPerComponent", Object::Integer(8));
+        let mask = smask_stream(mask_dict, vec![128]);
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(1));
+        dict.insert("Height", Object::Integer(1));
+        dict.insert("Filter", Object::Name("DCTDecode".to_owned()));
+        dict.insert("SMask", mask);
+        let image = decode_image(&document, &dict, JPEG_GRAY, None).expect("jpeg with smask");
+        assert_eq!(image.alpha.expect("alpha"), vec![128]);
     }
 }
