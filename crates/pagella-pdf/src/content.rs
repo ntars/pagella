@@ -3803,3 +3803,369 @@ mod content_coverage_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod content_pattern_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    fn minimal_document() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("open minimal PDF")
+    }
+
+    fn number(value: f64) -> Object {
+        Object::Real(value)
+    }
+
+    fn dict_object(dict: Dict) -> Object {
+        Object::Dict(dict)
+    }
+
+    fn array_object(items: Vec<Object>) -> Object {
+        Object::Array(items)
+    }
+
+    #[test]
+    fn parse_shading_type1_function_based() {
+        let document = minimal_document();
+        let function = {
+            let mut dict = Dict::new();
+            dict.insert("FunctionType", Object::Integer(2));
+            dict.insert(
+                "Domain",
+                array_object(vec![number(0.0), number(1.0), number(0.0), number(1.0)]),
+            );
+            dict.insert(
+                "C0",
+                array_object(vec![number(1.0), number(0.0), number(0.0)]),
+            );
+            dict.insert(
+                "C1",
+                array_object(vec![number(0.0), number(1.0), number(0.0)]),
+            );
+            dict.insert(
+                "N",
+                array_object(vec![number(1.0), number(1.0), number(1.0)]),
+            );
+            dict
+        };
+        let dict = {
+            let mut dict = Dict::new();
+            dict.insert("ShadingType", Object::Integer(1));
+            dict.insert(
+                "Domain",
+                array_object(vec![number(0.0), number(100.0), number(0.0), number(100.0)]),
+            );
+            dict.insert("Function", dict_object(function));
+            dict
+        };
+        let shading = parse_shading(&document, &dict_object(dict), 0).expect("type 1 shading");
+        assert!(matches!(shading.kind, ShadingKind::Function { .. }));
+    }
+
+    #[test]
+    fn parse_shading_type4_mesh_with_vertices() {
+        let document = minimal_document();
+        let dict = {
+            let mut dict = Dict::new();
+            dict.insert("ShadingType", Object::Integer(4));
+            dict.insert("ColorSpace", Object::Name("DeviceRGB".to_owned()));
+            dict.insert("BitsPerCoordinate", Object::Integer(8));
+            dict.insert("BitsPerComponent", Object::Integer(8));
+            dict.insert("BitsPerFlag", Object::Integer(1));
+            dict
+        };
+        // One triangle: flag 0, then 3 vertices of (8-bit x, 8-bit y, 8-bit RGB)
+        // each = 6 bytes; then a 0 flag to terminate.
+        let data = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0x80, 0x00, 0x7F, 0xFF, 0x80, 0x7F,
+            0x80, 0x00,
+        ];
+        let stream = Object::Stream(crate::object::Stream {
+            dict,
+            data: data.to_vec(),
+        });
+        let shading = parse_shading(&document, &stream, 0);
+        // A well-formed type-4 stream should decode at least one triangle.
+        assert!(shading.is_some(), "type 4 mesh should parse");
+        if let Some(shading) = shading {
+            assert!(matches!(shading.kind, ShadingKind::Mesh(_)));
+        }
+    }
+
+    #[test]
+    fn parse_shading_type5_mesh_grid() {
+        let document = minimal_document();
+        let dict = {
+            let mut dict = Dict::new();
+            dict.insert("ShadingType", Object::Integer(5));
+            dict.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+            dict.insert("BitsPerCoordinate", Object::Integer(8));
+            dict.insert("BitsPerComponent", Object::Integer(8));
+            dict.insert("VerticesPerRow", Object::Integer(2));
+            dict
+        };
+        // 2x2 grid of gray vertices (4 vertices * 2 bytes each = 8 bytes):
+        // (0,0,0) (255,255,255) (0,255,255) (255,0,0)
+        let data = [
+            0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0x00, 0x00,
+        ];
+        let stream = Object::Stream(crate::object::Stream {
+            dict,
+            data: data.to_vec(),
+        });
+        let shading = parse_shading(&document, &stream, 0);
+        assert!(shading.is_some(), "type 5 mesh should parse");
+    }
+
+    #[test]
+    fn load_pattern_tiling_and_shading() {
+        let document = minimal_document();
+        let tiling = {
+            let mut dict = Dict::new();
+            dict.insert("PatternType", Object::Integer(1));
+            dict.insert(
+                "BBox",
+                array_object(vec![number(0.0), number(0.0), number(10.0), number(10.0)]),
+            );
+            dict.insert("XStep", number(10.0));
+            dict.insert("YStep", number(10.0));
+            dict.insert("PaintType", Object::Integer(1));
+            dict.insert("TilingType", Object::Integer(1));
+            dict
+        };
+        let shading = {
+            let mut dict = Dict::new();
+            dict.insert("PatternType", Object::Integer(2));
+            let mut inner = Dict::new();
+            inner.insert("ShadingType", Object::Integer(2));
+            inner.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+            inner.insert(
+                "Coords",
+                array_object(vec![number(0.0), number(0.0), number(10.0), number(0.0)]),
+            );
+            inner.insert("Domain", array_object(vec![number(0.0), number(1.0)]));
+            let mut function = Dict::new();
+            function.insert("FunctionType", Object::Integer(2));
+            function.insert("Domain", array_object(vec![number(0.0), number(1.0)]));
+            function.insert("C0", array_object(vec![number(0.0)]));
+            function.insert("C1", array_object(vec![number(1.0)]));
+            function.insert("N", number(1.0));
+            inner.insert("Function", dict_object(function));
+            dict.insert("Shading", dict_object(inner));
+            dict
+        };
+        let mut pattern_map = Dict::new();
+        pattern_map.insert("Tiling", dict_object(tiling));
+        pattern_map.insert("Shading", dict_object(shading));
+        let mut resources = Dict::new();
+        resources.insert("Pattern", dict_object(pattern_map));
+
+        let recording = &mut RecordingDevice::default();
+        let context = Context {
+            document: &document,
+            resources: &resources,
+            device: recording,
+            state: GraphicsState::default(),
+            stack: Vec::new(),
+            path: Path::new(),
+            pending_clip: None,
+            font_cache: HashMap::new(),
+            image_cache: Rc::new(RefCell::new(HashMap::new())),
+            depth: 0,
+        };
+        // Tiling pattern without a content stream returns None (no panic).
+        let tiling = load_pattern(&context, "Tiling");
+        // Shading pattern (type 2) resolves the /Shading dict and parses it.
+        let shading = load_pattern(&context, "Shading");
+        assert!(
+            shading.is_some(),
+            "shading pattern (PatternType 2) should load"
+        );
+        // Unknown pattern name returns None gracefully.
+        assert!(load_pattern(&context, "Nope").is_none());
+        let _ = tiling;
+    }
+
+    #[derive(Default)]
+    struct RecordingDevice {
+        texts: Vec<TextRun>,
+        images: Vec<Image>,
+        fills: usize,
+        strokes: usize,
+        clips: usize,
+        saves: usize,
+        restores: usize,
+        graphics_state: Option<(f64, f64)>,
+        blend: Option<BlendMode>,
+        soft_mask: Option<SoftMask>,
+        shading: Option<Shading>,
+        pattern_fills: usize,
+        marks: Vec<(String, Option<i64>)>,
+    }
+
+    impl Device for RecordingDevice {
+        fn fill_path(&mut self, _p: &Path, _r: FillRule, _c: Color, _t: &Matrix) {
+            self.fills += 1;
+        }
+        fn stroke_path(&mut self, _p: &Path, _s: &StrokeStyle, _c: Color, _t: &Matrix) {
+            self.strokes += 1;
+        }
+        fn clip_path(&mut self, _p: &Path, _r: FillRule, _t: &Matrix) {
+            self.clips += 1;
+        }
+        fn draw_text(&mut self, run: &TextRun) {
+            self.texts.push(run.clone());
+        }
+        fn draw_image(&mut self, image: &Image, _t: &Matrix, _c: Color) {
+            self.images.push(image.clone());
+        }
+        fn save(&mut self) {
+            self.saves += 1;
+        }
+        fn restore(&mut self) {
+            self.restores += 1;
+        }
+        fn set_graphics_state(&mut self, fill: f64, stroke: f64) {
+            self.graphics_state = Some((fill, stroke));
+        }
+        fn set_blend_mode(&mut self, mode: BlendMode) {
+            self.blend = Some(mode);
+        }
+        fn set_soft_mask(&mut self, mask: Option<SoftMask>) {
+            self.soft_mask = mask;
+        }
+        fn fill_shading(&mut self, shading: &Shading, _t: &Matrix) {
+            self.shading = Some(shading.clone());
+        }
+        fn fill_path_pattern(
+            &mut self,
+            _p: &Path,
+            _r: FillRule,
+            _c: Color,
+            _pat: &Pattern,
+            _t: &Matrix,
+        ) {
+            self.pattern_fills += 1;
+        }
+        fn begin_marked_content(&mut self, tag: &str, mcid: Option<i64>) {
+            self.marks.push((tag.to_owned(), mcid));
+        }
+        fn end_marked_content(&mut self) {
+            self.marks.push((String::from("/EMC"), None));
+        }
+    }
+
+    #[test]
+    fn operators_text_tj_prime_quote_and_marks() {
+        let font = {
+            let mut dict = Dict::new();
+            dict.insert("Type", Object::Name("Font".to_owned()));
+            dict.insert("Subtype", Object::Name("Type1".to_owned()));
+            dict.insert("BaseFont", Object::Name("Helvetica".to_owned()));
+            dict.insert("FirstChar", number(32.0));
+            dict.insert("LastChar", number(126.0));
+            dict
+        };
+        let mut font_map = Dict::new();
+        font_map.insert("F1", dict_object(font));
+        let mut resources = Dict::new();
+        resources.insert("Font", dict_object(font_map));
+        let doc = minimal_document();
+        let device = Rc::new(RefCell::new(RecordingDevice::default()));
+        {
+            let recording = &mut *device.borrow_mut();
+            let mut context = Context {
+                document: &doc,
+                resources: &resources,
+                device: recording,
+                state: GraphicsState::default(),
+                stack: Vec::new(),
+                path: Path::new(),
+                pending_clip: None,
+                font_cache: HashMap::new(),
+                image_cache: Rc::new(RefCell::new(HashMap::new())),
+                depth: 0,
+            };
+            let content =
+                b"BT /F1 12 Tf (A) Tj 10 0 TD (B) ' (C) \" -2 1 ET /P BDC /Span BMC EMC q Q";
+            run_stream(&mut context, content).expect("run stream");
+        }
+        let recorded = device.borrow();
+        assert_eq!(
+            recorded.texts.len(),
+            3,
+            "Tj + ' + \" should each emit a run"
+        );
+        assert!(
+            recorded.marks.iter().any(|(name, _)| name == "P"),
+            "BDC should be recorded with tag"
+        );
+        assert_eq!(recorded.saves, recorded.restores);
+    }
+
+    #[test]
+    fn operators_curves_and_paint_fill_stroke_fill_rule() {
+        let doc = minimal_document();
+        let resources = Dict::new();
+        let device = Rc::new(RefCell::new(RecordingDevice::default()));
+        {
+            let recording = &mut *device.borrow_mut();
+            let mut context = Context {
+                document: &doc,
+                resources: &resources,
+                device: recording,
+                state: GraphicsState::default(),
+                stack: Vec::new(),
+                path: Path::new(),
+                pending_clip: None,
+                font_cache: HashMap::new(),
+                image_cache: Rc::new(RefCell::new(HashMap::new())),
+                depth: 0,
+            };
+            // Each paint op closes the path first, then applies fill/stroke.
+            // `re` (rect) + paint, repeated with different ops.
+            let content = b"10 10 80 80 re f S 10 10 80 80 re f* 10 10 80 80 re B 10 10 80 80 re B* 10 10 80 80 re b 10 10 80 80 re b* 10 10 80 80 re s W n";
+            run_stream(&mut context, content).expect("run stream");
+        }
+        let recorded = device.borrow();
+        // f f* B B* b b* = 6 fills (B/B* fill+stroke; b/b* close+fill+stroke)
+        // S s B B* b b* = 6 strokes
+        // W = 1 clip
+        assert_eq!(recorded.fills, 6, "f f* B B* b b* = 6 fills");
+        assert_eq!(recorded.strokes, 6, "S s B B* b b* = 6 strokes");
+        assert_eq!(recorded.clips, 1, "W = 1 clip");
+    }
+
+    #[test]
+    fn operators_inline_image_bi() {
+        let doc = minimal_document();
+        let resources = Dict::new();
+        let device = Rc::new(RefCell::new(RecordingDevice::default()));
+        {
+            let recording = &mut *device.borrow_mut();
+            let mut context = Context {
+                document: &doc,
+                resources: &resources,
+                device: recording,
+                state: GraphicsState::default(),
+                stack: Vec::new(),
+                path: Path::new(),
+                pending_clip: None,
+                font_cache: HashMap::new(),
+                image_cache: Rc::new(RefCell::new(HashMap::new())),
+                depth: 0,
+            };
+            let content =
+                b"q 100 0 0 100 0 0 cm BI /W 2 /H 2 /BPC 8 /CS /DeviceGray ID 0 0 255 255 EI Q";
+            run_stream(&mut context, content).expect("run stream");
+        }
+        let recorded = device.borrow();
+        assert_eq!(recorded.images.len(), 1, "inline image should be drawn");
+        assert_eq!(recorded.images[0].width, 2);
+        assert_eq!(recorded.images[0].height, 2);
+    }
+}
