@@ -4360,3 +4360,194 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod cli_helper_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_jpeg_quality_valid_and_invalid() {
+        assert_eq!(parse_jpeg_quality("75").unwrap(), 75);
+        assert_eq!(parse_jpeg_quality("1").unwrap(), 1);
+        assert_eq!(parse_jpeg_quality("100").unwrap(), 100);
+        assert!(parse_jpeg_quality("0").is_err());
+        assert!(parse_jpeg_quality("101").is_err());
+        assert!(parse_jpeg_quality("abc").is_err());
+        assert!(parse_jpeg_quality("").is_err());
+    }
+
+    #[test]
+    fn option_value_present_and_missing() {
+        let args: Vec<String> = vec!["-o".into(), "out.pdf".into()];
+        assert_eq!(option_value(&args, 0, "-o").unwrap(), "out.pdf");
+        let args: Vec<String> = vec!["-o".into()];
+        assert!(option_value(&args, 0, "-o").is_err());
+    }
+
+    #[test]
+    fn parse_page_ranges_variants() {
+        // Single page.
+        assert_eq!(parse_page_ranges("1").unwrap(), vec![(1, 1)]);
+        // Range.
+        assert_eq!(parse_page_ranges("2-5").unwrap(), vec![(2, 5)]);
+        // Multiple.
+        assert_eq!(
+            parse_page_ranges("1,3-5,10").unwrap(),
+            vec![(1, 1), (3, 5), (10, 10)]
+        );
+        // Whitespace.
+        assert_eq!(
+            parse_page_ranges(" 1 , 2-3 ").unwrap(),
+            vec![(1, 1), (2, 3)]
+        );
+        // Errors.
+        assert!(parse_page_ranges("").is_err());
+        assert!(parse_page_ranges("1,2,").is_err());
+        assert!(parse_page_ranges("0").is_err());
+        assert!(parse_page_ranges("5-2").is_err());
+        assert!(parse_page_ranges("2-0").is_err());
+        assert!(parse_page_ranges("abc").is_err());
+    }
+
+    #[test]
+    fn json_page_variants() {
+        assert_eq!(json_page(Some(&json!(3)), "page").unwrap(), 2);
+        assert_eq!(json_page(Some(&json!(1)), "page").unwrap(), 0);
+        assert!(json_page(Some(&json!(0)), "page").is_err());
+        assert!(json_page(Some(&json!(-1)), "page").is_err());
+        assert!(json_page(None, "page").is_err());
+        assert!(json_page(Some(&json!("x")), "page").is_err());
+    }
+
+    #[test]
+    fn json_numbers_variants() {
+        assert_eq!(
+            json_numbers::<3>(Some(&json!([1.0, 2.5, 3.0])), "bbox").unwrap(),
+            [1.0, 2.5, 3.0]
+        );
+        // Wrong length.
+        assert!(json_numbers::<3>(Some(&json!([1.0, 2.0])), "bbox").is_err());
+        // Non-finite: build a JSON null (as_f64 returns None for null).
+        let null_arr = json!([serde_json::Value::Null]);
+        assert!(json_numbers::<1>(Some(&null_arr), "n").is_err());
+        // None.
+        assert!(json_numbers::<2>(None, "n").is_err());
+        // Non-array.
+        assert!(json_numbers::<2>(Some(&json!(5.0)), "n").is_err());
+    }
+
+    #[test]
+    fn gm_hex_roundtrip() {
+        let bytes = vec![0xde, 0xad, 0xbe, 0xef, 0x00, 0xff];
+        let hex = gm_hex_encode(&bytes);
+        assert_eq!(hex, "deadbeef00ff");
+        assert_eq!(gm_hex_decode(&hex).unwrap(), bytes);
+        // Odd length.
+        assert!(gm_hex_decode("abc").is_err());
+        // Invalid hex.
+        assert!(gm_hex_decode("zz").is_err());
+        // Whitespace.
+        assert_eq!(gm_hex_decode(" dead ").unwrap(), vec![0xde, 0xad]);
+    }
+
+    #[test]
+    fn parse_ocr_bbox_valid_and_invalid() {
+        let rect = parse_ocr_bbox(Some(&json!([10.0, 20.0, 100.0, 50.0])), "bbox").unwrap();
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (10.0, 20.0, 100.0, 50.0)
+        );
+        assert!(parse_ocr_bbox(None, "bbox").is_err());
+        assert!(parse_ocr_bbox(Some(&json!([1.0, 2.0])), "bbox").is_err());
+    }
+
+    #[test]
+    fn parse_ocr_pages_single_and_array() {
+        // Single page object.
+        let page = json!({
+            "width": 200.0,
+            "height": 300.0,
+            "blocks": [
+                {
+                    "bbox": [10.0, 10.0, 100.0, 50.0],
+                    "kind": "text",
+                    "lines": [
+                        {
+                            "bbox": [10.0, 10.0, 100.0, 50.0],
+                            "text": "Hello"
+                        }
+                    ]
+                }
+            ]
+        });
+        let pages = parse_ocr_pages(&page).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].width, 200.0);
+
+        // Array of pages.
+        let arr = json!([page.clone(), page]);
+        let pages = parse_ocr_pages(&arr).unwrap();
+        assert_eq!(pages.len(), 2);
+
+        // Invalid: a number.
+        assert!(parse_ocr_pages(&json!(42)).is_err());
+    }
+
+    #[test]
+    fn plain_text_to_ir_skips_blank_lines() {
+        let doc = plain_text_to_ir("Hello\n\nWorld\n");
+        assert_eq!(doc.pages[0].blocks.len(), 2);
+        assert_eq!(
+            doc.pages[0].blocks[0].kind,
+            pagella_ir::BlockKind::Text("Hello".into())
+        );
+        assert_eq!(
+            doc.pages[0].blocks[1].kind,
+            pagella_ir::BlockKind::Text("World".into())
+        );
+        // Empty text.
+        let empty = plain_text_to_ir("");
+        assert!(empty.pages[0].blocks.is_empty());
+    }
+
+    #[test]
+    fn run_dispatches_unknown_command() {
+        let args: Vec<String> = vec!["nonexistent_cmd".into()];
+        let result = run(&args);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn run_version_and_help() {
+        // --version
+        let args: Vec<String> = vec!["--version".into()];
+        assert_eq!(run(&args).unwrap(), 0);
+        // -h
+        let args: Vec<String> = vec!["-h".into()];
+        assert_eq!(run(&args).unwrap(), 0);
+        // No args (prints help).
+        let args: Vec<String> = vec![];
+        assert_eq!(run(&args).unwrap(), 0);
+    }
+
+    #[test]
+    fn run_help_subcommand() {
+        let args: Vec<String> = vec!["help".into()];
+        assert_eq!(run(&args).unwrap(), 0);
+        let args: Vec<String> = vec!["help".into(), "render".into()];
+        assert_eq!(run(&args).unwrap(), 0);
+        let args: Vec<String> = vec!["help".into(), "bogus".into()];
+        assert!(run(&args).is_err());
+    }
+
+    #[test]
+    fn run_subcommand_help_flags() {
+        for cmd in [
+            "render", "convert", "ocr", "edit", "sign", "validate", "merge", "split",
+        ] {
+            let args: Vec<String> = vec![cmd.into(), "--help".into()];
+            assert_eq!(run(&args).unwrap(), 0, "`{cmd} --help`");
+        }
+    }
+}
