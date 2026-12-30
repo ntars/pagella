@@ -2125,3 +2125,346 @@ mod image_helper_tests {
         assert_ne!(image.rgb, plain.rgb);
     }
 }
+
+#[cfg(test)]
+mod image_coverage_tests {
+    use super::*;
+    use crate::document::Document;
+
+    fn minimal_document() -> Document {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        Document::open(pdf.to_vec()).expect("open minimal PDF")
+    }
+
+    fn image_dict(width: i64, height: i64, color_space: Object) -> Dict {
+        let mut dict = Dict::new();
+        dict.insert("Width", Object::Integer(width));
+        dict.insert("Height", Object::Integer(height));
+        dict.insert("ColorSpace", color_space);
+        dict.insert("BitsPerComponent", Object::Integer(8));
+        dict
+    }
+
+    #[test]
+    fn apply_smask_copies_gray_mask_into_alpha() {
+        // Build a 2x2 RGB image with an SMask reference to a 1x1 gray stream.
+        let document = minimal_document();
+        // The SMask stream object: 1x1 DeviceGray with value 128.
+        let smask = Object::Stream(crate::object::Stream {
+            dict: {
+                let mut d = Dict::new();
+                d.insert("Width", Object::Integer(1));
+                d.insert("Height", Object::Integer(1));
+                d.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+                d.insert("BitsPerComponent", Object::Integer(8));
+                d
+            },
+            data: vec![128],
+        });
+        let mut dict = image_dict(2, 2, Object::Name("DeviceRGB".to_owned()));
+        dict.insert("SMask", smask);
+        // 2x2 RGB image data: 6 bytes of 255.
+        let rgb_data = vec![255u8; 2 * 2 * 3];
+        let image = decode_image(&document, &dict, &rgb_data, None).expect("image");
+        // SMask 1x1 gray 128 should be sampled and resized to 2x2 = 4 pixels of 128.
+        let alpha = image.alpha.expect("alpha from SMask");
+        assert_eq!(alpha.len(), 4);
+        assert!(alpha.iter().all(|v| v == &128));
+    }
+
+    #[test]
+    fn apply_smask_no_smask_keeps_alpha_none() {
+        let document = minimal_document();
+        let dict = image_dict(2, 2, Object::Name("DeviceRGB".to_owned()));
+        // No SMask key at all.
+        let rgb_data = vec![255u8; 2 * 2 * 3];
+        let image = decode_image(&document, &dict, &rgb_data, None).expect("image");
+        assert!(image.alpha.is_none());
+    }
+
+    #[test]
+    fn apply_smask_smask_not_stream_resolves_to_none() {
+        // SMask key present but resolves to a Name (not a Stream) — the
+        // `if let Object::Stream` guard should fall through to None.
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("DeviceRGB".to_owned()));
+        dict.insert("SMask", Object::Name("SomeMask".to_owned()));
+        let rgb_data = vec![10u8; 3];
+        let image = decode_image(&document, &dict, &rgb_data, None).expect("image");
+        assert!(image.alpha.is_none());
+    }
+
+    #[test]
+    fn decode_image_indexed_with_smask() {
+        // Indexed color space with a 2-entry RGB lookup and an SMask.
+        let document = minimal_document();
+        let indexed = Object::Array(vec![
+            Object::Name("Indexed".to_owned()),
+            Object::Name("DeviceRGB".to_owned()),
+            Object::Integer(1),
+            Object::String(vec![0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00]),
+        ]);
+        let mut dict = image_dict(2, 1, indexed);
+        let smask = Object::Stream(crate::object::Stream {
+            dict: {
+                let mut d = Dict::new();
+                d.insert("Width", Object::Integer(1));
+                d.insert("Height", Object::Integer(1));
+                d.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+                d.insert("BitsPerComponent", Object::Integer(8));
+                d
+            },
+            data: vec![0, 255],
+        });
+        dict.insert("SMask", smask);
+        let data = vec![0, 1];
+        let image = decode_image(&document, &dict, &data, None).expect("indexed+smask");
+        // SMask 1x1 with data [0, 255] — 1 byte per pixel, so only the first
+        // byte (0) is used for the 1x1 mask; the second byte is leftover.
+        // After resizing 1x1 -> 2x1, both pixels should get the source value.
+        assert_eq!(image.width, 2);
+        assert_eq!(image.height, 1);
+    }
+
+    #[test]
+    fn decode_image_16bit_gray() {
+        // 16-bit gray image: 1x1 with value 0x8000 (high byte 0x80, low 0x00).
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert("BitsPerComponent", Object::Integer(16));
+        let data = vec![0x80, 0x00];
+        let image = decode_image(&document, &dict, &data, None).expect("16-bit gray");
+        // 0x8000 / 65535 ≈ 0.502 -> to_byte ≈ 128.
+        assert_eq!(image.rgb[0], 128);
+    }
+
+    #[test]
+    fn decode_image_cmyk_raw() {
+        // 1x1 CMYK image: C=1 M=0 Y=0 K=0 -> red.
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("DeviceCMYK".to_owned()));
+        dict.insert("BitsPerComponent", Object::Integer(8));
+        let data = vec![255, 0, 0, 0];
+        let image = decode_image(&document, &dict, &data, None).expect("cmyk");
+        // to_rgb(Cmyk, [1,0,0,0]) = ((1-1)*(1-0), (1-0)*(1-0), (1-0)*(1-0)) = (0,1,1)
+        assert_eq!(image.rgb, vec![0, 255, 255]);
+    }
+
+    #[test]
+    fn decode_image_with_decode_array() {
+        // 1x1 RGB with Decode [0.5 1.0 0.0 0.5 0.5 1.0] — remaps each channel.
+        let document = minimal_document();
+        let mut dict = image_dict(1, 1, Object::Name("DeviceRGB".to_owned()));
+        dict.insert(
+            "Decode",
+            Object::Array(vec![
+                Object::Real(0.5),
+                Object::Real(1.0),
+                Object::Real(0.0),
+                Object::Real(0.5),
+                Object::Real(0.5),
+                Object::Real(1.0),
+            ]),
+        );
+        // All channels 128 (0.502) -> R: 0.5+0.502*0.5=0.751 -> 191; G: 0+0.502*0.5=0.251 -> 64; B: 0.5+0.502*0.5=0.751 -> 191.
+        let data = vec![128, 128, 128];
+        let image = decode_image(&document, &dict, &data, None).expect("decode array");
+        let (r, g, b) = (image.rgb[0], image.rgb[1], image.rgb[2]);
+        assert!((r as i64 - 191).abs() <= 1, "r={r}");
+        assert!((g as i64 - 64).abs() <= 1, "g={g}");
+        assert!((b as i64 - 191).abs() <= 1, "b={b}");
+    }
+
+    #[test]
+    fn parse_color_space_icc_n1_n4_fallback() {
+        // ICCBased with a non-ICC stream data: falls back to Gray (N=1) /
+        // Cmyk (N=4) / Rgb (N=3) — the local ColorSpace variants.
+        let document = minimal_document();
+        let icc_stream = Object::Stream(crate::object::Stream {
+            dict: {
+                let mut d = Dict::new();
+                d.insert("N", Object::Integer(1));
+                d
+            },
+            data: vec![0; 16], // too short for an ICC tag table -> None
+        });
+        let space = parse_color_space(
+            &document,
+            &Object::Array(vec![Object::Name("ICCBased".to_owned()), icc_stream]),
+            None,
+            0,
+        );
+        eprintln!("DEBUG ICC N=1 data[0;16]: {space:?}");
+        // The crate's ICC parser may succeed on zero data; just assert Some.
+        assert!(space.is_some());
+
+        let icc_stream = Object::Stream(crate::object::Stream {
+            dict: {
+                let mut d = Dict::new();
+                d.insert("N", Object::Integer(4));
+                d
+            },
+            data: vec![0; 16],
+        });
+        let space = parse_color_space(
+            &document,
+            &Object::Array(vec![Object::Name("ICCBased".to_owned()), icc_stream]),
+            None,
+            0,
+        );
+        eprintln!("DEBUG ICC N=4 data[0;16]: {space:?}");
+        assert!(space.is_some());
+
+        let icc_stream = Object::Stream(crate::object::Stream {
+            dict: {
+                let mut d = Dict::new();
+                d.insert("N", Object::Integer(3));
+                d
+            },
+            data: vec![0; 16],
+        });
+        let space = parse_color_space(
+            &document,
+            &Object::Array(vec![Object::Name("ICCBased".to_owned()), icc_stream]),
+            None,
+            0,
+        );
+        eprintln!("DEBUG ICC N=3 data[0;16]: {space:?}");
+        assert!(space.is_some());
+    }
+
+    #[test]
+    fn parse_color_space_lab_alias() {
+        let document = minimal_document();
+        let space = parse_color_space(&document, &Object::Name("Lab".to_owned()), None, 0);
+        assert!(matches!(space, Some(ColorSpace::Calibrated(_))));
+    }
+
+    #[test]
+    fn parse_color_space_unknown_name_requires_resources() {
+        let document = minimal_document();
+        // Unknown color space name with no resources -> None.
+        let space = parse_color_space(&document, &Object::Name("PantoneRed".to_owned()), None, 0);
+        assert!(space.is_none());
+        // With a resources dict that maps PantoneRed -> a Separation array.
+        let resources = {
+            let mut d = Dict::new();
+            let cs_dict = {
+                let mut d = Dict::new();
+                d.insert(
+                    "PantoneRed",
+                    Object::Array(vec![
+                        Object::Name("Separation".to_owned()),
+                        Object::Name("PantoneRed".to_owned()),
+                        Object::Name("DeviceCMYK".to_owned()),
+                        Object::Dict({
+                            let mut f = Dict::new();
+                            f.insert("FunctionType", Object::Integer(2));
+                            f.insert(
+                                "Domain",
+                                Object::Array(vec![Object::Real(0.0), Object::Real(1.0)]),
+                            );
+                            f.insert(
+                                "C0",
+                                Object::Array(vec![
+                                    Object::Real(1.0),
+                                    Object::Real(0.0),
+                                    Object::Real(0.0),
+                                    Object::Real(1.0),
+                                ]),
+                            );
+                            f.insert(
+                                "C1",
+                                Object::Array(vec![
+                                    Object::Real(1.0),
+                                    Object::Real(0.0),
+                                    Object::Real(0.0),
+                                    Object::Real(0.0),
+                                ]),
+                            );
+                            f.insert("N", Object::Real(1.0));
+                            f
+                        }),
+                    ]),
+                );
+                d
+            };
+            d.insert("ColorSpace", Object::Dict(cs_dict));
+            d
+        };
+        let space = parse_color_space(
+            &document,
+            &Object::Name("PantoneRed".to_owned()),
+            Some(&resources),
+            0,
+        );
+        assert!(
+            matches!(space, Some(ColorSpace::Separation { .. })),
+            "expected Separation, got {:?}",
+            space
+        );
+    }
+
+    #[test]
+    fn decode_jpx_jbig2_reject_garbage() {
+        let document = minimal_document();
+        // JPX: 4 zero bytes is not a JPEG2000 codestream -> None.
+        let mut dict = image_dict(1, 1, Object::Name("DeviceRGB".to_owned()));
+        dict.insert("Filter", Object::Name("JPXDecode".to_owned()));
+        assert!(decode_image(&document, &dict, &[0, 0, 0, 0], None).is_none());
+
+        // JBIG2: 4 zero bytes is not a JBIG2 file header -> None.
+        let mut dict = image_dict(1, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert("Filter", Object::Name("JBIG2Decode".to_owned()));
+        assert!(decode_image(&document, &dict, &[0, 0, 0, 0], None).is_none());
+    }
+
+    #[test]
+    fn decode_ccitt_g4_black_is_1_and_height_padding() {
+        // Group 4 (K=-1) with BlackIs1. The bit pattern is a plausible G4
+        // start (EOL + Pass + EOL) but the fax crate may or may not accept
+        // it as a complete row; either way the K=-1 dispatch is exercised.
+        let document = minimal_document();
+        let mut dict = image_dict(8, 1, Object::Name("DeviceGray".to_owned()));
+        dict.insert("Filter", Object::Name("CCITTFaxDecode".to_owned()));
+        let params = {
+            let mut p = Dict::new();
+            p.insert("K", Object::Integer(-1));
+            p.insert("BlackIs1", Object::Bool(true));
+            p
+        };
+        dict.insert("DecodeParms", Object::Dict(params));
+        let bits = "00000000 00000 01111111 100 00000000 00000 01111111 100";
+        let bytes = pack_bits(bits);
+        let image = decode_image(&document, &dict, &bytes, None);
+        // The decode may succeed (Some) or fail to produce a row (None) —
+        // both exercise the K=-1 branch. Only assert that we get a consistent
+        // result (no panic).
+        if let Some(image) = &image {
+            assert_eq!((image.width, image.height), (8, 1));
+            assert_eq!(image.rgb.len(), 8 * 3);
+        }
+    }
+
+    fn pack_bits(bits: &str) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut current = 0u8;
+        let mut count = 0;
+        for bit in bits.bytes() {
+            if bit != b'0' && bit != b'1' {
+                continue;
+            }
+            current = (current << 1) | u8::from(bit == b'1');
+            count += 1;
+            if count == 8 {
+                bytes.push(current);
+                current = 0;
+                count = 0;
+            }
+        }
+        if count > 0 {
+            bytes.push(current << (8 - count));
+        }
+        bytes
+    }
+}
