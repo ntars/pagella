@@ -1552,3 +1552,136 @@ mod font_helper_tests {
         assert_eq!(font.decode_codes(&bytes), vec![65]);
     }
 }
+
+#[cfg(test)]
+mod fonts_helper_decode_tests {
+    use super::*;
+
+    #[test]
+    fn predefined_legacy_cmap_aliases() {
+        assert!(matches!(
+            predefined_legacy_cmap("GBK-EUC-H"),
+            LegacyCmap::Gbk
+        ));
+        assert!(matches!(
+            predefined_legacy_cmap("90ms-RKSJ-H"),
+            LegacyCmap::ShiftJis
+        ));
+        assert!(matches!(predefined_legacy_cmap("B5pc-H"), LegacyCmap::Big5));
+        assert!(matches!(
+            predefined_legacy_cmap("KSC-EUC-H"),
+            LegacyCmap::EucKr
+        ));
+        assert!(matches!(
+            predefined_legacy_cmap("KSCms-UHC-H"),
+            LegacyCmap::UhC
+        ));
+        assert!(matches!(
+            predefined_legacy_cmap("Uni-Utf8-H"),
+            LegacyCmap::Utf8
+        ));
+        assert!(matches!(predefined_legacy_cmap("Nope"), LegacyCmap::None));
+    }
+
+    #[test]
+    fn decode_legacy_codes_utf8_and_none() {
+        assert_eq!(decode_legacy_codes(b"AB", LegacyCmap::Utf8), vec![65, 66]);
+        assert_eq!(decode_legacy_codes(&[0x41], LegacyCmap::None), vec![65]);
+    }
+
+    #[test]
+    fn decode_legacy_codes_gbk() {
+        assert_eq!(
+            decode_legacy_codes(&[0x81, 0x40], LegacyCmap::Gbk),
+            vec![0x8140]
+        );
+    }
+
+    #[test]
+    fn decode_legacy_codes_shiftjis() {
+        assert_eq!(
+            decode_legacy_codes(&[0x82, 0x40], LegacyCmap::ShiftJis),
+            vec![0x8240]
+        );
+    }
+
+    #[test]
+    fn decode_legacy_codes_big5() {
+        assert_eq!(
+            decode_legacy_codes(&[0xA1, 0x41], LegacyCmap::Big5),
+            vec![0xA141]
+        );
+    }
+
+    #[test]
+    fn decode_legacy_codes_eucr() {
+        assert_eq!(
+            decode_legacy_codes(&[0xA1, 0xA1], LegacyCmap::EucKr),
+            vec![0xA1A1]
+        );
+    }
+
+    #[test]
+    fn decode_legacy_codes_uhc() {
+        assert_eq!(
+            decode_legacy_codes(&[0x81, 0x41], LegacyCmap::UhC),
+            vec![0x8141]
+        );
+    }
+
+    #[test]
+    fn hex_bytes_to_u32_works() {
+        assert_eq!(hex_bytes_to_u32(&[0x12, 0x34, 0x56, 0x78]), 0x12345678);
+        assert_eq!(hex_bytes_to_u32(&[0x00, 0x41]), 0x41);
+    }
+
+    #[test]
+    fn utf16be_to_string_basic() {
+        assert_eq!(utf16be_to_string(&[0x00, 0x41]), "A");
+        assert_eq!(utf16be_to_string(&[0x00, 0x42]), "B");
+    }
+
+    #[test]
+    fn predefined_unicode_cmap_width_values() {
+        assert_eq!(predefined_unicode_cmap_width("Uni-UTF16"), 2);
+        assert_eq!(predefined_unicode_cmap_width("Uni-UTF32"), 4);
+        assert_eq!(predefined_unicode_cmap_width("Uni-Utf8"), 0);
+    }
+
+    #[test]
+    fn standard_encoding_name_basic() {
+        assert_eq!(standard_encoding_name(32), Some("space".to_owned()));
+        assert_eq!(standard_encoding_name(65), Some("A".to_owned()));
+        assert_eq!(standard_encoding_name(126), Some("asciitilde".to_owned()));
+    }
+
+    #[test]
+    fn base_glyph_name_standard() {
+        assert_eq!(
+            base_glyph_name("StandardEncoding", 32),
+            Some("space".to_owned())
+        );
+        assert_eq!(
+            base_glyph_name("StandardEncoding", 65),
+            Some("A".to_owned())
+        );
+    }
+
+    #[test]
+    fn parse_to_unicode_bfchar() {
+        let data = b"beginbfchar\n<0041> <0042>\nendbfchar";
+        let map = parse_to_unicode(data);
+        assert_eq!(map.get(&65), Some(&"B".to_owned()));
+    }
+
+    #[test]
+    fn parse_to_unicode_bfrange() {
+        // <0041> <0042> <0043>: codes 0x41,0x42 map to "<0043>"
+        // (the target is the starting code point; each subsequent code
+        // steps by one UTF-16 unit).
+        let data = b"beginbfrange\n<0041> <0042> <0043>\nendbfrange";
+        let map = parse_to_unicode(data);
+        assert_eq!(map.get(&65), Some(&"C".to_owned()));
+        assert_eq!(map.get(&66), Some(&"D".to_owned()));
+    }
+}
