@@ -697,15 +697,10 @@ fn load_pattern(context: &Context<'_>, name: &str) -> Option<Pattern> {
 fn load_shading(context: &Context<'_>, name: &str) -> Option<Shading> {
     let shadings = context.resources.get("Shading")?;
     let Object::Dict(shadings) = context.document.resolve(shadings) else {
-        eprintln!("DEBUG load_shading: Shading resource not a dict");
         return None;
     };
     let object = shadings.get(name)?;
-    let result = parse_shading(context.document, object, 0);
-    if result.is_none() {
-        eprintln!("DEBUG load_shading: parse_shading returned None for {name}");
-    }
-    result
+    parse_shading(context.document, object, 0)
 }
 
 fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<Shading> {
@@ -715,10 +710,7 @@ fn parse_shading(document: &Document, object: &Object, depth: usize) -> Option<S
     let dict = match document.resolve(object) {
         Object::Dict(dict) => dict,
         Object::Stream(stream) => stream.dict,
-        other => {
-            eprintln!("DEBUG parse_shading: resolved is {other:?}");
-            return None;
-        }
+        _ => return None,
     };
     let shading_type = dict.get_int("ShadingType")?;
     let domain_values = dict
@@ -3550,6 +3542,264 @@ mod content_coverage_tests {
                 run_stream(&mut context, content).expect("run stream");
             }
             assert_eq!(device.strokes, 0);
+        }
+    }
+
+    #[cfg(test)]
+    mod content_text_tests {
+        use super::*;
+        use crate::document::Document;
+        use crate::geom::{
+            BlendMode, Color, Device, FillRule, Image, Matrix, Path, Pattern, Shading, SoftMask,
+            StrokeStyle, TextRun,
+        };
+        use crate::{Dict, Object};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        /// Records device calls; text runs are captured for assertions.
+        #[derive(Default)]
+        struct RecordingDevice {
+            texts: Vec<TextRun>,
+            images: Vec<Image>,
+            fills: usize,
+            strokes: usize,
+            clips: usize,
+            saves: usize,
+            restores: usize,
+            graphics_state: Option<(f64, f64)>,
+            blend: Option<BlendMode>,
+            soft_mask: Option<SoftMask>,
+            shading: Option<Shading>,
+            pattern_fills: usize,
+        }
+
+        impl Device for RecordingDevice {
+            fn fill_path(&mut self, _p: &Path, _r: FillRule, _c: Color, _t: &Matrix) {
+                self.fills += 1;
+            }
+            fn stroke_path(&mut self, _p: &Path, _s: &StrokeStyle, _c: Color, _t: &Matrix) {
+                self.strokes += 1;
+            }
+            fn clip_path(&mut self, _p: &Path, _r: FillRule, _t: &Matrix) {
+                self.clips += 1;
+            }
+            fn draw_text(&mut self, run: &TextRun) {
+                self.texts.push(run.clone());
+            }
+            fn draw_image(&mut self, image: &Image, _t: &Matrix, _c: Color) {
+                self.images.push(image.clone());
+            }
+            fn save(&mut self) {
+                self.saves += 1;
+            }
+            fn restore(&mut self) {
+                self.restores += 1;
+            }
+            fn set_graphics_state(&mut self, fill: f64, stroke: f64) {
+                self.graphics_state = Some((fill, stroke));
+            }
+            fn set_blend_mode(&mut self, mode: BlendMode) {
+                self.blend = Some(mode);
+            }
+            fn set_soft_mask(&mut self, mask: Option<SoftMask>) {
+                self.soft_mask = mask;
+            }
+            fn fill_shading(&mut self, shading: &Shading, _t: &Matrix) {
+                self.shading = Some(shading.clone());
+            }
+            fn fill_path_pattern(
+                &mut self,
+                _p: &Path,
+                _r: FillRule,
+                _c: Color,
+                _pat: &Pattern,
+                _t: &Matrix,
+            ) {
+                self.pattern_fills += 1;
+            }
+        }
+
+        fn number(value: f64) -> Object {
+            Object::Real(value)
+        }
+
+        fn dict_object(dict: Dict) -> Object {
+            Object::Dict(dict)
+        }
+
+        fn array_object(items: Vec<Object>) -> Object {
+            Object::Array(items)
+        }
+
+        fn text_document(content: &str) -> Document {
+            let stream_object = {
+                let content_bytes = content.as_bytes().to_vec();
+                let mut object =
+                    format!("4 0 obj\n<< /Length {} >>\nstream\n", content_bytes.len())
+                        .into_bytes();
+                object.extend_from_slice(&content_bytes);
+                object.extend_from_slice(b"\nendstream\nendobj\n");
+                object
+            };
+            let objects = vec![
+            b"%PDF-1.4\n".to_vec(),
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec(),
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec(),
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n".to_vec(),
+            stream_object,
+        ];
+            let mut pdf = Vec::new();
+            let mut offsets = Vec::new();
+            for object in &objects {
+                offsets.push(pdf.len());
+                pdf.extend_from_slice(object);
+            }
+            let xref_offset = pdf.len();
+            let mut xref = format!("xref\n0 {}\n", offsets.len() + 1);
+            xref.push_str("0000000000 65535 f \n");
+            for offset in &offsets {
+                xref.push_str(&format!("{:010} 00000 n \n", offset));
+            }
+            xref.push_str(&format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                offsets.len() + 1,
+                xref_offset
+            ));
+            pdf.extend_from_slice(xref.as_bytes());
+            Document::open(pdf).expect("open text document")
+        }
+
+        #[test]
+        fn text_state_operators_and_show_text() {
+            let font = {
+                let mut dict = Dict::new();
+                dict.insert("Type", Object::Name("Font".to_owned()));
+                dict.insert("Subtype", Object::Name("Type1".to_owned()));
+                dict.insert("BaseFont", Object::Name("Helvetica".to_owned()));
+                dict.insert("FirstChar", number(65.0));
+                dict.insert("LastChar", number(90.0));
+                dict
+            };
+            let gstate = {
+                let mut dict = Dict::new();
+                dict.insert("ca", number(0.5));
+                dict.insert("CA", number(0.8));
+                dict.insert("LW", number(3.0));
+                dict.insert("LC", number(2.0));
+                dict.insert("LJ", number(2.0));
+                dict.insert("ML", number(4.0));
+                dict.insert("BM", Object::Name("Multiply".to_owned()));
+                dict
+            };
+            // `Font` maps to a name -> font dict (F1 -> font); `ExtGState` likewise.
+            let mut font_map = Dict::new();
+            font_map.insert("F1", dict_object(font));
+            let mut gs_map = Dict::new();
+            gs_map.insert("GS", dict_object(gstate));
+            let mut resources = Dict::new();
+            resources.insert("Font", dict_object(font_map));
+            resources.insert("ExtGState", dict_object(gs_map));
+            let doc = text_document("empty");
+            let mut page = doc.pages().expect("pages")[0].clone();
+            page.resources = resources;
+            let device = Rc::new(RefCell::new(RecordingDevice::default()));
+            {
+                let recording = &mut *device.borrow_mut();
+                let mut context = Context {
+                    document: &doc,
+                    resources: &page.resources,
+                    device: recording,
+                    state: GraphicsState::default(),
+                    stack: Vec::new(),
+                    path: Path::new(),
+                    pending_clip: None,
+                    font_cache: std::collections::HashMap::new(),
+                    image_cache: Rc::new(RefCell::new(std::collections::HashMap::new())),
+                    depth: 0,
+                };
+                let content = b"/F1 12 Tf 1 w 1 J 1 j 2 M [10 5] 2 d 10 10 m 20 20 l S 1 0 0 rg 0 g 0 0 0 0 k 10 0 TD 12 TL 0.5 Tc 1 Tw 110 Tz 2 Ts 2 Tr 1 1 Tm 12 12 12 12 12 12 Tm 10 0 Td T* (Hello) Tj";
+                run_stream(&mut context, content).expect("run stream");
+                drop(context);
+            }
+            let recorded = device.borrow();
+            assert_eq!(recorded.texts.len(), 1);
+            assert_eq!(recorded.texts[0].font_name, "F1");
+            assert_eq!(recorded.texts[0].font_size, 12.0);
+            assert_eq!(recorded.texts[0].bytes, b"Hello");
+            assert_eq!(recorded.fills, 0);
+            assert_eq!(recorded.strokes, 1);
+        }
+
+        #[test]
+        fn ext_gstate_and_shading_apply_to_device() {
+            let function = {
+                let mut dict = Dict::new();
+                dict.insert("FunctionType", number(2.0));
+                dict.insert("Domain", array_object(vec![number(0.0), number(1.0)]));
+                dict.insert("C0", array_object(vec![number(0.0)]));
+                dict.insert("C1", array_object(vec![number(1.0)]));
+                dict.insert("N", number(1.5));
+                dict
+            };
+            let shading = {
+                let mut dict = Dict::new();
+                dict.insert("Type", Object::Name("Shading".to_owned()));
+                dict.insert("ShadingType", number(2.0));
+                dict.insert("ColorSpace", Object::Name("DeviceGray".to_owned()));
+                dict.insert(
+                    "Coords",
+                    array_object(vec![number(0.0), number(0.0), number(10.0), number(0.0)]),
+                );
+                dict.insert("Domain", array_object(vec![number(0.0), number(1.0)]));
+                dict.insert("Function", dict_object(function));
+                dict
+            };
+            let gstate = {
+                let mut dict = Dict::new();
+                dict.insert("ca", number(0.5));
+                dict.insert("CA", number(0.8));
+                dict.insert("LW", number(3.0));
+                dict.insert("LC", number(2.0));
+                dict.insert("LJ", number(2.0));
+                dict.insert("ML", number(4.0));
+                dict.insert("BM", Object::Name("Multiply".to_owned()));
+                dict
+            };
+            let mut sh_map = Dict::new();
+            sh_map.insert("sh", dict_object(shading));
+            let mut gs_map = Dict::new();
+            gs_map.insert("GS", dict_object(gstate));
+            let mut resources = Dict::new();
+            resources.insert("Shading", dict_object(sh_map));
+            resources.insert("ExtGState", dict_object(gs_map));
+            let doc = text_document("empty");
+            let mut page = doc.pages().expect("pages")[0].clone();
+            page.resources = resources.clone();
+            let device = Rc::new(RefCell::new(RecordingDevice::default()));
+            {
+                let recording = &mut *device.borrow_mut();
+                let mut context = Context {
+                    document: &doc,
+                    resources: &page.resources,
+                    device: recording,
+                    state: GraphicsState::default(),
+                    stack: Vec::new(),
+                    path: Path::new(),
+                    pending_clip: None,
+                    font_cache: std::collections::HashMap::new(),
+                    image_cache: Rc::new(RefCell::new(std::collections::HashMap::new())),
+                    depth: 0,
+                };
+                let content = b"/GS gs /sh sh";
+                run_stream(&mut context, content).expect("run stream");
+                drop(context);
+            }
+            let recorded = device.borrow();
+            let (fill, stroke) = recorded.graphics_state.expect("graphics state applied");
+            assert_eq!((fill, stroke), (0.5, 0.8));
+            assert_eq!(recorded.blend, Some(BlendMode::Multiply));
+            assert!(recorded.shading.is_some(), "shading must reach the device");
         }
     }
 }
