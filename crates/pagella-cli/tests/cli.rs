@@ -3851,3 +3851,141 @@ fn merge_split_range_errors() {
     let output = pagella(&["split", "in.pdf", "-o", "out.pdf", "--ranges", "5-2"]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+fn write_ops(dir: &std::path::Path, name: &str, content: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, content).expect("write ops");
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn edit_ops_invalid_types_are_usage_errors() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-ops-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // A minimal real PDF for the input.
+    let pdf = dir.join("in.pdf");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_owned(),
+    ];
+    let mut body = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, text) in objects.iter().enumerate() {
+        offsets.push(body.len());
+        body.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, text).as_bytes());
+    }
+    let xref = body.len();
+    body.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    body.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in &offsets {
+        body.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    body.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}",
+            objects.len() + 1,
+            xref
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(b"%%EOF\n");
+    std::fs::write(&pdf, &body).expect("write pdf");
+    let input = pdf.to_string_lossy().into_owned();
+    let out = (dir.join("out.pdf")).to_string_lossy().into_owned();
+
+    let cases = [
+        // (ops content, expected exit code)
+        ("{ \"info\": 5 }", 2),                // info must be an object
+        ("{ \"info\": { \"Title\": 5 } }", 2), // info value must be a string
+        ("{ \"remove_info\": 5 }", 2),         // must be an array
+        ("{ \"remove_info\": [5] }", 2),       // items must be strings
+        ("{ \"rotate\": [90, 90] }", 1),       // too many entries for a 1-page doc (runtime)
+        ("{ \"form\": { \"F1\": 5 } }", 2),    // form must be string or array
+        ("{ \"insert\": 5 }", 2),              // must be an array
+        ("{ \"insert\": [\"x\"] }", 2),        // items must be objects
+        ("{ \"xmp\": 5 }", 2),                 // must be a string
+        ("{ \"remove_xmp\": \"yes\" }", 2),    // must be a boolean
+    ];
+    for (content, expected) in cases {
+        let ops = write_ops(&dir, "ops.json", content);
+        let output = pagella(&["edit", &input, "-o", &out, "--ops", &ops]);
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "ops `{content}` expected {expected}, got {:?}",
+            output.status.code()
+        );
+    }
+    // ops file missing entirely is a runtime error.
+    let output = pagella(&["edit", &input, "-o", &out, "--ops", "/no/such/ops.json"]);
+    assert_eq!(output.status.code(), Some(1));
+    // ops JSON that is not an object.
+    let ops = write_ops(&dir, "ops.json", "[1,2,3]");
+    let output = pagella(&["edit", &input, "-o", &out, "--ops", &ops]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn edit_ops_all_valid_keys_apply() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-opsall-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pdf = dir.join("in.pdf");
+    // A real PDF with a single page carrying a couple of form fields and an
+    // existing /Info so the ops can round-trip.
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [5 0 R] >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        "<< /Type /Annot /Subtype /Widget /T (name) /V (old) /FT /Tx /P 3 0 R /Rect [10 10 50 20] /DA 1 0 0 0 0 0 >>".to_owned(),
+    ];
+    let mut body = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, text) in objects.iter().enumerate() {
+        offsets.push(body.len());
+        body.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", index + 1, text).as_bytes());
+    }
+    let xref = body.len();
+    body.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    body.extend_from_slice(b"0000000000 65535 f \n");
+    for offset in &offsets {
+        body.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    body.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}",
+            objects.len() + 1,
+            xref
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(b"%%EOF\n");
+    std::fs::write(&pdf, &body).expect("write pdf");
+    let input = pdf.to_string_lossy().into_owned();
+    let out = (dir.join("out.pdf")).to_string_lossy().into_owned();
+
+    let ops = write_ops(
+        &dir,
+        "ops.json",
+        r#"{
+          "info": { "Title": "New Title", "Author": "Alice" },
+          "remove_info": ["Producer"],
+          "rotate": [90],
+          "form": { "name": "Bob" },
+          "xmp": "<x:xmpmeta xmlns:x='adobe:ns:meta'/></x:xmpmeta>",
+          "remove_xmp": false
+        }"#,
+    );
+    let output = pagella(&["edit", &input, "-o", &out, "--ops", &ops]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The output file must exist and be a parseable PDF.
+    let bytes = std::fs::read(&out).expect("output written");
+    assert!(bytes.starts_with(b"%PDF"));
+}
