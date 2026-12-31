@@ -849,6 +849,66 @@ fn cn() -> Vec<CaseResult> {
                 "cases={cases} CER={cer:.4} pages/s={pages_per_sec:.2}"
             )))
         }),
+        run_case("cn.ocr_hard_corpus", || {
+            let hard = std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../corpus/cn/ocr-hard"
+            ));
+            let text = std::fs::read_to_string(hard.join("golden.json"))
+                .map_err(|e| format!("missing hard golden: {e}"))?;
+            let golden: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("invalid hard golden json: {e}"))?;
+            let started = std::time::Instant::now();
+            let mut cases = 0usize;
+            let mut total_chars = 0usize;
+            let mut total_errors = 0usize;
+            for (case_id, entry) in golden.as_object().ok_or("hard golden is not an object")? {
+                let reference: String = entry["lines"]
+                    .as_array()
+                    .ok_or("lines array missing")?
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<String>()
+                    .chars()
+                    .filter(|c| *c != ' ' && *c != '\n')
+                    .collect();
+                let png = hard.join(format!("{case_id}.png"));
+                let (w, h, rgb) = pagella_render::png::decode_rgb(
+                    &std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?,
+                )
+                .ok_or("invalid PNG")?;
+                let gray: Vec<u8> = rgb
+                    .chunks_exact(3)
+                    .map(|p| {
+                        ((u32::from(p[0]) * 77 + u32::from(p[1]) * 150 + u32::from(p[2]) * 29)
+                            / 256) as u8
+                    })
+                    .collect();
+                let image = GrayImage::new(w, h, gray).map_err(|e| e.to_string())?;
+                let (deskewed, _angle) = pagella_understand::preprocess::deskew_gray(&image, 20.0);
+                let page = recognize_gray(&deskewed);
+                let got: String = page
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.lines.iter())
+                    .flat_map(|l| l.text.chars())
+                    .filter(|c| *c != ' ' && *c != '\n')
+                    .collect();
+                let cer = character_error_rate(&reference, &got);
+                total_chars += reference.len();
+                total_errors += (cer * reference.len() as f64).round() as usize;
+                cases += 1;
+            }
+            let elapsed = started.elapsed().as_secs_f64();
+            let cer = total_errors as f64 / total_chars.max(1) as f64;
+            let pages_per_sec = cases as f64 / elapsed.max(1e-6);
+            if cer > 0.05 {
+                return Err(format!("CN OCR hard CER {cer:.4} exceeds 0.05"));
+            }
+            Ok(Some(format!(
+                "cases={cases} CER={cer:.4} pages/s={pages_per_sec:.2}"
+            )))
+        }),
         run_case("cn.clreq_baseline_20", || {
             use pagella_typeset::gongwen::{
                 GongwenLayout, GongwenTemplate, PAGE_HEIGHT_PT, PAGE_WIDTH_PT,

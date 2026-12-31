@@ -47,7 +47,7 @@ The report schema is `pagella.bench/v1`:
 | `pdf-render` | M1 | first-page render pass rate over synthetic cases + a deterministic pdf.js corpus sample, p95 case time |
 | `typeset` | M4 | clreq geometry, mixed script, formula trees, 100 generated CJK line-breaking cases |
 | `ocr` | M5 | CER, OCR evaluation throughput, reading order, table spans, Markdown/GGUF fixtures |
-| `cn` | K-07 | Self-developed template OCR on 20 synthetic scanned pages (CER, pages/s) |
+| `cn` | K-07 | Self-developed template OCR on 20 synthetic scanned pages (CER, pages/s) + 100 hard synthetic pages (rotation/noise/seal/table rules, deskew, CER <= 0.05) |
 | `interop` | N-02 | N×N round-trip exchange matrix (docx/pdf/pptx/epub/ofd): semantic + SSIM |
 | `scale` | MB-03 | in-process scale smoke: large PDF content stream, IR writers at size (pdf 100 pages, docx 2000 blocks, ofd 100 pages, epub 500 blocks, pptx 100 blocks) |
 | `realistic` | MB-01 | realistic complex corpus: docx/xlsx/pptx/pdf/ofd parse checks (12 cases each) |

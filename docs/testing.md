@@ -100,6 +100,11 @@ make verify-claims
 - `pagella bench --suite realistic --json`（2026-12-31）：5 例全过 —— docx/xlsx/pptx/pdf/ofd 各 12 cases 解析成功，23.2 ms。
 - `pagella oracle run --suite realistic --json`（2026-12-31）：**60 例全过**（`<fmt>-real-NN`，5 格式 × 12；每例 metrics cases=1 failures=0）。
 
+## OCR 难例指标（MB-10）
+
+- `pagella bench --suite cn --json`（2026-12-31）：3 例全过 —— `cn.ocr_scanned_corpus`（20 例 CER 0.0006）、**`cn.ocr_hard_corpus`（100 例，deskew 后 CER 0.0228 ≤ 0.05，pages/s 3.38）**、`cn.clreq_baseline_20`。
+- 红探针：去掉 deskew（`deskew_gray`）→ 旋转样本 CER 3.7369，远超 0.05 门限。
+
 ## 规模与长稳（MB-03）
 
 - `make scale` / `python3 scripts/bench_gate.py --scale --json`（2026-12-31，debug 构建）：
