@@ -1,0 +1,18 @@
+[package]
+name = "pagella-capi"
+description = "C ABI for Pagella (cdylib / staticlib) — version, text, render, convert"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+pagella-pdf.workspace = true
+pagella-render.workspace = true
+pagella-docx.workspace = true
+pagella-write.workspace = true

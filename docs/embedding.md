@@ -63,11 +63,22 @@ bash scripts/verify_oracle_kit.sh
 
 `pagella-oracle/report@1`、`diff@1`；接入方法见 `docs/spec/oracle-kit.md`、`docs/spec/oracle-kit-adoption.md`。
 
-## 5. 语言绑定（规划中）
+## 5. C ABI 与语言绑定
 
-| 绑定 | 状态 |
-| --- | --- |
-| C ABI（`crates/pagella-capi`、`include/pagella.h`） | 待做（需 `unsafe` FFI，按 ADR 例外） |
-| Python（ctypes） | 待做 |
-| Go（cgo） | 待做 |
-| Node（N-API / WASM npm） | 待做 |
+| 绑定 | 状态 | 入口 |
+| --- | --- | --- |
+| C ABI | 已完成（`crates/pagella-capi`：cdylib/staticlib） | `include/pagella.h`；`pagella_version` / `pagella_text` / `pagella_render` / `pagella_convert` / `pagella_free` |
+| Python（ctypes） | 已完成 | `python/pagella/__init__.py`（`version` / `text` / `render` / `convert`） |
+| Go（cgo） | 待做 | — |
+| Node（N-API / WASM npm） | 待做 | — |
+
+```sh
+# C smoke
+bash scripts/capi_smoke.sh            # 或 make capi-smoke
+
+# Python
+PYTHONPATH=python python3 -c "import pagella; print(pagella.version())"
+```
+
+C ABI 示例（`examples/embed/capi_smoke.c`）：`pagella_text(pdf, err, sizeof err)` 返回需 `pagella_free` 的字符串；
+`pagella_render(pdf, page, dpi, out_png, err, n)`、`pagella_convert(in, out, "pdf", err, n)` 返回 0 / -1，错误写 `err_buf`。

@@ -28,6 +28,7 @@ members = [
     "crates/pagella-bench",
     "crates/pagella-cli",
     "crates/oracle",
+    "crates/pagella-capi",
 ]
 default-members = ["crates/pagella-cli"]
 

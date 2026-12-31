@@ -676,6 +676,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pagella-capi"
+version = "1.0.0"
+dependencies = [
+ "pagella-docx",
+ "pagella-pdf",
+ "pagella-render",
+ "pagella-write",
+]
+
+[[package]]
 name = "pagella-cfb"
 version = "1.0.0"
 

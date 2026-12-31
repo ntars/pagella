@@ -84,6 +84,7 @@ read (PDF / OFD / DOCX / EPUB / scans)
 | `pagella-render` | rasterization, RIP, print raster | M1 / M6+ |
 | `pagella-bench` | benchmark harness, corpus management, score output | M0 onward |
 | `pagella-cli` | the `pagella` binary | M0 onward |
+| `pagella-capi` | C ABI (cdylib/staticlib): version / text / render / convert | M6+ |
 | `oracle` | generic format-equivalence oracle layer | M0 onward |
 
 ## 7. CLI surface (target)

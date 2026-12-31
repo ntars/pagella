@@ -98,6 +98,7 @@ Return value: process exit code `0` on success; metrics are written to stdout. T
 | `pagella-write` | PDF editing, forms, signing, PDF/A, PDF/UA | Working |
 | `pagella-render` | Rasterization, RIP, print raster | In development (M1) |
 | `pagella-bench` | Benchmark harness, corpus manifest tooling | Working |
+| `pagella-capi` | C ABI (cdylib/staticlib): `pagella_version`, `pagella_text`, `pagella_render`, `pagella_convert`, `pagella_free` | Working |
 | `pagella-cli` | `pagella` binary | Working |
 | `oracle` | Generic format-equivalence oracle layer | Working |
 

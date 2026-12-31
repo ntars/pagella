@@ -257,5 +257,16 @@ else
     fail "corpus/realistic/suite has only $REALISTIC_SUITES oracle cases (need >= 60)"
 fi
 
+# 16. C ABI / Python binding files (MB-06).
+MISSING_CAPI=""
+for f in include/pagella.h crates/pagella-capi/Cargo.toml crates/pagella-capi/src/lib.rs python/pagella/__init__.py examples/embed/capi_smoke.c scripts/capi_smoke.sh; do
+    [[ -f "$f" ]] || MISSING_CAPI="$MISSING_CAPI $f"
+done
+if [[ -n "$MISSING_CAPI" ]]; then
+    fail "missing C ABI files:$MISSING_CAPI"
+else
+    ok "C ABI + Python binding files present"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
