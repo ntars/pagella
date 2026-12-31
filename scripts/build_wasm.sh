@@ -8,3 +8,15 @@ wasm-bindgen target/wasm32-unknown-unknown/release/pagella_wasm.wasm \
     --out-dir examples/wasm/pkg --target web
 ls -l examples/wasm/pkg/pagella_wasm_bg.wasm
 echo "serve examples/wasm with: python3 -m http.server --directory examples/wasm 8080"
+
+cat > examples/wasm/pkg/package.json << 'PKG'
+{
+  "name": "pagella-wasm",
+  "version": "1.0.0",
+  "description": "Pagella WASM bindings (browser target)",
+  "license": "MIT",
+  "main": "pagella_wasm.js",
+  "types": "pagella_wasm.d.ts",
+  "files": ["pagella_wasm.js", "pagella_wasm_bg.wasm", "pagella_wasm.d.ts", "pagella_wasm_bg.wasm.d.ts"]
+}
+PKG

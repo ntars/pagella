@@ -17,7 +17,8 @@ fuzz/target-cov
 .env.*
 
 # Generated WASM package (rebuild with scripts/build_wasm.sh)
-examples/wasm/pkg/
+examples/wasm/pkg/*
+!examples/wasm/pkg/package.json
 
 __pycache__/
 *.pyc

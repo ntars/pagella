@@ -1,7 +1,7 @@
 # 嵌入与集成（Embedding）
 
 > 适用版本：1.0.0（2026-12-31）。当前可用：Rust 库 crate、WASM、`serve` HTTP/MCP、Oracle 判据套件。
-> 规划中（MB-06 待做）：C ABI（`pagella-capi`）、Python / Go / Node 绑定、WASM npm 包。
+> 已提供：C ABI（`pagella-capi`）、Python / Go / Node 绑定、WASM npm 包。
 
 ## 1. Rust 库 crate
 
@@ -71,7 +71,7 @@ bash scripts/verify_oracle_kit.sh
 | Python（ctypes） | 已完成 | `python/pagella/__init__.py`（`version` / `text` / `render` / `convert`） |
 | Go（cgo） | 已完成 | `go/pagella/pagella.go`（`Version` / `Text` / `Render` / `Convert`）；`bash scripts/go_smoke.sh` |
 | Node（N-API） | 已完成 | `node/index.js` + `node/pagella.c`（`version` / `text` / `render` / `convert`）；`bash scripts/node_smoke.sh` |
-| WASM npm 包 | 待做 | — |
+| WASM npm 包 | 已完成 | `examples/wasm/pkg/package.json` + `pagella_wasm.js` / `pagella_wasm_bg.wasm` / 类型声明；`scripts/build_wasm.sh` 重新生成 |
 
 ```sh
 # C smoke

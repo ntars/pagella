@@ -1,0 +1,9 @@
+{
+  "name": "pagella-wasm",
+  "version": "1.0.0",
+  "description": "Pagella WASM bindings (browser target)",
+  "license": "MIT",
+  "main": "pagella_wasm.js",
+  "types": "pagella_wasm.d.ts",
+  "files": ["pagella_wasm.js", "pagella_wasm_bg.wasm", "pagella_wasm.d.ts", "pagella_wasm_bg.wasm.d.ts"]
+}
