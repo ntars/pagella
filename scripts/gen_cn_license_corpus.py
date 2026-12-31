@@ -22,8 +22,9 @@ def main() -> None:
     addresses = ["示例市示例区示例路1号", "示例市示例区示例路2号", "示例市示例区示例路3号"]
     for i in range(20):
         case_id = f"license-{i + 1:03d}"
+        kinds = ["营业执照", "身份证", "发票", "电子合同", "软件许可证", "技术专利"]
         fields = {
-            "kind": rng.choice(["营业执照", "身份证"]),
+            "kind": rng.choice(kinds),
             "name": rng.choice(names),
             "id_number": f"91000000MA{rng.randint(10**7, 10**8 - 1)}X",
             "address": rng.choice(addresses),

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <License>
   <Kind>身份证</Kind>
-  <Name>示例三商贸有限公司</Name>
-  <IdNumber>91000000MA70691699X</IdNumber>
+  <Name>示例四服务有限公司</Name>
+  <IdNumber>91000000MA54744695X</IdNumber>
   <Address>示例市示例区示例路2号</Address>
   <Authority>示例市市场监督管理局</Authority>
-  <Validity>2026-01-01 至 2038-01-01</Validity>
+  <Validity>2026-01-01 至 2043-01-01</Validity>
 </License>

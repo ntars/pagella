@@ -86,7 +86,13 @@ make verify-claims
 `nightly-fuzz.yml` 矩阵覆盖全部 10 个 target（各 1h）。本地 `cargo +nightly check --manifest-path fuzz/Cargo.toml` 通过；`cargo fuzz list` 10 行。
 1h 持续运行记录见下文 `write_ops` 的 2026-12-27 记录；其余 target 待 nightly 跑后补充。
 
-## 真实复杂语料（MB-01）
+## OCR 难例语料（MB-10）
+
+- 生成：`python3 scripts/gen_ocr_hard_corpus.py` → `corpus/cn/ocr-hard/`（100 个合成难例 PNG：旋转 ±5°/±15°、轻微模糊、红章遮挡、表格线、噪声）。
+- 校验：`python3 scripts/verify_ocr_hard_corpus.py` → `verify_ocr_hard: 100/100 cases ok (>=100 required)`。
+- License：`python3 scripts/gen_cn_license_corpus.py` → 6 kinds（营业执照、身份证、发票、电子合同、软件许可证、技术专利）。
+
+
 
 - 生成：`python3 scripts/gen_realistic_corpus.py` → `corpus/realistic/`（60 份：docx/xlsx/pptx/pdf/ofd 各 12；docx 含页眉页脚+表格，xlsx 含多表+冻结窗格+合并单元格+公式，pdf 双栏）。
 - 校验：`python3 scripts/verify_realistic_corpus.py` → **60/60 cases ok**（sha256 匹配、convert 成功、页数 ≥1）。

@@ -268,5 +268,19 @@ else
     ok "C ABI + Python binding files present"
 fi
 
+# 17. MB-10 corpus: ocr-hard >= 100 cases; license kinds >= 6.
+OH_COUNT=$(python3 -c "import json; print(len(json.load(open('corpus/cn/ocr-hard/golden.json'))))" 2>/dev/null || echo 0)
+if [[ "$OH_COUNT" -ge 100 ]]; then
+    ok "corpus/cn/ocr-hard has $OH_COUNT cases (>= 100)"
+else
+    fail "corpus/cn/ocr-hard has only $OH_COUNT cases (need >= 100)"
+fi
+LICENSE_KINDS=$(grep -h "<Kind>" corpus/cn/license/license-*.xml 2>/dev/null | sort -u | wc -l | tr -d ' ')
+if [[ "$LICENSE_KINDS" -ge 6 ]]; then
+    ok "license kinds: $LICENSE_KINDS (>= 6)"
+else
+    fail "license kinds: only $LICENSE_KINDS (need >= 6)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
