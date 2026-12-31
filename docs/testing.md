@@ -127,3 +127,5 @@ make verify-claims
 - nightly 工具链 `1.103.0-nightly` 安装完成；`cargo fuzz` 8 个 target 可构建。
 - `write_ops` 20s smoke：271,244 runs，0 crash，cov 292 ft 471。
 - 1h 运行：`cd fuzz && RUSTUP_TOOLCHAIN=nightly cargo fuzz run write_ops -- -max_total_time=3600`，2026-12-27 23:21–2026-12-28 00:21 完成：**44,960,596 runs，0 crash**（cov 292 / ft 491，corp 75/2780b，exit 0，artifacts 空）。
+
+- `bash scripts/fuzz_1h.sh <target>`：MB-07 1h fuzz 记录脚本（`FUZZ_DURATION=3600`），输出到 `fuzz/artifacts/<target>.log`；10 个 target（pdf_lexer / pdf_page_tree / pdf_content / ir / ofd_package / docx_package / epub_package / write_ops / epub_rewrite / oracle_report_json）。
