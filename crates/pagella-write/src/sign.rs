@@ -1867,3 +1867,80 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod sign_der_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn der_tlv_short_form() {
+        let out = der_tlv(0x05, b"");
+        assert_eq!(out, vec![0x05, 0x00]);
+    }
+
+    #[test]
+    fn der_tlv_long_form_128() {
+        let out = der_tlv(0x04, &[0u8; 128]);
+        assert_eq!(out[0], 0x04);
+        assert_eq!(out[1], 0x81);
+        assert_eq!(out[2], 128);
+    }
+
+    #[test]
+    fn der_seq_and_set() {
+        let seq = der_seq(&[der_null()]);
+        assert_eq!(seq[0], 0x30);
+        assert_eq!(seq[1], 2);
+        let set = der_set(&[der_null()]);
+        assert_eq!(set[0], 0x31);
+    }
+
+    #[test]
+    fn der_oid_der_octet_der_integer() {
+        assert_eq!(der_oid(&[0x01]), vec![0x06, 0x01, 0x01]);
+        assert_eq!(der_octet(&[0xAA]), vec![0x04, 0x01, 0xAA]);
+        assert_eq!(der_integer(5), vec![0x02, 0x01, 5]);
+        assert_eq!(der_null(), vec![0x05, 0x00]);
+    }
+
+    #[test]
+    fn concat_joins_parts() {
+        assert_eq!(concat(&[vec![1], vec![2, 3]]), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn read_tlv_ok() {
+        // SEQUENCE, length 1, content 0x00
+        let data = [0x30, 0x01, 0x00];
+        let (tag, _, body) = read_tlv(&data).expect("read tlv");
+        assert_eq!(tag, 0x30);
+        assert_eq!(body, &[0x00]);
+    }
+
+    #[test]
+    fn read_tlv_truncated() {
+        assert!(read_tlv(&[0x30]).is_err());
+        // length says 5 but only 1 byte present
+        assert!(read_tlv(&[0x30, 0x05, 0x00]).is_err());
+    }
+
+    #[test]
+    fn read_tlv_unsupported_length() {
+        // long form with count 0
+        assert!(read_tlv(&[0x30, 0x80]).is_err());
+    }
+
+    #[test]
+    fn signature_algorithm_identifier_plain() {
+        let out = signature_algorithm_identifier(DigestAlgorithm::Sha256, false);
+        // SEQUENCE (0x30) containing OID (0x06) + NULL (0x05 0x00)
+        assert_eq!(out[0], 0x30);
+        assert_eq!(out[1], 13); // OID TLV (11) + NULL TLV (2)
+    }
+
+    #[test]
+    fn signature_algorithm_identifier_pss_sha256() {
+        let out = signature_algorithm_identifier(DigestAlgorithm::Sha256, true);
+        assert_eq!(out[0], 0x30);
+    }
+}
