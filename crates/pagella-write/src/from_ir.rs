@@ -567,7 +567,8 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 cursor_y += total_height + 12.0;
             }
             for source_line in &block.lines {
-                let text = source_line.text.trim();
+                let cleaned = pagella_ir::render_text_placeholders(source_line.text.trim());
+                let text = cleaned.trim();
                 if text.is_empty() {
                     continue;
                 }

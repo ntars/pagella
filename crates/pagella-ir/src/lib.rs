@@ -518,6 +518,63 @@ pub fn decode_table_merges(
     merges
 }
 
+/// Renders text placeholders used by DOCX import conventions.
+///
+/// `{{FN:<id>}}`, `{{EN:<id>}}` and `{{CM:<id>}}` citation markers are
+/// stripped; `{{FLD:<kind>|<instr>|<display>}}` tokens are replaced by their
+/// percent-decoded display text. Other text (including `{{PAGE}}`) is kept.
+#[must_use]
+pub fn render_text_placeholders(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("{{") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if after.starts_with("{{FN:") || after.starts_with("{{EN:") || after.starts_with("{{CM:") {
+            if let Some(end) = after.find("}}") {
+                rest = &after[end + 2..];
+                continue;
+            }
+        } else if after.starts_with("{{FLD:")
+            && let Some(end) = after.find("}}")
+        {
+            let inner = &after[6..end];
+            let mut parts = inner.splitn(3, '|');
+            let _kind = parts.next();
+            let _instr = parts.next();
+            if let Some(display) = parts.next() {
+                out.push_str(&percent_decode(display));
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        out.push('{');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3])
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,6 +704,16 @@ mod tests {
         assert_eq!(
             decode_table_merges(2, 2, &[1, 1, 1, 1]),
             Vec::<(usize, usize, usize, usize)>::new()
+        );
+    }
+
+    #[test]
+    fn renders_reference_and_field_placeholders() {
+        let text =
+            "A {{FN:1}} B {{EN:2}} C {{CM:3}} {{FLD:TOC|TOC \\o|Table%20of%20Contents}} {{PAGE}}";
+        assert_eq!(
+            render_text_placeholders(text),
+            "A  B  C  Table of Contents {{PAGE}}"
         );
     }
 }

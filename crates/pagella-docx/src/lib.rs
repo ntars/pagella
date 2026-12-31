@@ -276,6 +276,63 @@ fn run_text_with_references(run: roxmltree::Node<'_, '_>) -> String {
     out
 }
 
+fn field_kind_for(instr: &str) -> Option<&'static str> {
+    let first = instr.split_whitespace().next()?.to_ascii_uppercase();
+    match first.as_str() {
+        "TOC" => Some("TOC"),
+        "REF" => Some("REF"),
+        "HYPERLINK" => Some("HYPERLINK"),
+        _ => None,
+    }
+}
+
+fn encode_field_component(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '|' => out.push_str("%7C"),
+            '}' => out.push_str("%7D"),
+            '{' => out.push_str("%7B"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn field_token(kind: &str, instr: &str, display: &str) -> String {
+    format!(
+        "{{{{FLD:{kind}|{}|{}}}}}",
+        encode_field_component(instr),
+        encode_field_component(display)
+    )
+}
+
+fn descendant_text(node: roxmltree::Node<'_, '_>) -> String {
+    node.descendants()
+        .filter(|descendant| descendant.is_element() && descendant.tag_name().name() == "t")
+        .filter_map(|text_node| text_node.text())
+        .collect()
+}
+
+fn element_attributes(node: roxmltree::Node<'_, '_>) -> Vec<(String, String)> {
+    node.attributes()
+        .map(|attribute| {
+            let name = if attribute
+                .namespace()
+                .is_some_and(|namespace| namespace.contains("wordprocessingml"))
+            {
+                format!("w:{}", attribute.name())
+            } else {
+                attribute.name().to_owned()
+            };
+            (name, attribute.value().to_owned())
+        })
+        .collect()
+}
+
 fn field_marker(instr: &str) -> Option<&'static str> {
     let first = instr.split_whitespace().next()?.to_ascii_uppercase();
     match first.as_str() {
@@ -850,7 +907,13 @@ fn parse_document_rels(xml: &str) -> Result<HashMap<String, String>, DocxError> 
         let Some(target) = attr_value(relationship, "Target") else {
             continue;
         };
-        let normalized = if let Some(stripped) = target.strip_prefix('/') {
+        let external = attr_value(relationship, "TargetMode").as_deref() == Some("External")
+            || target.starts_with("http://")
+            || target.starts_with("https://")
+            || target.starts_with("mailto:");
+        let normalized = if external {
+            target
+        } else if let Some(stripped) = target.strip_prefix('/') {
             stripped.to_owned()
         } else if target.starts_with("word/") {
             target
@@ -1171,13 +1234,59 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 }
             }
         }
-        let mut runs: Vec<(String, RunProps)> = node
+        let mut field_nodes: Vec<(usize, usize, String)> = Vec::new();
+        for descendant in node
+            .descendants()
+            .filter(|descendant| descendant.is_element() && is_wordprocessingml(*descendant))
+        {
+            if field_nodes.iter().any(|(start, end, _)| {
+                descendant.range().start >= *start && descendant.range().end <= *end
+            }) {
+                continue;
+            }
+            let name = descendant.tag_name().name();
+            if name == "fldSimple" {
+                let instr = attr_value(descendant, "instr").unwrap_or_default();
+                if let Some(kind) = field_kind_for(&instr) {
+                    let display = descendant_text(descendant);
+                    field_nodes.push((
+                        descendant.range().start,
+                        descendant.range().end,
+                        field_token(kind, instr.trim(), &display),
+                    ));
+                }
+            } else if name == "hyperlink" {
+                let Some(rid) = attr_value(descendant, "id") else {
+                    continue;
+                };
+                let Some(url) = relationships.get(&rid) else {
+                    continue;
+                };
+                if !url.starts_with("http://")
+                    && !url.starts_with("https://")
+                    && !url.starts_with("mailto:")
+                {
+                    continue;
+                }
+                let display = descendant_text(descendant);
+                let instr = format!("HYPERLINK \"{url}\"");
+                field_nodes.push((
+                    descendant.range().start,
+                    descendant.range().end,
+                    field_token("HYPERLINK", &instr, &display),
+                ));
+            }
+        }
+        let mut keyed_runs: Vec<(usize, String, RunProps)> = node
             .descendants()
             .filter(|descendant| {
                 descendant.is_element()
                     && descendant.tag_name().name() == "r"
                     && is_wordprocessingml(*descendant)
                     && !is_inside_textbox(*descendant, node)
+                    && !field_nodes.iter().any(|(start, end, _)| {
+                        descendant.range().start >= *start && descendant.range().end <= *end
+                    })
             })
             .filter_map(|run| {
                 let run_text = run_text_with_references(run);
@@ -1188,8 +1297,16 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 if let Some(rpr) = child_element(run, "rPr") {
                     run_props = run_props.merge(&parse_run_props(rpr));
                 }
-                Some((run_text, run_props))
+                Some((run.range().start, run_text, run_props))
             })
+            .collect();
+        for (start, _, token) in &field_nodes {
+            keyed_runs.push((*start, token.clone(), base_props.clone()));
+        }
+        keyed_runs.sort_by_key(|(start, _, _)| *start);
+        let mut runs: Vec<(String, RunProps)> = keyed_runs
+            .into_iter()
+            .map(|(_, text, props)| (text, props))
             .collect();
         let math_items = collect_math_items(node, &package.document_xml);
         if runs.is_empty() {
@@ -1346,10 +1463,22 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     footers.push((ref_type, target));
                 }
             }
+            let pg_sz = child_element(sect_pr, "pgSz")
+                .map(element_attributes)
+                .unwrap_or_default();
+            let pg_mar = child_element(sect_pr, "pgMar")
+                .map(element_attributes)
+                .unwrap_or_default();
+            let cols = child_element(sect_pr, "cols")
+                .map(element_attributes)
+                .unwrap_or_default();
             DocxSection {
                 break_after_block,
                 headers,
                 footers,
+                pg_sz,
+                pg_mar,
+                cols,
             }
         })
         .collect();
@@ -1763,6 +1892,12 @@ pub(crate) struct DocxSection {
     pub(crate) headers: Vec<(String, String)>,
     /// `(w:type, part path)` footer references in source order.
     pub(crate) footers: Vec<(String, String)>,
+    /// Ordered `w:pgSz` attributes.
+    pub(crate) pg_sz: Vec<(String, String)>,
+    /// Ordered `w:pgMar` attributes.
+    pub(crate) pg_mar: Vec<(String, String)>,
+    /// Ordered `w:cols` attributes.
+    pub(crate) cols: Vec<(String, String)>,
 }
 
 pub(crate) fn sections_to_json(sections: &[DocxSection]) -> String {
@@ -1796,6 +1931,23 @@ pub(crate) fn sections_to_json(sections: &[DocxSection]) -> String {
                         .collect(),
                 ),
             );
+            for (key, attrs) in [
+                ("pg_sz", &section.pg_sz),
+                ("pg_mar", &section.pg_mar),
+                ("cols", &section.cols),
+            ] {
+                if !attrs.is_empty() {
+                    object.insert(
+                        key.to_owned(),
+                        serde_json::Value::Array(
+                            attrs
+                                .iter()
+                                .map(|(name, value)| serde_json::json!([name, value]))
+                                .collect(),
+                        ),
+                    );
+                }
+            }
             serde_json::Value::Object(object)
         })
         .collect();
@@ -1815,20 +1967,29 @@ pub(crate) fn parse_sections_json(text: &str) -> Option<Vec<DocxSection>> {
                 .map(|value| value as usize),
             headers: Vec::new(),
             footers: Vec::new(),
+            pg_sz: Vec::new(),
+            pg_mar: Vec::new(),
+            cols: Vec::new(),
         };
-        for (key, target) in [
-            ("headers", &mut section.headers),
-            ("footers", &mut section.footers),
-        ] {
-            if let Some(items) = object.get(key).and_then(serde_json::Value::as_array) {
-                for item in items {
-                    let pair = item.as_array()?;
-                    let kind = pair.first()?.as_str()?.to_owned();
-                    let part = pair.get(1)?.as_str()?.to_owned();
-                    target.push((kind, part));
-                }
+        let parse_pairs = |key: &str| -> Option<Vec<(String, String)>> {
+            let Some(items) = object.get(key) else {
+                return Some(Vec::new());
+            };
+            let items = items.as_array()?;
+            let mut pairs = Vec::new();
+            for item in items {
+                let pair = item.as_array()?;
+                let name = pair.first()?.as_str()?.to_owned();
+                let value = pair.get(1)?.as_str()?.to_owned();
+                pairs.push((name, value));
             }
-        }
+            Some(pairs)
+        };
+        section.headers = parse_pairs("headers")?;
+        section.footers = parse_pairs("footers")?;
+        section.pg_sz = parse_pairs("pg_sz")?;
+        section.pg_mar = parse_pairs("pg_mar")?;
+        section.cols = parse_pairs("cols")?;
         sections.push(section);
     }
     Some(sections)
@@ -1845,8 +2006,8 @@ pub(crate) fn crafted_aux_docx() -> Vec<u8> {
     use std::io::Write as _;
     let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
     let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/></w:sectPr></w:body></w:document>"#;
-    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/doc" TargetMode="External"/></Relationships>"#;
     let header = |text: &str| {
         format!(
             r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#
@@ -2695,6 +2856,28 @@ mod tests {
             footnote_info.contents.contains("\"id\":\"1\""),
             "{}",
             footnote_info.contents
+        );
+        assert!(
+            body_text.contains(r#"{{FLD:TOC|TOC \o "1-3"|Table of Contents}}"#),
+            "TOC field token: {body_text}"
+        );
+        assert!(
+            body_text.contains(r#"{{FLD:REF|REF _Ref123 \h|Figure 1}}"#),
+            "REF field token: {body_text}"
+        );
+        assert!(
+            body_text.contains(r#"{{FLD:HYPERLINK|HYPERLINK "https://example.com/doc"|Example}}"#),
+            "hyperlink field token: {body_text}"
+        );
+        assert!(
+            sections.contents.contains("16838"),
+            "landscape pgSz: {}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains("1200"),
+            "pgMar: {}",
+            sections.contents
         );
     }
 }

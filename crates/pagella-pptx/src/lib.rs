@@ -334,6 +334,7 @@ fn slide_xml(page: &Page, image_rids: &HashMap<String, String>) -> String {
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
+                let content = pagella_ir::render_text_placeholders(&content);
                 shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
                 next_id += 1;
                 index += 1;

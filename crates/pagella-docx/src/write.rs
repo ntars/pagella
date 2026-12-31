@@ -31,12 +31,37 @@ struct AuxParagraph {
     info: Option<DocxAuxInfo>,
 }
 
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3])
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn body_paragraph(text: &str) -> String {
     let mut out = String::from("<w:p>");
     let mut rest = text;
     loop {
         let mut next: Option<(usize, &str, &str)> = None;
-        for (prefix, kind) in [("{{FN:", "fn"), ("{{EN:", "en"), ("{{CM:", "cm")] {
+        for (prefix, kind) in [
+            ("{{FN:", "fn"),
+            ("{{EN:", "en"),
+            ("{{CM:", "cm"),
+            ("{{FLD:", "fld"),
+        ] {
             if let Some(pos) = rest.find(prefix)
                 && next.is_none_or(|(best, _, _)| pos < best)
             {
@@ -49,18 +74,33 @@ fn body_paragraph(text: &str) -> String {
         };
         out.push_str(&run_text(&rest[..pos]));
         let after = &rest[pos + prefix.len()..];
-        if let Some(end) = after.find("}}")
-            && end > 0
-        {
-            let id = &after[..end];
-            let reference = match kind {
-                "fn" => format!("<w:footnoteReference w:id=\"{}\"/>", escape_xml(id)),
-                "en" => format!("<w:endnoteReference w:id=\"{}\"/>", escape_xml(id)),
-                _ => format!("<w:commentReference w:id=\"{}\"/>", escape_xml(id)),
-            };
-            out.push_str(&format!("<w:r>{reference}</w:r>"));
-            rest = &after[end + 2..];
-            continue;
+        if let Some(end) = after.find("}}") {
+            if kind == "fld" && end > 0 {
+                let inner = &after[..end];
+                let mut parts = inner.splitn(3, '|');
+                let _field_kind = parts.next();
+                let instr = parts.next().unwrap_or("");
+                let display = parts.next().unwrap_or("");
+                if !instr.is_empty() {
+                    out.push_str(&format!(
+                        "<w:fldSimple w:instr=\"{}\"><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:fldSimple>",
+                        escape_xml(&percent_decode(instr)),
+                        escape_xml(&percent_decode(display))
+                    ));
+                    rest = &after[end + 2..];
+                    continue;
+                }
+            } else if kind != "fld" && end > 0 {
+                let id = &after[..end];
+                let reference = match kind {
+                    "fn" => format!("<w:footnoteReference w:id=\"{}\"/>", escape_xml(id)),
+                    "en" => format!("<w:endnoteReference w:id=\"{}\"/>", escape_xml(id)),
+                    _ => format!("<w:commentReference w:id=\"{}\"/>", escape_xml(id)),
+                };
+                out.push_str(&format!("<w:r>{reference}</w:r>"));
+                rest = &after[end + 2..];
+                continue;
+            }
         }
         out.push_str(&run_text(prefix));
         rest = &rest[pos + prefix.len()..];
@@ -243,6 +283,14 @@ fn image_drawing(rid: &str, id: usize, alt: Option<&str>, bbox: &pagella_ir::Rec
     )
 }
 
+fn attributes_xml(attributes: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (name, value) in attributes {
+        out.push_str(&format!(" {name}=\"{}\"", escape_xml(value)));
+    }
+    out
+}
+
 fn document_xml(
     document: &IrDocument,
     image_rids: &HashMap<String, String>,
@@ -270,7 +318,19 @@ fn document_xml(
                 ));
             }
         }
-        format!("<w:sectPr>{references}<w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>")
+        let mut page = String::new();
+        if section.pg_sz.is_empty() {
+            page.push_str("<w:pgSz w:w=\"11906\" w:h=\"16838\"/>");
+        } else {
+            page.push_str(&format!("<w:pgSz{}/>", attributes_xml(&section.pg_sz)));
+        }
+        if !section.pg_mar.is_empty() {
+            page.push_str(&format!("<w:pgMar{}/>", attributes_xml(&section.pg_mar)));
+        }
+        if !section.cols.is_empty() {
+            page.push_str(&format!("<w:cols{}/>", attributes_xml(&section.cols)));
+        }
+        format!("<w:sectPr>{references}{page}</w:sectPr>")
     };
     let mut body = String::new();
     let mut image_id = 1usize;
@@ -725,6 +785,9 @@ pub fn ir_to_docx_with_images(
                 break_after_block: None,
                 headers,
                 footers,
+                pg_sz: Vec::new(),
+                pg_mar: Vec::new(),
+                cols: Vec::new(),
             }]
         }
     };
@@ -1420,6 +1483,34 @@ mod tests {
             "{document}"
         );
         assert_eq!(document.matches("<w:sectPr>").count(), 2, "{document}");
+        assert!(
+            document.contains(r#"<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>"#),
+            "{document}"
+        );
+        assert!(
+            document.contains(
+                r#"<w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/>"#
+            ),
+            "{document}"
+        );
+        assert!(
+            document.contains(
+                r#"<w:fldSimple w:instr="TOC \o &quot;1-3&quot;"><w:r><w:t xml:space="preserve">Table of Contents</w:t></w:r></w:fldSimple>"#
+            ),
+            "{document}"
+        );
+        assert!(
+            document.contains(
+                r#"<w:fldSimple w:instr="REF _Ref123 \h"><w:r><w:t xml:space="preserve">Figure 1</w:t></w:r></w:fldSimple>"#
+            ),
+            "{document}"
+        );
+        assert!(
+            document.contains(
+                r#"<w:fldSimple w:instr="HYPERLINK &quot;https://example.com/doc&quot;"><w:r><w:t xml:space="preserve">Example</w:t></w:r></w:fldSimple>"#
+            ),
+            "{document}"
+        );
         let mut footnotes = String::new();
         archive
             .by_name("word/footnotes.xml")

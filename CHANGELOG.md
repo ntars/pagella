@@ -55,6 +55,14 @@ Version rules for this repository:
 
 ### Fixed
 
+- DOCX placeholder rendering and page setup: `pagella_ir::render_text_placeholders`
+  now strips `{{FN/EN/CM:<id>}}` citation markers and expands
+  `{{FLD:<kind>|<instr>|<display>}}` tokens to display text in the PDF, PPTX,
+  EPUB, and OFD writers, so reference markers no longer leak as literals;
+  simple TOC/REF/HYPERLINK fields and `w:hyperlink` relations round-trip as
+  `w:fldSimple` (with percent-escaped payloads), and `docx-sections` now
+  preserves per-section `w:pgSz`/`w:pgMar`/`w:cols` attributes (including
+  landscape page size) when writing multi-section documents.
 - DOCX references and multi-section structure: `docx_to_ir` now emits
   `{{FN:id}}`/`{{EN:id}}`/`{{CM:id}}` placeholders for footnote/endnote/comment
   references, stores footnote/comment id/author/date/initials in
