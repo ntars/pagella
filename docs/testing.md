@@ -120,7 +120,8 @@ make verify-claims
 | `rss_peak_mb` | — | 718.86 MB（最大子进程 RSS） |
 
 - `make stress` / `bash scripts/stress.sh`（2026-12-31）：1000 次 convert 0 失败（7s）；serve 200 次 `/health` 0 失败，fd 8 → 8（无增长）；临时文件不累积。
-- **1h 长跑（2026-12-31）**：`STRESS_DURATION=3600 bash scripts/stress.sh` → `convert_loop: duration=3600s, iterations=389628, 1 failed, 3600s`；serve 200 请求 0 失败，fd 8 → 8。唯一失败发生在 17:26:38（同日该时刻 `target/debug/pagella` 被重新构建，二进制被替换），其余 389,627 次成功。随后 `stress.sh` 改为先将二进制快照到临时目录再运行（副本不受重建影响），并用 `STRESS_DURATION=120` 复测：12,642 次 0 失败、serve 0 失败。
+- **1h 长跑（2026-12-31）**：`STRESS_DURATION=3600 bash scripts/stress.sh` → `convert_loop: duration=3600s, iterations=389628, 1 failed, 3600s`；serve 200 请求 0 失败，fd 8 → 8。唯一失败发生在 17:26:38（同日该时刻 `target/debug/pagella` 被重新构建，二进制被替换），其余 389,627 次成功。随后 `stress.sh` 改为先将二进制快照到临时目录再运行（副本不受重建影响）。
+- **干净 1h 复跑（快照修复后，2026-12-31 18:01–19:01）**：`convert_loop: duration=3600s, iterations=361137, 0 failed, 3600s`；`serve_requests: 200 requests, 0 failed; fds before=8 after=8`；`PASS stress (no failures, no fd growth)` rc=0。
 - `pagella bench --suite scale --json`（in-process，2026-12-31，debug）：6 例全过 —— pdf_content_stream_1mb 1.84ms、ir_pdf_100_pages 3.56ms、ir_docx_2000_blocks 22.18ms、ir_ofd_100_pages 7.84ms、ir_epub_500_blocks 1.07ms、ir_pptx_100_blocks 2.18ms（总 38.69ms）。
 - 红探针：`--p95-ms 0` 或 `--max-rss-mb 0` → `bench_gate.py --scale` 退出 1（阈值判定生效）。
 - CI：`.github/workflows/scale.yml`（每周日 03:17 UTC + 手动 dispatch）构建 release 二进制并运行 `bench_gate.py --scale` 与 `scripts/stress.sh`（周级阻断）。
