@@ -1,4 +1,4 @@
-.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims release-check ci
+.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims release-check ci scale stress
 
 fmt:
 	cargo fmt --all -- --check
@@ -41,5 +41,11 @@ release-check:
 
 perf-gate:
 	python3 scripts/bench_gate.py --json
+
+scale:
+	python3 scripts/bench_gate.py --scale --json
+
+stress:
+	bash scripts/stress.sh
 
 ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims

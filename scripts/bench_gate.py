@@ -71,16 +71,280 @@ def run_case(name: str, args: list[str], timeout: float = 120.0) -> dict:
     return {"name": name, "exit": code, "elapsed_ms": round(elapsed_ms, 2), "rss_mb": round(rss_mb, 2)}
 
 
+def sample_pdf_scale(target_mb: int = 100) -> bytes:
+    """One-page PDF with a ~target_mb content stream (scale case pdf_100mb)."""
+    line = b"BT /F1 12 Tf 72 720 Td (Scale sample text line for benchmark) Tj ET\n"
+    repeats = (target_mb * 1024 * 1024) // len(line)
+    stream = line * repeats
+    objects = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        ),
+        (4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        (5, b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"),
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = {}
+    for num, body in objects:
+        offsets[num] = len(out)
+        out.extend(b"%d 0 obj\n" % num + body + b"\nendobj\n")
+    xref = len(out)
+    out.extend(b"xref\n0 6\n0000000000 65535 f \n")
+    for num in range(1, 6):
+        out.extend(b"%010d 00000 n \n" % offsets.get(num, 0))
+    out.extend(b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref)
+    return bytes(out)
+
+
+def build_docx(paragraphs: int) -> bytes:
+    """Minimal DOCX with `paragraphs` body paragraphs (docx_2000_pages)."""
+    import io
+    import zipfile
+
+    body = "".join(
+        f"<w:p><w:r><w:t>Scale paragraph {i} for performance benchmark</w:t></w:r></w:p>"
+        for i in range(paragraphs)
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        "</Types>"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/></Relationships>'
+    )
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{body}</w:body></w:document>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/document.xml", document)
+    return buf.getvalue()
+
+
+def build_xlsx(rows: int) -> bytes:
+    """Minimal XLSX with `rows` sheet rows (xlsx_100k_rows)."""
+    import io
+    import zipfile
+
+    row_xml = "".join(
+        f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>row{i}</t></is></c>'
+        f'<c r="B{i}" t="inlineStr"><is><t>value{i}</t></is></c></row>'
+        for i in range(1, rows + 1)
+    )
+    sheet = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{row_xml}</sheetData></worksheet>"
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        "</Types>"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/></Relationships>'
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Scale" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        'Target="worksheets/sheet1.xml"/></Relationships>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("xl/workbook.xml", workbook)
+        z.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+    return buf.getvalue()
+
+
+def serve_concurrent_case(pagella_bin: str, concurrency: int = 20, requests: int = 1000) -> dict:
+    """Start `pagella serve` on a free port and issue `requests` /health GETs."""
+    import socket
+    import threading
+    import urllib.request
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    proc = subprocess.Popen(
+        [pagella_bin, "serve", "--port", str(port)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    base = f"http://127.0.0.1:{port}/health"
+    # Wait for the server to accept connections.
+    ready = False
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(base, timeout=1).read()
+            ready = True
+            break
+        except Exception:
+            time.sleep(0.05)
+    errors = 0
+    latencies: list[float] = []
+
+    def worker(count: int) -> None:
+        nonlocal errors
+        for _ in range(count):
+            start = time.perf_counter()
+            try:
+                urllib.request.urlopen(base, timeout=5).read()
+                latencies.append((time.perf_counter() - start) * 1000.0)
+            except Exception:
+                errors += 1
+
+    start = time.perf_counter()
+    if ready:
+        per_thread = max(1, requests // concurrency)
+        threads = [threading.Thread(target=worker, args=(per_thread,)) for _ in range(concurrency)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        proc.kill()
+    latencies.sort()
+    p95 = latencies[int((len(latencies) - 1) * 0.95)] if latencies else 0.0
+    return {
+        "name": "serve_concurrent_20",
+        "exit": 0 if (ready and errors == 0) else 1,
+        "elapsed_ms": round(elapsed_ms, 2),
+        "rss_mb": 0.0,
+        "requests": len(latencies),
+        "errors": errors,
+        "p95_ms": round(p95, 2),
+    }
+
+
+def run_scale(bin_path: str, args: argparse.Namespace) -> int:
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        cases = []
+        # pdf_100mb
+        pdf = tdir / "scale-100mb.pdf"
+        pdf.write_bytes(sample_pdf_scale(100))
+        cases.append(run_case("pdf_100mb", [bin_path, "text", str(pdf)]))
+        pdf.unlink()
+        # xlsx_100k_rows
+        xlsx = tdir / "scale-100k.xlsx"
+        xlsx.write_bytes(build_xlsx(100_000))
+        cases.append(run_case("xlsx_100k_rows", [bin_path, "convert", str(xlsx), "-o", str(tdir / "x.pdf")]))
+        xlsx.unlink()
+        # docx_2000_pages
+        docx = tdir / "scale-2000.docx"
+        docx.write_bytes(build_docx(2000))
+        cases.append(run_case("docx_2000_pages", [bin_path, "convert", str(docx), "-o", str(tdir / "d.pdf")]))
+        docx.unlink()
+        # ofd_500_files: convert one docx to ofd, copy to 500 files, inspect all
+        ofd_dir = tdir / "ofd500"
+        ofd_dir.mkdir()
+        small = build_docx(4)
+        small_docx = tdir / "small.docx"
+        small_docx.write_bytes(small)
+        subprocess.run([bin_path, "convert", str(small_docx), "-o", str(tdir / "one.ofd")],
+                       capture_output=True, timeout=120)
+        one_ofd = tdir / "one.ofd"
+        if one_ofd.exists():
+            payload = one_ofd.read_bytes()
+            for i in range(500):
+                (ofd_dir / f"f{i:03d}.ofd").write_bytes(payload)
+            start = time.perf_counter()
+            bad = 0
+            for f in sorted(ofd_dir.glob("*.ofd")):
+                p = subprocess.run([bin_path, "reverse", "inspect", str(f)], capture_output=True, timeout=60)
+                if p.returncode != 0:
+                    bad += 1
+            elapsed = (time.perf_counter() - start) * 1000.0
+            cases.append({"name": "ofd_500_files", "exit": 0 if bad == 0 else 1,
+                          "elapsed_ms": round(elapsed, 2), "rss_mb": 0.0})
+        else:
+            cases.append({"name": "ofd_500_files", "exit": 1, "elapsed_ms": 0.0, "rss_mb": 0.0})
+        # serve_concurrent_20
+        cases.append(serve_concurrent_case(bin_path, 20, 1000))
+    rss_peak = max((c.get("rss_mb", 0.0) for c in cases), default=0.0)
+    cases.append({"name": "rss_peak_mb", "exit": 0, "elapsed_ms": 0.0, "rss_mb": round(rss_peak, 2)})
+    failures = []
+    for c in cases:
+        if c["name"] == "rss_peak_mb":
+            continue
+        if c["exit"] != 0:
+            failures.append(f"{c['name']} exit {c['exit']}")
+        if c["elapsed_ms"] > args.p95_ms:
+            failures.append(f"{c['name']} {c['elapsed_ms']} ms exceeds {args.p95_ms}")
+    if rss_peak > args.max_rss_mb:
+        failures.append(f"rss_peak_mb {rss_peak:.1f} exceeds {args.max_rss_mb}")
+    report = {
+        "schema": "pagella.scale/v1",
+        "cases": cases,
+        "p95_ms": round(max(c["elapsed_ms"] for c in cases if c["name"] != "rss_peak_mb"), 2),
+        "max_rss_mb": round(rss_peak, 2),
+        "failures": failures,
+    }
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        for c in cases:
+            print(f"{c['name']}: {c['elapsed_ms']} ms, {c['rss_mb']} MB, exit {c['exit']}")
+    return 1 if failures else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--p95-ms", type=float, default=DEFAULT_P95_MS)
     parser.add_argument("--max-rss-mb", type=float, default=DEFAULT_MAX_RSS_MB)
+    parser.add_argument("--scale", action="store_true", help="run the MB-03 scale gate")
     args = parser.parse_args()
 
     if not Path(BIN).is_file():
         print("pagella binary not found", file=sys.stderr)
         return 2
+
+    if args.scale:
+        return run_scale(BIN, args)
 
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "big.pdf"

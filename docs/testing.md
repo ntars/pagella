@@ -82,6 +82,22 @@ make verify-claims
 `nightly-fuzz.yml` 矩阵覆盖全部 10 个 target（各 1h）。本地 `cargo +nightly check --manifest-path fuzz/Cargo.toml` 通过；`cargo fuzz list` 10 行。
 1h 持续运行记录见下文 `write_ops` 的 2026-12-27 记录；其余 target 待 nightly 跑后补充。
 
+## 规模与长稳（MB-03）
+
+- `make scale` / `python3 scripts/bench_gate.py --scale --json`（2026-12-31，debug 构建）：
+
+| case | elapsed | 说明 |
+| --- | --- | --- |
+| `pdf_100mb` | 9822.69 ms | 100MB 单页 PDF 的 `text` |
+| `xlsx_100k_rows` | 2131.4 ms | 100k 行 xlsx `convert` → pdf |
+| `docx_2000_pages` | 48.81 ms | 2000 段 docx `convert` → pdf |
+| `ofd_500_files` | 3372.97 ms | 500 个 OFD 逐件 `reverse inspect` |
+| `serve_concurrent_20` | 143.45 ms | 20 并发 1000 请求 `/health`，0 错，p95 4.53 ms |
+| `rss_peak_mb` | — | 718.86 MB（最大子进程 RSS） |
+
+- `make stress` / `bash scripts/stress.sh`（2026-12-31）：1000 次 convert 0 失败（7s）；serve 200 次 `/health` 0 失败，fd 8 → 8（无增长）；临时文件不累积。
+- 红探针：`--p95-ms 0` 或 `--max-rss-mb 0` → `bench_gate.py --scale` 退出 1（阈值判定生效）。
+
 ## 性能与内存基线（W-18）
 
 `python3 scripts/bench_gate.py`：100 页文本 PDF 的 text/info/render 计时与 max RSS；
