@@ -7,8 +7,10 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Write};
 
+use pagella_ir::source::LossRecord;
 use pagella_ir::{Block, BlockKind, Document as IrDocument, Line, Page, Style, TextAlign};
 
 /// Errors returned while writing a PPTX package.
@@ -106,6 +108,44 @@ fn text_shape(
         emu(width.max(1.0)),
         emu(height.max(size * 1.2)),
     )
+}
+
+fn picture_shape(id: usize, bbox: (f64, f64, f64, f64), rid: &str, alt: Option<&str>) -> String {
+    let (x, y, width, height) = bbox;
+    let description = escape_xml(alt.unwrap_or(""));
+    format!(
+        "<p:pic><p:nvPicPr><p:cNvPr id=\"{id}\" name=\"Picture {id}\" descr=\"{description}\"/><p:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>",
+        emu(x),
+        emu(y),
+        emu(width.max(1.0)),
+        emu(height.max(1.0)),
+    )
+}
+
+fn image_kind(name: &str, data: &[u8]) -> (&'static str, &'static str) {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ("png", "image/png")
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        ("jpeg", "image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        ("gif", "image/gif")
+    } else if data.starts_with(b"BM") {
+        ("bmp", "image/bmp")
+    } else {
+        let extension = name
+            .rsplit('.')
+            .next()
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        let extension: &'static str = match extension.as_str() {
+            "png" => "png",
+            "jpg" | "jpeg" => "jpeg",
+            "gif" => "gif",
+            "bmp" => "bmp",
+            _ => "bin",
+        };
+        (extension, "application/octet-stream")
+    }
 }
 
 /// Collects cell texts for a table from the consecutive `Text` blocks that
@@ -233,7 +273,7 @@ fn line_style(lines: &[Line], fallback: &Style) -> Style {
         .map_or_else(|| fallback.clone(), |line| line.style.clone())
 }
 
-fn slide_xml(page: &Page) -> String {
+fn slide_xml(page: &Page, image_rids: &HashMap<String, String>) -> String {
     let mut shapes = String::new();
     let mut next_id = 2usize;
     let blocks = &page.blocks;
@@ -291,7 +331,16 @@ fn slide_xml(page: &Page) -> String {
                 }
                 index += 1 + consumed;
             }
-            BlockKind::Image { .. } | BlockKind::Unknown => {
+            BlockKind::Image { resource, alt } => {
+                if let Some(resource) = resource
+                    && let Some(rid) = image_rids.get(&resource.name)
+                {
+                    shapes.push_str(&picture_shape(next_id, bbox, rid, alt.as_deref()));
+                    next_id += 1;
+                }
+                index += 1;
+            }
+            BlockKind::Unknown => {
                 index += 1;
             }
         }
@@ -313,12 +362,66 @@ const THEME: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"
 
 /// Writes an IR document as a minimal PPTX presentation.
 pub fn ir_to_pptx(document: &IrDocument) -> Result<Vec<u8>, PptxError> {
+    ir_to_pptx_with_images(document, &HashMap::new()).map(|(bytes, _losses)| bytes)
+}
+
+/// Writes an IR document as a PPTX presentation and embeds supplied image
+/// resources; missing resources are reported as conversion losses.
+pub fn ir_to_pptx_with_images(
+    document: &IrDocument,
+    images: &HashMap<String, Vec<u8>>,
+) -> Result<(Vec<u8>, Vec<LossRecord>), PptxError> {
+    let mut losses = Vec::new();
+    let mut resource_media: HashMap<String, (usize, String, String)> = HashMap::new();
+    let mut media: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut extensions: BTreeSet<(&'static str, &'static str)> = BTreeSet::new();
+    let mut next_image = 1usize;
+    for page in &document.pages {
+        for block in &page.blocks {
+            if let BlockKind::Image { resource, .. } = &block.kind {
+                let Some(resource) = resource else {
+                    losses.push(LossRecord {
+                        kind: "image_missing".to_owned(),
+                        path: None,
+                        message: "image block has no resource reference".to_owned(),
+                    });
+                    continue;
+                };
+                if resource_media.contains_key(&resource.name) {
+                    continue;
+                }
+                let Some(data) = images.get(&resource.name) else {
+                    losses.push(LossRecord {
+                        kind: "image_missing".to_owned(),
+                        path: Some(format!("image:{}", resource.name)),
+                        message: format!(
+                            "image resource `{}` not provided; image omitted",
+                            resource.name
+                        ),
+                    });
+                    continue;
+                };
+                let (extension, content_type) = image_kind(&resource.name, data);
+                let part = format!("ppt/media/image{next_image}.{extension}");
+                let relative = format!("../media/image{next_image}.{extension}");
+                resource_media.insert(resource.name.clone(), (next_image, part.clone(), relative));
+                media.push((part, data.clone()));
+                extensions.insert((extension, content_type));
+                next_image += 1;
+            }
+        }
+    }
     let pages: Vec<&Page> = document.pages.iter().collect();
     let slides = pages.len().max(1);
     let mut content_types = String::from(CONTENT_TYPES_HEADER);
     for index in 1..=slides {
         content_types.push_str(&format!(
             "<Override PartName=\"/ppt/slides/slide{index}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.slide+xml\"/>"
+        ));
+    }
+    for (extension, content_type) in &extensions {
+        content_types.push_str(&format!(
+            "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
         ));
     }
     content_types.push_str("</Types>");
@@ -358,54 +461,89 @@ pub fn ir_to_pptx(document: &IrDocument) -> Result<Vec<u8>, PptxError> {
         let mut zip = zip::ZipWriter::new(&mut cursor);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        let mut write_part = |name: &str, data: &str| -> Result<(), PptxError> {
+        let mut write_part = |name: &str, data: &[u8]| -> Result<(), PptxError> {
             zip.start_file(name, options)
                 .map_err(|error| PptxError::Zip(error.to_string()))?;
-            zip.write_all(data.as_bytes())
+            zip.write_all(data)
                 .map_err(|error| PptxError::Write(error.to_string()))
         };
-        write_part("[Content_Types].xml", &content_types)?;
-        write_part("_rels/.rels", ROOT_RELS)?;
-        write_part("ppt/presentation.xml", &presentation)?;
-        write_part("ppt/_rels/presentation.xml.rels", &presentation_rels)?;
-        write_part("ppt/slideMasters/slideMaster1.xml", SLIDE_MASTER)?;
+        write_part("[Content_Types].xml", content_types.as_bytes())?;
+        write_part("_rels/.rels", ROOT_RELS.as_bytes())?;
+        write_part("ppt/presentation.xml", presentation.as_bytes())?;
+        write_part(
+            "ppt/_rels/presentation.xml.rels",
+            presentation_rels.as_bytes(),
+        )?;
+        write_part("ppt/slideMasters/slideMaster1.xml", SLIDE_MASTER.as_bytes())?;
         write_part(
             "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-            SLIDE_MASTER_RELS,
+            SLIDE_MASTER_RELS.as_bytes(),
         )?;
-        write_part("ppt/slideLayouts/slideLayout1.xml", SLIDE_LAYOUT)?;
+        write_part("ppt/slideLayouts/slideLayout1.xml", SLIDE_LAYOUT.as_bytes())?;
         write_part(
             "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
-            SLIDE_LAYOUT_RELS,
+            SLIDE_LAYOUT_RELS.as_bytes(),
         )?;
-        write_part("ppt/theme/theme1.xml", THEME)?;
+        write_part("ppt/theme/theme1.xml", THEME.as_bytes())?;
         for (index, page) in pages.iter().enumerate() {
             let number = index + 1;
-            write_part(&format!("ppt/slides/slide{number}.xml"), &slide_xml(page))?;
+            let mut slide_rids: HashMap<String, String> = HashMap::new();
+            let mut slide_rels: Vec<(String, String)> = Vec::new();
+            for block in &page.blocks {
+                if let BlockKind::Image {
+                    resource: Some(resource),
+                    ..
+                } = &block.kind
+                    && let Some((image_index, _, relative)) = resource_media.get(&resource.name)
+                {
+                    let rid = format!("rIdImg{image_index}");
+                    slide_rids.insert(resource.name.clone(), rid.clone());
+                    if !slide_rels.iter().any(|(existing, _)| existing == &rid) {
+                        slide_rels.push((rid, relative.clone()));
+                    }
+                }
+            }
+            write_part(
+                &format!("ppt/slides/slide{number}.xml"),
+                slide_xml(page, &slide_rids).as_bytes(),
+            )?;
+            let mut rels = String::from(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>",
+            );
+            for (rid, target) in &slide_rels {
+                rels.push_str(&format!(
+                    "<Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{target}\"/>"
+                ));
+            }
+            rels.push_str("</Relationships>");
             write_part(
                 &format!("ppt/slides/_rels/slide{number}.xml.rels"),
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>",
+                rels.as_bytes(),
             )?;
         }
         if pages.is_empty() {
+            let empty = Page {
+                width,
+                height,
+                blocks: Vec::new(),
+                reading_order: Vec::new(),
+            };
             write_part(
                 "ppt/slides/slide1.xml",
-                &slide_xml(&Page {
-                    width,
-                    height,
-                    blocks: Vec::new(),
-                    reading_order: Vec::new(),
-                }),
+                slide_xml(&empty, &HashMap::new()).as_bytes(),
             )?;
             write_part(
                 "ppt/slides/_rels/slide1.xml.rels",
-                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>",
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>",
             )?;
+        }
+        for (part, data) in &media {
+            write_part(part, data)?;
         }
         zip.finish()
             .map_err(|error| PptxError::Zip(error.to_string()))?;
     }
-    Ok(cursor.into_inner())
+    Ok((cursor.into_inner(), losses))
 }
 
 #[cfg(test)]
@@ -605,6 +743,78 @@ mod tests {
         let slide = slide1_xml_for(&empty);
         assert!(!slide.contains("R0C0"), "placeholder leaked: {slide}");
         assert!(slide.contains("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>"));
+    }
+    #[test]
+    fn round_trip_preserves_shape_bbox() {
+        let mut doc = document();
+        doc.pages[0].blocks[0].bbox = Rect::new(72.0, 120.0, 200.0, 24.0);
+        doc.pages[0].blocks[0].lines = Vec::new();
+        let bytes = ir_to_pptx(&doc).expect("write pptx");
+        let back = crate::pptx_to_ir(&bytes).expect("read pptx");
+        let block = back.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(&block.kind, BlockKind::Text(text) if text == "你好 PPTX <x>"))
+            .expect("text shape survives round trip");
+        assert!(
+            (block.bbox.x - 72.0).abs() <= 1.0
+                && (block.bbox.y - 120.0).abs() <= 1.0
+                && (block.bbox.width - 200.0).abs() <= 1.0
+                && (block.bbox.height - 24.0).abs() <= 1.0,
+            "bbox lost: {:?}",
+            block.bbox
+        );
+    }
+    #[test]
+    fn embeds_image_and_reports_missing_resource_losses() {
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let mut doc = document();
+        doc.pages[0].blocks.push(Block {
+            bbox: Rect::new(72.0, 200.0, 120.0, 80.0),
+            kind: BlockKind::Image {
+                resource: Some(pagella_ir::ResourceRef {
+                    kind: pagella_ir::ResourceKind::Image,
+                    name: "word/media/pic.png".to_owned(),
+                }),
+                alt: Some("Tiny".to_owned()),
+            },
+            lines: Vec::new(),
+            reading_order: 2,
+        });
+        let mut images = HashMap::new();
+        images.insert("word/media/pic.png".to_owned(), TINY_PNG.to_vec());
+        let (bytes, losses) = ir_to_pptx_with_images(&doc, &images).expect("write pptx");
+        assert!(losses.is_empty(), "unexpected losses: {losses:?}");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open pptx");
+        assert!(archive.by_name("ppt/media/image1.png").is_ok());
+        use std::io::Read;
+        let mut slide = String::new();
+        archive
+            .by_name("ppt/slides/slide1.xml")
+            .expect("slide1")
+            .read_to_string(&mut slide)
+            .expect("read slide");
+        assert!(slide.contains("<p:pic>"), "{slide}");
+        assert!(slide.contains("r:embed=\"rIdImg1\""), "{slide}");
+        let mut rels = String::new();
+        archive
+            .by_name("ppt/slides/_rels/slide1.xml.rels")
+            .expect("slide rels")
+            .read_to_string(&mut rels)
+            .expect("read rels");
+        assert!(rels.contains("Target=\"../media/image1.png\""), "{rels}");
+        let (_, losses) = ir_to_pptx_with_images(&doc, &HashMap::new()).expect("write missing");
+        assert!(
+            losses
+                .iter()
+                .any(|loss| loss.kind == "image_missing" && loss.path.is_some()),
+            "missing image should record a loss: {losses:?}"
+        );
     }
 }
 

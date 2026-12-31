@@ -25,6 +25,100 @@ fn read_text_part(
     Ok(buf)
 }
 
+fn shape_bbox(shape: roxmltree::Node<'_, '_>) -> Option<Rect> {
+    let xfrm = shape
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "xfrm")?;
+    let off = xfrm
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "off")?;
+    let ext = xfrm
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "ext")?;
+    let x = off.attribute("x")?.parse::<f64>().ok()? / EMU_PER_POINT;
+    let y = off.attribute("y")?.parse::<f64>().ok()? / EMU_PER_POINT;
+    let width = ext.attribute("cx")?.parse::<f64>().ok()? / EMU_PER_POINT;
+    let height = ext.attribute("cy")?.parse::<f64>().ok()? / EMU_PER_POINT;
+    (x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite())
+        .then_some(Rect::new(x, y, width, height))
+}
+
+fn append_table_blocks(
+    shape: roxmltree::Node<'_, '_>,
+    fallback: Rect,
+    blocks: &mut Vec<Block>,
+    reading_order: &mut u32,
+) -> bool {
+    let Some(table) = shape
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "tbl")
+    else {
+        return false;
+    };
+    let rows: Vec<_> = table
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "tr")
+        .collect();
+    if rows.is_empty() {
+        return false;
+    }
+    let mut columns = 0usize;
+    let mut row_spans = Vec::new();
+    let mut cell_texts = Vec::new();
+    for row in &rows {
+        let cells: Vec<_> = row
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "tc")
+            .collect();
+        columns = columns.max(cells.len());
+        for cell in cells {
+            row_spans.push(1usize);
+            let text: String = cell
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                .filter_map(|node| node.text())
+                .collect();
+            if !text.is_empty() {
+                cell_texts.push(text);
+            }
+        }
+    }
+    if columns == 0 {
+        return false;
+    }
+    let bbox = shape_bbox(shape).unwrap_or(fallback);
+    blocks.push(Block {
+        bbox,
+        kind: BlockKind::Table {
+            rows: rows.len(),
+            columns,
+            row_spans,
+            column_widths: Vec::new(),
+        },
+        lines: Vec::new(),
+        reading_order: *reading_order,
+    });
+    *reading_order += 1;
+    for (index, text) in cell_texts.into_iter().enumerate() {
+        let y = bbox.y + 14.0 + index as f64 * 14.0;
+        let cell_bbox = Rect::new(bbox.x, y, bbox.width.max(10.0), 14.0);
+        blocks.push(Block {
+            bbox: cell_bbox,
+            kind: BlockKind::Text(text.clone()),
+            lines: vec![Line {
+                bbox: cell_bbox,
+                baseline: y + 11.0,
+                glyphs: Vec::new(),
+                text,
+                style: Style::default(),
+            }],
+            reading_order: *reading_order,
+        });
+        *reading_order += 1;
+    }
+    true
+}
+
 /// Reads a PPTX package into an IR document.
 pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
     let mut archive =
@@ -99,32 +193,48 @@ pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
             .map_err(|error| PptxError::Write(format!("{path}: {error}")))?;
         let mut blocks = Vec::new();
         let mut reading_order = 0u32;
-        for para in slide_doc
-            .descendants()
-            .filter(|n| n.is_element() && n.tag_name().name() == "p")
-        {
-            let text: String = para
-                .descendants()
-                .filter(|n| n.is_element() && n.tag_name().name() == "t")
-                .filter_map(|n| n.text())
-                .collect();
-            if text.is_empty() {
+        for shape in slide_doc.descendants().filter(|node| {
+            node.is_element() && matches!(node.tag_name().name(), "sp" | "graphicFrame")
+        }) {
+            let fallback = Rect::new(40.0, 40.0 + reading_order as f64 * 20.0, 400.0, 18.0);
+            if shape.tag_name().name() == "graphicFrame"
+                && append_table_blocks(shape, fallback, &mut blocks, &mut reading_order)
+            {
                 continue;
             }
-            let y = 40.0 + reading_order as f64 * 20.0;
-            blocks.push(Block {
-                bbox: Rect::new(40.0, y, 400.0, 18.0),
-                kind: BlockKind::Text(text.clone()),
-                lines: vec![Line {
-                    bbox: Rect::new(40.0, y, 400.0, 18.0),
-                    baseline: y + 14.0,
-                    glyphs: Vec::new(),
-                    text,
-                    style: Style::default(),
-                }],
-                reading_order,
-            });
-            reading_order += 1;
+            if shape.tag_name().name() != "sp" {
+                continue;
+            }
+            let paragraphs: Vec<String> = shape
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "p")
+                .map(|para| {
+                    para.descendants()
+                        .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                        .filter_map(|node| node.text())
+                        .collect::<String>()
+                })
+                .filter(|text| !text.is_empty())
+                .collect();
+            if paragraphs.is_empty() {
+                continue;
+            }
+            let bbox = shape_bbox(shape).unwrap_or(fallback);
+            for text in paragraphs {
+                blocks.push(Block {
+                    bbox,
+                    kind: BlockKind::Text(text.clone()),
+                    lines: vec![Line {
+                        bbox,
+                        baseline: bbox.y + 14.0,
+                        glyphs: Vec::new(),
+                        text,
+                        style: Style::default(),
+                    }],
+                    reading_order,
+                });
+                reading_order += 1;
+            }
         }
         pages.push(Page {
             width: page_width,

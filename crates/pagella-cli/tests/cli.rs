@@ -4559,3 +4559,141 @@ fn oracle_external_adapter_suite_cli_works() {
     assert_eq!(empty.status.code(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_realistic_docx_includes_header_footer_text() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let input = root.join("corpus/realistic/docx/real-01.docx");
+    let dir = std::env::temp_dir().join(format!("pagella-header-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pdf = dir.join("real-01.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    assert_eq!(text.status.code(), Some(0));
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(plain.contains("页眉01"), "header missing: {plain}");
+    assert!(plain.contains("页脚01"), "footer missing: {plain}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_preserves_media_image_in_docx_and_pptx() {
+    const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let dir = std::env::temp_dir().join(format!("pagella-image-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let docx = zip_bytes(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Image doc</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Pic" descr="Tiny"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#,
+        ),
+        ("word/media/pic.png", TINY_PNG),
+    ]);
+    let input = dir.join("image.docx");
+    std::fs::write(&input, docx).expect("write docx");
+    let out_docx = dir.join("out.docx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_docx.to_str().expect("docx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_docx).expect("read out docx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open docx");
+    let media: Vec<String> = archive
+        .file_names()
+        .filter(|name| name.starts_with("word/media/"))
+        .map(str::to_owned)
+        .collect();
+    assert!(!media.is_empty(), "docx output lost word/media/*");
+    let mut document_xml = String::new();
+    {
+        use std::io::Read;
+        archive
+            .by_name("word/document.xml")
+            .expect("document.xml")
+            .read_to_string(&mut document_xml)
+            .expect("read document.xml");
+    }
+    assert!(
+        document_xml.contains("r:embed=\"rIdImg"),
+        "document.xml missing image drawing: {document_xml}"
+    );
+    let out_pptx = dir.join("out.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_pptx).expect("read out pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let media: Vec<String> = archive
+        .file_names()
+        .filter(|name| name.starts_with("ppt/media/"))
+        .map(str::to_owned)
+        .collect();
+    assert!(!media.is_empty(), "pptx output lost ppt/media/*");
+    let mut slide = String::new();
+    {
+        use std::io::Read;
+        archive
+            .by_name("ppt/slides/slide1.xml")
+            .expect("slide1")
+            .read_to_string(&mut slide)
+            .expect("read slide");
+    }
+    assert!(slide.contains("<p:pic>"), "slide missing picture: {slide}");
+    assert!(
+        slide.contains("r:embed="),
+        "slide missing image rel: {slide}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,7 +1,9 @@
 //! Minimal WordprocessingML writer for Pagella IR documents.
 
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Write};
 
+use pagella_ir::source::LossRecord;
 use pagella_ir::{Block, BlockKind, Document as IrDocument};
 
 use crate::DocxError;
@@ -154,7 +156,21 @@ fn table(
 /// Builds `word/document.xml` from an IR document.
 #[must_use]
 pub fn ir_to_document_xml(document: &IrDocument) -> String {
+    document_xml(document, &HashMap::new())
+}
+
+fn image_drawing(rid: &str, id: usize, alt: Option<&str>, bbox: &pagella_ir::Rect) -> String {
+    let cx = (bbox.width.max(1.0) * 12_700.0).round() as i64;
+    let cy = (bbox.height.max(1.0) * 12_700.0).round() as i64;
+    let description = escape_xml(alt.unwrap_or(""));
+    format!(
+        "<w:p><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{description}\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"image{id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    )
+}
+
+fn document_xml(document: &IrDocument, image_rids: &HashMap<String, String>) -> String {
     let mut body = String::new();
+    let mut image_id = 1usize;
     for page in &document.pages {
         let blocks = &page.blocks;
         let mut index = 0usize;
@@ -186,7 +202,16 @@ pub fn ir_to_document_xml(document: &IrDocument) -> String {
                     body.push_str(&paragraph(&format!("${}$", node.text)));
                     index += 1;
                 }
-                BlockKind::Image { .. } | BlockKind::Unknown => {
+                BlockKind::Image { resource, alt } => {
+                    if let Some(resource) = resource
+                        && let Some(rid) = image_rids.get(&resource.name)
+                    {
+                        body.push_str(&image_drawing(rid, image_id, alt.as_deref(), &block.bbox));
+                        image_id += 1;
+                    }
+                    index += 1;
+                }
+                BlockKind::Unknown => {
                     index += 1;
                 }
             }
@@ -196,26 +221,118 @@ pub fn ir_to_document_xml(document: &IrDocument) -> String {
         body.push_str(&paragraph(""));
     }
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:body></w:document>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>{body}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:body></w:document>"
     )
 }
 
 const CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>";
 const ROOT_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
-const DOCUMENT_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>";
 
-/// Writes an IR document as a minimal DOCX package with paragraph, table and
-/// formula content. Images and advanced styles are not emitted yet.
-pub fn ir_to_docx(document: &IrDocument) -> Result<Vec<u8>, DocxError> {
+fn image_kind(name: &str, data: &[u8]) -> (&'static str, &'static str) {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ("png", "image/png")
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        ("jpeg", "image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        ("gif", "image/gif")
+    } else if data.starts_with(b"BM") {
+        ("bmp", "image/bmp")
+    } else {
+        let extension = name
+            .rsplit('.')
+            .next()
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        let extension: &'static str = match extension.as_str() {
+            "png" => "png",
+            "jpg" | "jpeg" => "jpeg",
+            "gif" => "gif",
+            "bmp" => "bmp",
+            _ => "bin",
+        };
+        (extension, "application/octet-stream")
+    }
+}
+
+/// Writes an IR document as a DOCX package and embeds supplied image
+/// resources; missing resources are reported as conversion losses.
+pub fn ir_to_docx_with_images(
+    document: &IrDocument,
+    images: &HashMap<String, Vec<u8>>,
+) -> Result<(Vec<u8>, Vec<LossRecord>), DocxError> {
+    let mut losses = Vec::new();
+    let mut image_rids: HashMap<String, String> = HashMap::new();
+    let mut media: Vec<(String, String, Vec<u8>, &'static str)> = Vec::new();
+    let mut image_rels: Vec<(String, String)> = Vec::new();
+    let mut extensions: BTreeSet<(&'static str, &'static str)> = BTreeSet::new();
+    let mut next_image = 1usize;
+    for page in &document.pages {
+        for block in &page.blocks {
+            if let BlockKind::Image { resource, .. } = &block.kind {
+                let Some(resource) = resource else {
+                    losses.push(LossRecord {
+                        kind: "image_missing".to_owned(),
+                        path: None,
+                        message: "image block has no resource reference".to_owned(),
+                    });
+                    continue;
+                };
+                if image_rids.contains_key(&resource.name) {
+                    continue;
+                }
+                let Some(data) = images.get(&resource.name) else {
+                    losses.push(LossRecord {
+                        kind: "image_missing".to_owned(),
+                        path: Some(format!("image:{}", resource.name)),
+                        message: format!(
+                            "image resource `{}` not provided; image omitted",
+                            resource.name
+                        ),
+                    });
+                    continue;
+                };
+                let (extension, content_type) = image_kind(&resource.name, data);
+                let rid = format!("rIdImg{next_image}");
+                let part = format!("word/media/image{next_image}.{extension}");
+                let relative = format!("media/image{next_image}.{extension}");
+                image_rids.insert(resource.name.clone(), rid.clone());
+                image_rels.push((rid, relative));
+                extensions.insert((extension, content_type));
+                media.push((
+                    part,
+                    format!("image{next_image}"),
+                    data.clone(),
+                    content_type,
+                ));
+                next_image += 1;
+            }
+        }
+    }
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
+        let mut defaults = String::new();
+        for (extension, content_type) in &extensions {
+            defaults.push_str(&format!(
+                "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
+            ));
+        }
+        let content_types = CONTENT_TYPES.replace("</Types>", &format!("{defaults}</Types>"));
+        let mut document_rels = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        );
+        for (rid, target) in &image_rels {
+            document_rels.push_str(&format!(
+                "<Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"{target}\"/>"
+            ));
+        }
+        document_rels.push_str("</Relationships>");
         for (name, content) in [
-            ("[Content_Types].xml", CONTENT_TYPES),
+            ("[Content_Types].xml", content_types.as_str()),
             ("_rels/.rels", ROOT_RELS),
-            ("word/_rels/document.xml.rels", DOCUMENT_RELS),
+            ("word/_rels/document.xml.rels", document_rels.as_str()),
         ] {
             zip.start_file(name, options)
                 .map_err(|error| DocxError::Write(error.to_string()))?;
@@ -224,12 +341,24 @@ pub fn ir_to_docx(document: &IrDocument) -> Result<Vec<u8>, DocxError> {
         }
         zip.start_file("word/document.xml", options)
             .map_err(|error| DocxError::Write(error.to_string()))?;
-        zip.write_all(ir_to_document_xml(document).as_bytes())
+        zip.write_all(document_xml(document, &image_rids).as_bytes())
             .map_err(|error| DocxError::Write(error.to_string()))?;
+        for (part, _, data, _) in &media {
+            zip.start_file(part.as_str(), options)
+                .map_err(|error| DocxError::Write(error.to_string()))?;
+            zip.write_all(data)
+                .map_err(|error| DocxError::Write(error.to_string()))?;
+        }
         zip.finish()
             .map_err(|error| DocxError::Write(error.to_string()))?;
     }
-    Ok(cursor.into_inner())
+    Ok((cursor.into_inner(), losses))
+}
+
+/// Writes an IR document as a minimal DOCX package with paragraph, table,
+/// formula and (when supplied) image content.
+pub fn ir_to_docx(document: &IrDocument) -> Result<Vec<u8>, DocxError> {
+    ir_to_docx_with_images(document, &HashMap::new()).map(|(bytes, _losses)| bytes)
 }
 
 #[cfg(test)]
@@ -510,5 +639,58 @@ mod tests {
             .collect();
         assert!(texts.contains(&"\u{5E8F}\u{53F7}"), "texts: {texts:?}");
         assert!(texts.contains(&"\u{4E8B}\u{9879} 1"), "texts: {texts:?}");
+    }
+
+    #[test]
+    fn embeds_image_and_reports_missing_resource_losses() {
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let mut doc = docx_document();
+        doc.pages[0].blocks.push(Block {
+            bbox: Rect::new(72.0, 72.0, 144.0, 72.0),
+            kind: BlockKind::Image {
+                resource: Some(pagella_ir::ResourceRef {
+                    kind: pagella_ir::ResourceKind::Image,
+                    name: "word/media/pic.png".to_owned(),
+                }),
+                alt: Some("Tiny".to_owned()),
+            },
+            lines: Vec::new(),
+            reading_order: 3,
+        });
+        let mut images = HashMap::new();
+        images.insert("word/media/pic.png".to_owned(), TINY_PNG.to_vec());
+        let (bytes, losses) = ir_to_docx_with_images(&doc, &images).expect("write docx");
+        assert!(losses.is_empty(), "unexpected losses: {losses:?}");
+        let (round_trip, warnings) =
+            crate::docx_to_ir_with_warnings(&bytes).expect("read written docx");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        let image = round_trip.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Image { .. }))
+            .expect("image block survives round trip");
+        match &image.kind {
+            BlockKind::Image { resource, alt } => {
+                assert_eq!(
+                    resource.as_ref().map(|resource| resource.name.as_str()),
+                    Some("word/media/image1.png")
+                );
+                assert_eq!(alt.as_deref(), Some("Tiny"));
+            }
+            _ => unreachable!(),
+        }
+        assert!((image.bbox.width - 144.0).abs() <= 1.0, "{:?}", image.bbox);
+        let (_, losses) = ir_to_docx_with_images(&doc, &HashMap::new()).expect("write missing");
+        assert!(
+            losses
+                .iter()
+                .any(|loss| loss.kind == "image_missing" && loss.path.is_some()),
+            "missing image should record a loss: {losses:?}"
+        );
     }
 }

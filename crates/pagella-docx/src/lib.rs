@@ -1426,6 +1426,31 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         });
         cursor_y += height + 10.0;
     }
+    // Auxiliary WordprocessingML parts (headers, footers, footnotes, endnotes,
+    // comments) are appended in part order so their text is preserved in the
+    // IR and reaches PDF/plain-text extraction.
+    for (_part_name, text) in package.auxiliary_paragraphs() {
+        let font_size = 12.0;
+        let advance = font_size * 0.5;
+        let width = (advance * text.chars().count() as f64).max(12.0);
+        let bbox = Rect::new(72.0, cursor_y, width, font_size);
+        blocks.push(Block {
+            bbox,
+            kind: BlockKind::Text(text.clone()),
+            lines: vec![Line {
+                bbox,
+                baseline: cursor_y + font_size * 0.8,
+                glyphs: Vec::new(),
+                text,
+                style: Style {
+                    font_size,
+                    ..Style::default()
+                },
+            }],
+            reading_order: blocks.len() as u32,
+        });
+        cursor_y += font_size * 1.2;
+    }
     let reading_order = (0..blocks.len() as u32).collect();
     Ok((
         IrDocument {
@@ -2136,5 +2161,26 @@ mod tests {
         assert!(package.footnotes.is_none());
         assert!(package.endnotes.is_none());
         assert!(package.comments.is_none());
+    }
+
+    #[test]
+    fn converts_header_footer_parts_into_ir_text() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpus/realistic/docx/real-01.docx"
+        ))
+        .expect("read realistic docx");
+        let ir = docx_to_ir(&bytes).expect("convert realistic docx");
+        let joined: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("页眉 01"), "missing header text: {joined}");
+        assert!(joined.contains("页脚 01"), "missing footer text: {joined}");
     }
 }

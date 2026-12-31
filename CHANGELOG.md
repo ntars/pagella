@@ -19,6 +19,12 @@ Version rules for this repository:
 
 ### Added
 
+- DOCX/PPTX fidelity: `docx_to_ir` appends header/footer/footnote/endnote/
+  comment text as IR blocks (visible in PDF/text extraction); DOCX and PPTX
+  writers embed supplied image resources (`word/media/*`, `ppt/media/*`,
+  relationships and `w:drawing`/`p:pic`) and report missing resources as
+  `image_missing` conversion losses; `pptx_to_ir` preserves shape bounding
+  boxes and table blocks.
 - XLSX formula engine: string literals and text criteria (`COUNTIF(A1:A5,">2")`),
   absolute/mixed references (`$A$1`), `&` concatenation, scalar arguments in
   aggregate functions (`SUM(A1:A3,10)`), `SUMIFS`/`COUNTIFS`/`AVERAGEIFS`/

@@ -3102,8 +3102,11 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("docx"))
     {
-        let docx = pagella_docx::write::ir_to_docx(&ir)
+        let (docx, losses) = pagella_docx::write::ir_to_docx_with_images(&ir, &images)
             .map_err(|error| CliError::Runtime(format!("DOCX writing failed: {error}")))?;
+        for loss in &losses {
+            eprintln!("warning: DOCX image loss: {}", loss.message);
+        }
         fs::write(&output, docx)
             .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
         return Ok(EXIT_SUCCESS);
@@ -3151,8 +3154,11 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"))
     {
-        let pptx = pagella_pptx::ir_to_pptx(&ir)
+        let (pptx, losses) = pagella_pptx::ir_to_pptx_with_images(&ir, &images)
             .map_err(|error| CliError::Runtime(format!("PPTX writing failed: {error}")))?;
+        for loss in &losses {
+            eprintln!("warning: PPTX image loss: {}", loss.message);
+        }
         fs::write(&output, pptx)
             .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
         return Ok(EXIT_SUCCESS);
