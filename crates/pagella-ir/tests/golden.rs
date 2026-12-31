@@ -343,7 +343,8 @@ fn golden_snapshots_match_or_update() {
             continue;
         }
         let expected = fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("missing golden {}: {error}", path.display()));
+            .unwrap_or_else(|error| panic!("missing golden {}: {error}", path.display()))
+            .replace("\r\n", "\n");
         assert_eq!(actual, expected, "golden snapshot changed: {name}");
     }
 }
