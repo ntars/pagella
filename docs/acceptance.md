@@ -7,7 +7,7 @@
 | 项 | 值 |
 |---|---|
 | 版本 | `1.0.0`（annotated tag，纯数字） |
-| 提交 | `9fa0993`（tag `1.0.0`） |
+| 提交 | tag `1.0.0` 所指 commit（annotated tag） |
 | 克隆命令 | `git clone --branch 1.0.0 /Users/ntars/Documents/Github/pagella /tmp/p100` |
 | 检出 | `git describe --tags` → `1.0.0` |
 | 门禁 | 在 `/tmp/p100` 运行 `make ci`（fmt / lint / test / bench / deny / check-wasm / cleanroom / goal-gate / verify-claims） |
