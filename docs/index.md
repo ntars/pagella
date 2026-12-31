@@ -15,6 +15,12 @@
 - [CJK 字体度量验证](./typeset-metrics.md)：真实 OFL 字体夹具、推进断言与可复现子集化命令。
 - [Oracle 真值机](./oracle.md)：自研语料 + 自研真值流程与许可边界。
 - [Oracle 报告 schema](./oracle-report.md)：`pagella-oracle/report@1` 字段。
+- [治理](./governance.md)：角色、决策、RFC 流程（模板在 `docs/rfc/0000-template.md`）。
+- [LTS 与支持政策](./lts.md)：1.0 LTS 安全补丁 ≥24 个月、6 个月一个 minor。
+- [版本与兼容承诺](./versioning.md)：semver、`doc-ir` v1、`report@1`、HTTP API 弃用流程。
+- [发布流程](./release-process.md)：分支、tag、Release、回滚、热修。
+- [遥测与联网声明](./telemetry.md)：无遥测、无联网 + 可验证断言。
+- [兼容性矩阵与变更记录](./compatibility.md)：接口/格式兼容承诺与变更。
 - [ADR 索引](./adr/README.md)：不可逆决定。
 
 ## 当前状态

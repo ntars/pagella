@@ -145,5 +145,32 @@ else
     ok "docs/naming.md §5 namespace states are terminal (已做/不做/阻塞)"
 fi
 
+# 9. Governance / versioning / telemetry docs (MB-09).
+if grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+    ok "CHANGELOG has an [Unreleased] section"
+else
+    fail "CHANGELOG is missing the [Unreleased] section"
+fi
+VTAGS="$(git tag -l 2>/dev/null | grep -E '^[vV]' | head -3 || true)"
+if [[ -n "$VTAGS" ]]; then
+    fail "tags must not carry a v prefix: $VTAGS"
+else
+    ok "no tags carry a v prefix"
+fi
+MISSING_DOCS=""
+for doc in docs/governance.md docs/lts.md docs/versioning.md docs/release-process.md docs/telemetry.md docs/compatibility.md docs/rfc/0000-template.md; do
+    [[ -f "$doc" ]] || MISSING_DOCS="$MISSING_DOCS $doc"
+done
+if [[ -n "$MISSING_DOCS" ]]; then
+    fail "missing governance docs:$MISSING_DOCS"
+else
+    ok "governance docs present (governance/lts/versioning/release-process/telemetry/compatibility/rfc template)"
+fi
+if grep -nE '(^|[[:space:]])(reqwest|ureq|hyper|surf|isahc|attohttpc)[[:space:]]*=' Cargo.toml Cargo.lock >/dev/null 2>&1; then
+    fail "a network client crate is listed in Cargo.toml/Cargo.lock (telemetry claim)"
+else
+    ok "no network client crate in workspace dependencies"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
