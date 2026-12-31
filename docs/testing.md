@@ -107,7 +107,7 @@ make verify-claims
 | `serve_concurrent_20` | 143.45 ms | 20 并发 1000 请求 `/health`，0 错，p95 4.53 ms |
 | `rss_peak_mb` | — | 718.86 MB（最大子进程 RSS） |
 
-- `make stress` / `bash scripts/stress.sh`（2026-12-31）：1000 次 convert 0 失败（7s）；serve 200 次 `/health` 0 失败，fd 8 → 8（无增长）；临时文件不累积。
+- `make stress` / `bash scripts/stress.sh`（2026-12-31）：1000 次 convert 0 失败（7s）；serve 200 次 `/health` 0 失败，fd 8 → 8（无增长）；临时文件不累积。设 `STRESS_DURATION=3600` 可跑 1h（`bash scripts/stress.sh` 循环 N 次，间隔随迭代执行）。
 - `pagella bench --suite scale --json`（in-process，2026-12-31，debug）：6 例全过 —— pdf_content_stream_1mb 1.84ms、ir_pdf_100_pages 3.56ms、ir_docx_2000_blocks 22.18ms、ir_ofd_100_pages 7.84ms、ir_epub_500_blocks 1.07ms、ir_pptx_100_blocks 2.18ms（总 38.69ms）。
 - 红探针：`--p95-ms 0` 或 `--max-rss-mb 0` → `bench_gate.py --scale` 退出 1（阈值判定生效）。
 - CI：`.github/workflows/scale.yml`（每周日 03:17 UTC + 手动 dispatch）构建 release 二进制并运行 `bench_gate.py --scale` 与 `scripts/stress.sh`（周级阻断）。

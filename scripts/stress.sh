@@ -15,6 +15,7 @@ if [[ ! -x "$BIN" ]]; then
 fi
 N="${STRESS_ITERS:-1000}"
 REQ="${STRESS_SERVE_REQUESTS:-200}"
+DURATION="${STRESS_DURATION:-}"
 
 INPUT="$(ls corpus/selfhosted/files/first/docx/公文/*.docx | head -1)"
 TMP="$(mktemp -d)"
@@ -22,13 +23,27 @@ trap 'rm -rf "$TMP"' EXIT
 
 FAIL=0
 START=$(date +%s)
-for i in $(seq 1 "$N"); do
-  if ! "$BIN" convert "$INPUT" -o "$TMP/out.pdf" >/dev/null 2>&1; then
-    FAIL=$((FAIL + 1))
-  fi
-done
-ELAPSED=$(( $(date +%s) - START ))
-echo "convert_loop: $N iterations, $FAIL failed, ${ELAPSED}s"
+if [[ -n "$DURATION" ]]; then
+  # Run for at least DURATION seconds (e.g. 1h) with a bounded iteration count.
+  END=$((START + DURATION))
+  I=0
+  while (( $(date +%s) < END )); do
+    I=$((I + 1))
+    if ! "$BIN" convert "$INPUT" -o "$TMP/out.pdf" >/dev/null 2>&1; then
+      FAIL=$((FAIL + 1))
+    fi
+  done
+  ELAPSED=$(( END - START ))
+  echo "convert_loop: duration=${DURATION}s, iterations=$I, $FAIL failed, ${ELAPSED}s"
+else
+  for i in $(seq 1 "$N"); do
+    if ! "$BIN" convert "$INPUT" -o "$TMP/out.pdf" >/dev/null 2>&1; then
+      FAIL=$((FAIL + 1))
+    fi
+  done
+  ELAPSED=$(( $(date +%s) - START ))
+  echo "convert_loop: $N iterations, $FAIL failed, ${ELAPSED}s"
+fi
 # Temp directory must only hold the last output (no accumulation).
 LEFTOVER=$(find "$TMP" -type f | wc -l | tr -d ' ')
 if [[ "$LEFTOVER" -gt 1 ]]; then
