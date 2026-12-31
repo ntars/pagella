@@ -222,7 +222,7 @@ fi
 
 # 13. CLI docs: spec, man page, completions (MB-04).
 MISSING_CLI=""
-for f in docs/spec/cli.md docs/spec/http-api.md docs/man/pagella.1 docs/completions/pagella.bash docs/completions/pagella.zsh docs/completions/pagella.fish; do
+for f in docs/spec/cli.md docs/spec/http-api.md docs/embedding.md docs/man/pagella.1 docs/completions/pagella.bash docs/completions/pagella.zsh docs/completions/pagella.fish; do
     [[ -f "$f" ]] || MISSING_CLI="$MISSING_CLI $f"
 done
 if [[ -n "$MISSING_CLI" ]]; then

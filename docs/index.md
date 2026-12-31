@@ -14,6 +14,7 @@
 - [CLI 参考](./api.md)：命令、选项、退出码与库 crate 边界。
 - [CLI 契约](./spec/cli.md)：27 命令表、退出码 0/1/2/3、JSON schema 清单、补全与 man。
 - [HTTP/MCP 接口契约](./spec/http-api.md)：`pagella serve` 端点、工具、鉴权、错误码、并发。
+- [嵌入与集成](./embedding.md)：Rust crate / WASM / serve HTTP/MCP / oracle kit 示例；C ABI 与语言绑定待做。
 - [架构](./architecture.md)：目标、边界、工作区划分。
 - [doc-ir 规格](./ir.md)：页面、块、行、字形、样式、阅读顺序、公式。
 - [基准分数表](../bench/README.md)：各 suite 的 suite / 指标 / 分数 / 机器 / 日期。
