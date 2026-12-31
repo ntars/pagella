@@ -1511,6 +1511,12 @@ mod tests {
             ),
             "{document}"
         );
+        assert!(
+            document.contains(
+                r#"<w:fldSimple w:instr="REF _Ref456 \h"><w:r><w:t xml:space="preserve">Section 1</w:t></w:r></w:fldSimple>"#
+            ),
+            "{document}"
+        );
         let mut footnotes = String::new();
         archive
             .by_name("word/footnotes.xml")
@@ -1537,6 +1543,20 @@ mod tests {
             bytes
         };
         assert!(String::from_utf8_lossy(&back_bytes).contains("First Header"));
+        let mut header1 = String::new();
+        archive
+            .by_name("word/header1.xml")
+            .expect("header1")
+            .read_to_string(&mut header1)
+            .expect("read header1");
+        assert!(
+            header1.contains(r#"<w:fldSimple w:instr="PAGE">"#),
+            "{header1}"
+        );
+        assert!(
+            header1.contains(r#"<w:fldSimple w:instr="NUMPAGES">"#),
+            "{header1}"
+        );
         let back = crate::docx_to_ir(&written_clone).expect("read written docx");
         assert_eq!(ir.pages, back.pages);
         assert_eq!(
