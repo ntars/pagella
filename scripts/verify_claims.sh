@@ -172,5 +172,19 @@ else
     ok "no network client crate in workspace dependencies"
 fi
 
+# 10. Packaging / install docs (MB-08).
+MISSING_PKG=""
+for f in docs/install.md Dockerfile .dockerignore \
+    packaging/homebrew/pagella.rb packaging/scoop/pagella.json \
+    packaging/debian/control packaging/rpm/pagella.spec packaging/aur/PKGBUILD \
+    scripts/build_offline.sh scripts/pagella-up.sh scripts/lint_packaging.sh; do
+    [[ -f "$f" ]] || MISSING_PKG="$MISSING_PKG $f"
+done
+if [[ -n "$MISSING_PKG" ]]; then
+    fail "missing packaging/install files:$MISSING_PKG"
+else
+    ok "packaging + install docs present (packaging/*, Dockerfile, docs/install.md, build_offline/pagella-up/lint_packaging)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))

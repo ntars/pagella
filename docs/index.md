@@ -5,6 +5,7 @@
 ## 导航
 
 - [快速开始](./quickstart.md)：构建、渲染、编辑、验证、基准。
+- [安装指南](./install.md)：Linux / macOS / Windows / Docker / 离线包 / 信创 / 版本管理。
 - [CLI 参考](./api.md)：命令、选项、退出码与库 crate 边界。
 - [架构](./architecture.md)：目标、边界、工作区划分。
 - [doc-ir 规格](./ir.md)：页面、块、行、字形、样式、阅读顺序、公式。

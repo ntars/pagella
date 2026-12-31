@@ -124,7 +124,7 @@ For full license texts, copyright notices and transitive dependencies, see [THIR
 
 Environment requirements: Rust 1.85 or newer (install via [rustup](https://rustup.rs)); macOS, Linux, or Windows. No Python, system PDF libraries, or network services are needed.
 
-There are no published binaries or registry packages yet; build from source:
+Build from source:
 
 ```bash
 git clone https://github.com/ntars/pagella.git
@@ -144,7 +144,16 @@ Output:
 pagella 1.0.0
 ```
 
-Upgrade: `git pull && cargo build --release -p pagella-cli`. Uninstall: `cargo clean` and remove the clone. No container image is published.
+Other install paths (see [docs/install.md](./docs/install.md) for the full guide):
+
+- Prebuilt archive from the GitHub Release: `sh scripts/install.sh` (`--verify` checks SHA-256; `--verify-sig` verifies `SHA256SUMS.sig` with `PAGELLA_SIGNING_PUBKEY`).
+- Offline tarball: `bash scripts/build_offline.sh` → `pagella-<version>-<target>-offline.tar.gz` (binary + LICENSE + docs + examples).
+- Container: `Dockerfile` (`FROM scratch` + static musl binary) → `docker build -t pagella:test . && docker run --rm pagella:test --version`.
+- Package metadata: `packaging/{homebrew,scoop,debian,rpm,aur}`; `bash scripts/lint_packaging.sh` validates them.
+- Version manager: `sh scripts/pagella-up.sh list-remote | install <ver> | use <ver> | current`.
+- 信创: musl static binary via `bash scripts/build_static.sh x86_64-unknown-linux-musl`.
+
+Upgrade: `git pull && cargo build --release -p pagella-cli` or `pagella-up.sh use <version>`. Uninstall: `cargo clean` and remove the clone.
 
 ## Quick Start
 

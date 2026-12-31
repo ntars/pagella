@@ -1,0 +1,14 @@
+# Maintainer: Pagella contributors
+pkgname=pagella
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="CJK-first document engine in one binary"
+arch=('x86_64' 'aarch64')
+url="https://github.com/ntars/pagella"
+license=('MIT')
+depends=()
+source=("pagella-${pkgver}-x86_64-unknown-linux-gnu.tar.gz::https://github.com/ntars/pagella/releases/download/${pkgver}/pagella-${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+package() {
+  install -Dm755 pagella "${pkgdir}/usr/bin/pagella"
+}

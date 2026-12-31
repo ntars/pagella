@@ -123,7 +123,7 @@ read（PDF/OFD/DOCX/EPUB/扫描件）→ understand（OCR/版面/表格/公式�
 
 环境要求：Rust 1.85 或更新（通过 [rustup](https://rustup.rs) 安装）；macOS、Linux 或 Windows。无需 Python、系统 PDF 库或网络服务。
 
-目前尚无已发布的二进制或包仓库产物；从源码构建：
+从源码构建：
 
 ```bash
 git clone https://github.com/ntars/pagella.git
@@ -143,7 +143,16 @@ cargo build --release -p pagella-cli
 pagella 1.0.0
 ```
 
-升级：`git pull && cargo build --release -p pagella-cli`。卸载：`cargo clean` 并删除克隆目录。未发布容器镜像。
+其他安装方式（完整说明见 [docs/install.md](./docs/install.md)）：
+
+- GitHub Release 归档：`sh scripts/install.sh`（`--verify` 校验 SHA-256；`--verify-sig` 配合 `PAGELLA_SIGNING_PUBKEY` 验签）；
+- 离线包：`bash scripts/build_offline.sh` → `pagella-<版本>-<target>-offline.tar.gz`（二进制 + LICENSE + docs + examples）；
+- 容器：`Dockerfile`（`FROM scratch` + 静态 musl 二进制）→ `docker build -t pagella:test . && docker run --rm pagella:test --version`；
+- 打包元数据：`packaging/{homebrew,scoop,debian,rpm,aur}`，`bash scripts/lint_packaging.sh` 校验；
+- 版本管理：`sh scripts/pagella-up.sh list-remote | install <版本> | use <版本> | current`；
+- 信创：`bash scripts/build_static.sh x86_64-unknown-linux-musl` 产出 musl 静态二进制。
+
+升级：`git pull && cargo build --release -p pagella-cli` 或 `pagella-up.sh use <版本>`。卸载：`cargo clean` 并删除克隆目录。
 
 ## 快速开始
 

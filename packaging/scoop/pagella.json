@@ -1,0 +1,21 @@
+{
+  "version": "1.0.0",
+  "description": "CJK-first document engine in one binary: pdf/ofd/docx/epub read, typeset, write, rasterize",
+  "homepage": "https://github.com/ntars/pagella",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/ntars/pagella/releases/download/1.0.0/pagella-1.0.0-x86_64-pc-windows-msvc.zip",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "bin": "pagella.exe",
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/ntars/pagella/releases/download/$version/pagella-$version-x86_64-pc-windows-msvc.zip"
+      }
+    }
+  }
+}

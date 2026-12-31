@@ -1,0 +1,11 @@
+Package: pagella
+Version: 1.0.0
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Pagella contributors <noreply@example.invalid>
+Homepage: https://github.com/ntars/pagella
+License: MIT
+Description: CJK-first document engine in one binary
+ Pagella reads, typesets, writes and rasterizes PDF/OFD/DOCX/EPUB and other
+ document formats, with native Chinese typesetting support.
