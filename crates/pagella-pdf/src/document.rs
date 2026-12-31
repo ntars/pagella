@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::crypto::{self, Encryption};
 use crate::error::PdfError;
-use crate::filters::decode_stream;
+use crate::filters::{decode_stream, decode_stream_owned};
 use crate::lexer::{Lexer, Token};
 use crate::object::{Dict, ObjRef, Object, Stream};
 use crate::parser::parse_object;
@@ -427,7 +427,7 @@ impl Document {
     /// Decodes a stream object (resolving references).
     pub fn decode_stream_object(&self, object: &Object) -> Result<Vec<u8>, PdfError> {
         match self.resolve(object) {
-            Object::Stream(stream) => decode_stream(&stream.dict, &stream.data),
+            Object::Stream(stream) => decode_stream_owned(&stream.dict, stream.data),
             other => Err(PdfError::Syntax(format!(
                 "expected stream, found {}",
                 other
@@ -578,14 +578,14 @@ impl Document {
         if let Some(contents_object) = dict.get("Contents") {
             let resolved_contents = self.resolve(contents_object);
             match resolved_contents {
-                Object::Stream(stream) => match decode_stream(&stream.dict, &stream.data) {
+                Object::Stream(stream) => match decode_stream_owned(&stream.dict, stream.data) {
                     Ok(data) => contents.push(data),
                     Err(error) => warnings.push(format!("content stream: {error}")),
                 },
                 Object::Array(items) => {
                     for item in items {
                         if let Object::Stream(stream) = self.resolve(&item) {
-                            match decode_stream(&stream.dict, &stream.data) {
+                            match decode_stream_owned(&stream.dict, stream.data) {
                                 Ok(data) => contents.push(data),
                                 Err(error) => warnings.push(format!("content stream: {error}")),
                             }

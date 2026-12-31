@@ -3,9 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use pagella_ir::{
-    BlockKind, Document as IrDocument, FormulaSource, Glyph, Line, Point, Rect, Style, TextAlign,
-};
+use pagella_ir::{BlockKind, Document as IrDocument, FormulaSource, Line, Rect, Style, TextAlign};
 use pagella_typeset::VerticalGlyphPlacement;
 use pagella_typeset::math::{
     FormulaDrawOp, MathNode, inline_formula_line_metrics, layout_math, measure_math, parse_latex,
@@ -642,26 +640,13 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
 fn build_layout_line(text: &str, style: &Style, x: f64, y: f64, width: f64) -> Line {
     let font_size = sanitize_dimension(style.font_size, 12.0);
     let baseline = y + font_size * 0.8;
-    let mut glyphs = Vec::new();
-    let mut glyph_x = x;
-    for character in text.chars() {
-        let advance = char_width(character, font_size);
-        glyphs.push(Glyph {
-            bbox: Rect::new(glyph_x, y, advance, font_size),
-            origin: Point {
-                x: glyph_x,
-                y: baseline,
-            },
-            character,
-            advance,
-            resource: style.font.clone(),
-        });
-        glyph_x += advance;
-    }
+    // PDF content generation writes line.text directly; per-glyph layout
+    // boxes are not needed here and would cost one allocation per character
+    // on large spreadsheets/documents.
     Line {
         bbox: Rect::new(x, y, width, font_size),
         baseline,
-        glyphs,
+        glyphs: Vec::new(),
         text: text.to_owned(),
         style: style.clone(),
     }

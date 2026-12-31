@@ -9,15 +9,22 @@ use crate::object::{Dict, Object};
 /// Image-specific filters (DCT, JPX, CCITT, JBIG2) are left to the image
 /// decoders and return [`PdfError::Unsupported`] here.
 pub fn decode_stream(dict: &Dict, data: &[u8]) -> Result<Vec<u8>, PdfError> {
+    decode_stream_owned(dict, data.to_vec())
+}
+
+/// Decodes a stream taking ownership of `data` so unfiltered streams do not
+/// need a second full-size copy.
+pub fn decode_stream_owned(dict: &Dict, mut current: Vec<u8>) -> Result<Vec<u8>, PdfError> {
     let filters = filter_names(dict)?;
     if filters.is_empty() {
-        return Ok(data.to_vec());
+        return Ok(current);
     }
     let params = decode_params(dict, filters.len());
-
-    let mut current = data.to_vec();
     for (index, filter) in filters.iter().enumerate() {
         let params = params.get(index).and_then(|value| value.as_dict());
+        if filter == "Crypt" {
+            continue;
+        }
         current = match filter.as_str() {
             "FlateDecode" | "Fl" => {
                 let decoded = flate_decode(&current)?;
@@ -34,7 +41,6 @@ pub fn decode_stream(dict: &Dict, data: &[u8]) -> Result<Vec<u8>, PdfError> {
             "ASCIIHexDecode" | "AHx" => ascii_hex_decode(&current),
             "ASCII85Decode" | "A85" => ascii85_decode(&current)?,
             "RunLengthDecode" | "RL" => run_length_decode(&current),
-            "Crypt" => current,
             "DCTDecode" | "DCT" | "JPXDecode" | "CCITTFaxDecode" | "CCF" | "JBIG2Decode" => {
                 return Err(PdfError::Unsupported(format!(
                     "image filter `{filter}` must be decoded by the image path"

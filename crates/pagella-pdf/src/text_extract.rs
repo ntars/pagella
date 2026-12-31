@@ -56,6 +56,19 @@ pub fn extract_page_text_with_document(
     })
 }
 
+/// Streams text runs for one page to `emit` without retaining every span in
+/// memory (used by `pagella text` for large documents).
+pub fn visit_page_text_with_document<F: FnMut(TextSpan)>(
+    document: &Document,
+    page: &Page,
+    mut emit: F,
+) -> Result<(), PdfError> {
+    let mut collector = StreamingCollector { emit: &mut emit };
+    interpret_page(document, page, &mut collector)?;
+    let _ = interpret_annotations(document, page, &mut collector);
+    Ok(())
+}
+
 /// Extracts text with coordinates for every page of a document.
 pub fn extract_text(document: &Document) -> Result<Vec<PageText>, PdfError> {
     let pages = document.pages()?;
@@ -66,86 +79,127 @@ pub fn extract_text(document: &Document) -> Result<Vec<PageText>, PdfError> {
     Ok(out)
 }
 
+fn span_from_run(run: &TextRun) -> Option<TextSpan> {
+    let font = run.font.as_ref()?;
+    let codes = font.decode_codes(&run.bytes);
+    let mut text = String::new();
+    let vertical = font.is_vertical();
+    let mut advance_em = 0.0f64;
+    for &code in &codes {
+        if let Some(mapped) = font.unicode(code) {
+            text.push_str(mapped);
+        } else if let Some(character) = font.unicode_for_code(code) {
+            text.push(character);
+        } else {
+            text.push('\u{FFFD}');
+        }
+        let mut spacing = run.char_spacing;
+        if code == 32 && !font.is_cid {
+            spacing += run.word_spacing;
+        }
+        let spacing_em = if run.font_size.abs() > 1e-9 {
+            spacing / run.font_size
+        } else {
+            0.0
+        };
+        if vertical {
+            advance_em += font.vertical_metrics(code).0 / 1000.0 + spacing_em;
+        } else {
+            advance_em += font.width(code) / 1000.0 + spacing_em;
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let baseline_point = run.transform.apply(0.0, 0.0);
+    let corners: [(f64, f64); 4] = if vertical {
+        [
+            (-0.5, 0.0),
+            (0.5, 0.0),
+            (-0.5, advance_em),
+            (0.5, advance_em),
+        ]
+    } else {
+        [
+            (0.0, 0.8),
+            (advance_em, 0.8),
+            (0.0, -0.2),
+            (advance_em, -0.2),
+        ]
+    };
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        let (tx, ty) = run.transform.apply(x, y);
+        x0 = x0.min(tx);
+        y0 = y0.min(ty);
+        x1 = x1.max(tx);
+        y1 = y1.max(ty);
+    }
+    Some(TextSpan {
+        text,
+        font_name: run.font_name.clone(),
+        font_size: run.font_size,
+        baseline: [baseline_point.0, baseline_point.1],
+        bbox: [x0, y0, x1, y1],
+        render_mode: run.render_mode,
+        fill_color: run.fill_color,
+        transform: run.transform,
+    })
+}
+
 struct SpanCollector {
     spans: Vec<TextSpan>,
 }
 
 impl SpanCollector {
     fn collect(&mut self, run: &TextRun) {
-        let Some(font) = run.font.as_ref() else {
-            return;
-        };
-        let codes = font.decode_codes(&run.bytes);
-        let mut text = String::new();
-        let vertical = font.is_vertical();
-        let mut advance_em = 0.0f64;
-        for &code in &codes {
-            if let Some(mapped) = font.unicode(code) {
-                text.push_str(mapped);
-            } else if let Some(character) = font.unicode_for_code(code) {
-                text.push(character);
-            } else {
-                text.push('\u{FFFD}');
-            }
-            let mut spacing = run.char_spacing;
-            if code == 32 && !font.is_cid {
-                spacing += run.word_spacing;
-            }
-            let spacing_em = if run.font_size.abs() > 1e-9 {
-                spacing / run.font_size
-            } else {
-                0.0
-            };
-            if vertical {
-                advance_em += font.vertical_metrics(code).0 / 1000.0 + spacing_em;
-            } else {
-                advance_em += font.width(code) / 1000.0 + spacing_em;
-            }
+        if let Some(span) = span_from_run(run) {
+            self.spans.push(span);
         }
-        if text.is_empty() {
-            return;
+    }
+}
+
+struct StreamingCollector<'a, F: FnMut(TextSpan)> {
+    emit: &'a mut F,
+}
+
+impl<F: FnMut(TextSpan)> StreamingCollector<'_, F> {
+    fn collect(&mut self, run: &TextRun) {
+        if let Some(span) = span_from_run(run) {
+            (self.emit)(span);
         }
-        let baseline_point = run.transform.apply(0.0, 0.0);
-        let corners: [(f64, f64); 4] = if vertical {
-            [
-                (-0.5, 0.0),
-                (0.5, 0.0),
-                (-0.5, advance_em),
-                (0.5, advance_em),
-            ]
-        } else {
-            [
-                (0.0, 0.8),
-                (advance_em, 0.8),
-                (0.0, -0.2),
-                (advance_em, -0.2),
-            ]
-        };
-        let mut x0 = f64::INFINITY;
-        let mut y0 = f64::INFINITY;
-        let mut x1 = f64::NEG_INFINITY;
-        let mut y1 = f64::NEG_INFINITY;
-        for (x, y) in corners {
-            let (tx, ty) = run.transform.apply(x, y);
-            x0 = x0.min(tx);
-            y0 = y0.min(ty);
-            x1 = x1.max(tx);
-            y1 = y1.max(ty);
-        }
-        self.spans.push(TextSpan {
-            text,
-            font_name: run.font_name.clone(),
-            font_size: run.font_size,
-            baseline: [baseline_point.0, baseline_point.1],
-            bbox: [x0, y0, x1, y1],
-            render_mode: run.render_mode,
-            fill_color: run.fill_color,
-            transform: run.transform,
-        });
     }
 }
 
 impl Device for SpanCollector {
+    fn fill_path(&mut self, _path: &Path, _rule: FillRule, _color: Color, _transform: &Matrix) {}
+
+    fn stroke_path(
+        &mut self,
+        _path: &Path,
+        _style: &StrokeStyle,
+        _color: Color,
+        _transform: &Matrix,
+    ) {
+    }
+
+    fn clip_path(&mut self, _path: &Path, _rule: FillRule, _transform: &Matrix) {}
+
+    fn draw_text(&mut self, run: &TextRun) {
+        self.collect(run);
+    }
+
+    fn record_text(&mut self, run: &TextRun) {
+        self.collect(run);
+    }
+
+    fn draw_image(&mut self, _image: &Image, _transform: &Matrix, _fill_color: Color) {}
+}
+
+impl<F: FnMut(TextSpan)> Device for StreamingCollector<'_, F> {
     fn fill_path(&mut self, _path: &Path, _rule: FillRule, _color: Color, _transform: &Matrix) {}
 
     fn stroke_path(
@@ -432,5 +486,21 @@ mod tests {
             extracted.spans[2].baseline
         );
         assert_eq!(extracted.spans[2].baseline[0], 20.0);
+    }
+
+    #[test]
+    fn streaming_visitor_matches_collected_spans() {
+        let document = Document::open(text_pdf()).expect("open text pdf");
+        let pages = document.pages().expect("pages");
+        let collected = extract_page_text_with_document(&document, &pages[0], 0).expect("extract");
+        let mut streamed = Vec::new();
+        visit_page_text_with_document(&document, &pages[0], |span| streamed.push(span))
+            .expect("visit");
+        assert_eq!(streamed.len(), collected.spans.len());
+        for (streamed, collected) in streamed.iter().zip(&collected.spans) {
+            assert_eq!(streamed.text, collected.text);
+            assert_eq!(streamed.font_name, collected.font_name);
+            assert_eq!(streamed.bbox, collected.bbox);
+        }
     }
 }

@@ -48,6 +48,13 @@ Version rules for this repository:
 
 ### Fixed
 
+- Large-file memory: `pagella text` streams spans to stdout instead of
+  retaining all spans, PDF stream decoding takes ownership for unfiltered
+  streams, PDF layout lines no longer allocate per-character glyph boxes, and
+  the XLSX reader releases its XML DOM and moves grid values before building
+  IR blocks. `bench_gate.py --scale` now records per-case RSS and enforces a
+  default 300 MB peak threshold (`rss_peak_mb` 718.86 MB → 205.09 MB on the
+  100 MB PDF / 100k-row XLSX workloads).
 - DOCX/PPTX auxiliary structure and picture readback: DOCX auxiliary paragraphs
   now carry optional `docx-aux:<part>` source markers in IR annotations;
   `ir_to_docx_with_images` writes them back to `word/header*.xml`,

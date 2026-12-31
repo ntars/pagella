@@ -422,6 +422,24 @@ fn run_text(args: &[String]) -> Result<u8, CliError> {
             )));
         }
     }
+    if !json_output {
+        use std::io::Write as _;
+        let stdout = std::io::stdout();
+        let mut writer = std::io::BufWriter::new(stdout.lock());
+        for (index, page) in pages.iter().enumerate() {
+            if page_filter.is_some_and(|selected| selected != index + 1) {
+                continue;
+            }
+            pagella_pdf::text_extract::visit_page_text_with_document(&document, page, |span| {
+                let _ = writeln!(writer, "{}", span.text);
+            })
+            .map_err(|error| CliError::Runtime(format!("page {}: {error}", index + 1)))?;
+        }
+        writer
+            .flush()
+            .map_err(|error| CliError::Runtime(format!("write stdout: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
     let mut extracted = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         if page_filter.is_some_and(|selected| selected != index + 1) {
@@ -432,46 +450,38 @@ fn run_text(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(format!("page {}: {error}", index + 1)))?,
         );
     }
-    if json_output {
-        let pages_json: Vec<serde_json::Value> = extracted
-            .iter()
-            .map(|page| {
-                let spans: Vec<serde_json::Value> = page
-                    .spans
-                    .iter()
-                    .map(|span| {
-                        let (red, green, blue) = span.fill_color.to_rgb();
-                        serde_json::json!({
-                            "text": span.text,
-                            "font": span.font_name,
-                            "font_size": span.font_size,
-                            "baseline": span.baseline,
-                            "bbox": span.bbox,
-                            "render_mode": span.render_mode,
-                            "fill_color": [red, green, blue],
-                        })
+    let pages_json: Vec<serde_json::Value> = extracted
+        .iter()
+        .map(|page| {
+            let spans: Vec<serde_json::Value> = page
+                .spans
+                .iter()
+                .map(|span| {
+                    let (red, green, blue) = span.fill_color.to_rgb();
+                    serde_json::json!({
+                        "text": span.text,
+                        "font": span.font_name,
+                        "font_size": span.font_size,
+                        "baseline": span.baseline,
+                        "bbox": span.bbox,
+                        "render_mode": span.render_mode,
+                        "fill_color": [red, green, blue],
                     })
-                    .collect();
-                serde_json::json!({
-                    "page": page.page_index + 1,
-                    "width": page.width,
-                    "height": page.height,
-                    "spans": spans,
                 })
+                .collect();
+            serde_json::json!({
+                "page": page.page_index + 1,
+                "width": page.width,
+                "height": page.height,
+                "spans": spans,
             })
-            .collect();
-        let output = serde_json::json!({
-            "schema": "pagella.text/v1",
-            "pages": pages_json,
-        });
-        println!("{output}");
-    } else {
-        for page in &extracted {
-            for span in &page.spans {
-                println!("{}", span.text);
-            }
-        }
-    }
+        })
+        .collect();
+    let output = serde_json::json!({
+        "schema": "pagella.text/v1",
+        "pages": pages_json,
+    });
+    println!("{output}");
     Ok(EXIT_SUCCESS)
 }
 

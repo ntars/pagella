@@ -2,7 +2,7 @@
 
 ## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**66 个 `test result: ok` 块，924 tests，0 失败**（2026-12-31 第 53 轮实测）。
+`cargo test --workspace`：**66 个 `test result: ok` 块，925 tests，0 失败**（2026-12-31 第 54 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
@@ -111,14 +111,17 @@ make verify-claims
 
 - `make scale` / `python3 scripts/bench_gate.py --scale --json`（2026-12-31，debug 构建）：
 
-| case | elapsed | 说明 |
-| --- | --- | --- |
-| `pdf_100mb` | 9822.69 ms | 100MB 单页 PDF 的 `text` |
-| `xlsx_100k_rows` | 2131.4 ms | 100k 行 xlsx `convert` → pdf |
-| `docx_2000_pages` | 48.81 ms | 2000 段 docx `convert` → pdf |
-| `ofd_500_files` | 3372.97 ms | 500 个 OFD 逐件 `reverse inspect` |
-| `serve_concurrent_20` | 143.45 ms | 20 并发 1000 请求 `/health`，0 错，p95 4.53 ms |
-| `rss_peak_mb` | — | 718.86 MB（最大子进程 RSS） |
+| case | elapsed | RSS | 说明 |
+| --- | --- | --- | --- |
+| `pdf_100mb` | 7950.24 ms | 205.09 MB | 100MB 单页 PDF 的 `text`（流式输出，不再聚合全部 span） |
+| `xlsx_100k_rows` | 1957.32 ms | 165.66 MB | 100k 行 xlsx `convert` → pdf（DOM 提前释放、行值 move、layout 不建 glyph） |
+| `docx_2000_pages` | 46.99 ms | 21.12 MB | 2000 段 docx `convert` → pdf |
+| `ofd_500_files` | 3650.91 ms | — | 500 个 OFD 逐件 `reverse inspect` |
+| `serve_concurrent_20` | 99.89 ms | — | 20 并发 1000 请求 `/health`，0 错，p95 4.53 ms |
+| `rss_peak_mb` | — | **205.09 MB** | 最大子进程 RSS（第 53 轮 718.86 MB → 第 54 轮 205.09 MB） |
+
+- 内存优化（第 54 轮）：`pagella text` 纯文本路径改用 `visit_page_text_with_document` 流式输出（不再把 140 万 span 全存 `Vec`）；`decode_stream_owned` 避免未过滤流二次整块复制；PDF writer `build_layout_line` 不再为每字符建 `Glyph`；xlsx reader 在构建行/块前释放 XML DOM 并 move 网格值。
+- `--scale` 默认 RSS 门限 `DEFAULT_SCALE_MAX_RSS_MB = 300.0`（`--max-rss-mb` 可覆盖）；红探针：`python3 scripts/bench_gate.py --scale --json --max-rss-mb 100` → `rss_peak_mb 205.1 exceeds 100.0` 退出 1（`--max-rss-mb 0` 同样退出 1）。
 
 - `make stress` / `bash scripts/stress.sh`（2026-12-31）：1000 次 convert 0 失败（7s）；serve 200 次 `/health` 0 失败，fd 8 → 8（无增长）；临时文件不累积。
 - **1h 长跑（2026-12-31）**：`STRESS_DURATION=3600 bash scripts/stress.sh` → `convert_loop: duration=3600s, iterations=389628, 1 failed, 3600s`；serve 200 请求 0 失败，fd 8 → 8。唯一失败发生在 17:26:38（同日该时刻 `target/debug/pagella` 被重新构建，二进制被替换），其余 389,627 次成功。随后 `stress.sh` 改为先将二进制快照到临时目录再运行（副本不受重建影响）。

@@ -611,7 +611,19 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             }
         }
 
+        // Pagination: explicit `<rowBreaks>` plus a default of 40 rows per page.
+        let mut breaks: Vec<usize> = sheet_doc
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "brk")
+            .filter_map(|node| node.attribute("id").and_then(|v| v.parse::<usize>().ok()))
+            .collect();
+        breaks.sort_unstable();
+        // The XML DOM is no longer needed; release it before building rows.
+        drop(sheet_doc);
+
         // Flatten grid into text table rows, clipped to the print area.
+        // Values are moved out of the grid so large sheets do not keep two
+        // full copies alive at once.
         let mut table_rows: Vec<Vec<String>> = Vec::new();
         let mut row_origins: Vec<usize> = Vec::new();
         let (row_start, row_end, col_start, col_end) = print_areas.get(&sheet_index).map_or(
@@ -628,11 +640,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         for r in row_start..=row_end {
             let mut row_cells = Vec::new();
             for c in col_start..=col_end {
-                if let Some(value) = grid.get(&(r, c)) {
-                    row_cells.push(value.clone());
-                } else {
-                    row_cells.push(String::new());
-                }
+                row_cells.push(grid.remove(&(r, c)).unwrap_or_default());
             }
             if !row_cells.is_empty()
                 && (row_cells.iter().any(|c| !c.is_empty()) || !table_rows.is_empty())
@@ -641,14 +649,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 row_origins.push(r);
             }
         }
-
-        // Pagination: explicit `<rowBreaks>` plus a default of 40 rows per page.
-        let mut breaks: Vec<usize> = sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "brk")
-            .filter_map(|node| node.attribute("id").and_then(|v| v.parse::<usize>().ok()))
-            .collect();
-        breaks.sort_unstable();
+        drop(grid);
         let rows_per_page = 40usize;
         let mut chunk_starts = vec![0usize];
         for (row_number, _) in table_rows.iter().enumerate() {
@@ -721,14 +722,15 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             });
             reading_order += 1;
             for row in chunk_rows {
+                let row_text = row.join("\t");
                 blocks.push(Block {
                     bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 12.0, 500.0, 12.0),
-                    kind: BlockKind::Text(row.join("\t")),
+                    kind: BlockKind::Text(row_text.clone()),
                     lines: vec![Line {
                         bbox: Rect::new(72.0, 72.0 + reading_order as f64 * 12.0, 500.0, 12.0),
                         baseline: 72.0 + reading_order as f64 * 12.0 + 10.0,
                         glyphs: Vec::new(),
-                        text: row.join("\t"),
+                        text: row_text,
                         style: Style::default(),
                     }],
                     reading_order,

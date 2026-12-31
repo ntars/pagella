@@ -25,6 +25,17 @@ BIN = os.environ.get("PAGELLA_BIN", str(ROOT / "target" / "debug" / "pagella"))
 # Defaults: p95 wall time per case (ms) and max RSS (MB).
 DEFAULT_P95_MS = 60_000.0
 DEFAULT_MAX_RSS_MB = 4096.0
+# Scale gate (--scale) peak RSS regression threshold (MB). Tuned with
+# headroom after streaming text extraction and owned-stream decoding.
+DEFAULT_SCALE_MAX_RSS_MB = 300.0
+
+
+def _parse_time_rss_mb(stderr_text: str) -> float | None:
+    if sys.platform == "darwin":
+        match = re.search(r"(\d+)\s+maximum resident set size", stderr_text)
+        return int(match.group(1)) / (1024.0 * 1024.0) if match else None
+    match = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", stderr_text)
+    return int(match.group(1)) / 1024.0 if match else None
 
 
 def sample_pdf() -> bytes:
@@ -58,16 +69,23 @@ def sample_pdf() -> bytes:
 
 
 def run_case(name: str, args: list[str], timeout: float = 120.0) -> dict:
+    time_bin = "/usr/bin/time"
+    use_time = Path(time_bin).is_file() and os.access(time_bin, os.X_OK)
+    wrapper = [time_bin, "-l" if sys.platform == "darwin" else "-v", *args] if use_time else args
     start = time.perf_counter()
+    stderr_text = ""
     try:
-        proc = subprocess.run(args, capture_output=True, timeout=timeout)
+        proc = subprocess.run(wrapper, capture_output=True, timeout=timeout)
         code = proc.returncode
+        stderr_text = proc.stderr.decode("utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         code = -1
     elapsed_ms = (time.perf_counter() - start) * 1000.0
-    # maxrss of children (KB on Linux, bytes on macOS): use resource.getrusage.
-    rss_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    rss_mb = rss_kb / 1024.0 if sys.platform != "darwin" else rss_kb / (1024.0 * 1024.0)
+    rss_mb = _parse_time_rss_mb(stderr_text) if use_time else None
+    if rss_mb is None:
+        # Fallback: cumulative child maxrss (KB on Linux, bytes on macOS).
+        rss_kb = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+        rss_mb = rss_kb / 1024.0 if sys.platform != "darwin" else rss_kb / (1024.0 * 1024.0)
     return {"name": name, "exit": code, "elapsed_ms": round(elapsed_ms, 2), "rss_mb": round(rss_mb, 2)}
 
 
@@ -335,7 +353,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--p95-ms", type=float, default=DEFAULT_P95_MS)
-    parser.add_argument("--max-rss-mb", type=float, default=DEFAULT_MAX_RSS_MB)
+    parser.add_argument("--max-rss-mb", type=float, default=None)
     parser.add_argument("--scale", action="store_true", help="run the MB-03 scale gate")
     args = parser.parse_args()
 
@@ -344,7 +362,11 @@ def main() -> int:
         return 2
 
     if args.scale:
+        if args.max_rss_mb is None:
+            args.max_rss_mb = DEFAULT_SCALE_MAX_RSS_MB
         return run_scale(BIN, args)
+    if args.max_rss_mb is None:
+        args.max_rss_mb = DEFAULT_MAX_RSS_MB
 
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / "big.pdf"
