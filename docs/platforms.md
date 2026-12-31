@@ -1,6 +1,8 @@
 # 信创与平台矩阵（K-06）
 
-验证日期：2026-12-28（`bash scripts/check_platforms.sh` / `make platforms` 自动复跑；K-06 补齐 musl 静态构建与 loongarch 交叉 check）。所有命令在仓库根执行；`uname -m` 为构建机架构。
+验证日期：2026-12-31（`bash scripts/check_platforms.sh` / `make platforms` 自动复跑；K-06 补齐 musl 静态构建与 loongarch 交叉 check）。所有命令在仓库根执行；`uname -m` 为构建机架构。
+
+2026-12-31 复核：`bash scripts/check_platforms.sh` → 7/7 **PASS**（x86_64-linux-gnu、aarch64-linux-gnu、x86_64-pc-windows-msvc、wasm32、x86_64-linux-musl、loongarch64-linux-gnu、loongarch64-linux-musl）；CI 新增 `platforms` job（`.github/workflows/ci.yml`：check 矩阵 + `scripts/build_static.sh x86_64-unknown-linux-musl` + `ldd` 无 `libc.so` + 运行 `--version`）。容器/实机部分仍未验证，见下「阻塞原文」。
 
 | 平台 / 目标 | 状态 | 命令 | 记录 |
 |-------------|------|------|------|
@@ -32,6 +34,36 @@ bash scripts/build_static.sh x86_64-unknown-linux-musl
 
 `scripts/install.sh` 使用 `PAGELLA_INSTALL_DIR` 指定安装目录（默认 `/usr/local/bin`），
 按 `uname -s` / `uname -m` 选择 release asset（Linux x86_64/aarch64、macOS arm64/x86_64、Windows x86_64）。
+
+## 阻塞原文（2026-12-31 本机采集）
+
+本机为 macOS arm64，未安装容器/虚拟机工具（`command -v docker podman qemu-system-x86_64` 均无输出），
+麒麟 V10 / 统信 UOS 镜像与 debian:10/alpine 实机验证无法在此主机执行。可复跑命令（需 Linux 主机/镜像）：
+
+```sh
+# Debian 10 / Alpine 容器内验证 musl 静态二进制（宿主有 docker 时）
+docker run --rm -v "$PWD/target/x86_64-unknown-linux-musl/release/pagella:/pagella:ro" debian:10 sh -c '/pagella --version; ldd /pagella'
+docker run --rm -v "$PWD/target/x86_64-unknown-linux-musl/release/pagella:/pagella:ro" alpine:3.20 sh -c '/pagella --version'
+# 麒麟 V10 / UOS：在对应镜像内 cargo test --workspace / ldd target/debug/pagella
+```
+
+loongarch64 交叉链接（本机实测，sysroot 缺失）：
+
+```sh
+# 1) 默认 linker（host cc）:
+cargo build --release -p pagella-cli --target loongarch64-unknown-linux-gnu
+#   error: linking with `cc` failed: exit status: 1
+#   ld: unknown options: --no-rosegment --as-needed -Bstatic -Bdynamic --eh-frame-hdr -z --gc-sections -z -z --strip-all
+# 2) rust-lld（同 musl 静态构建的交叉 linker）:
+HOST="$(rustc -vV | awk '/^host:/ {print $2}')"
+CARGO_TARGET_LOONGARCH64_UNKNOWN_LINUX_GNU_LINKER="$(rustc --print sysroot)/lib/rustlib/$HOST/bin/rust-lld" \
+  cargo build --release -p pagella-cli --target loongarch64-unknown-linux-gnu
+#   rust-lld: error: unable to find library -lm
+#   rust-lld: error: unable to find library -ldl
+#   rust-lld: error: unable to find library -lc
+```
+
+缺口：loongarch64 的 glibc/musl sysroot（或 loongarch 实机）不在本仓库内；`cargo check` 通过（`scripts/check_platforms.sh` 7/7 PASS）视为等价代码路径，无 loongarch 可运行二进制记录。
 
 ## 阻塞与下一步
 

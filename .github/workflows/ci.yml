@@ -87,6 +87,29 @@ jobs:
           cargo build -p pagella-wasm --target wasm32-unknown-unknown --release
           bash scripts/wasm_size_gate.sh target/wasm32-unknown-unknown/release/pagella_wasm.wasm
 
+  platforms:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-msvc,wasm32-unknown-unknown,x86_64-unknown-linux-musl,loongarch64-unknown-linux-gnu,loongarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Cross-compile platform matrix (check)
+        run: bash scripts/check_platforms.sh
+      - name: Build musl static binary and verify it is static
+        run: |
+          bash scripts/build_static.sh x86_64-unknown-linux-musl
+          BIN=target/x86_64-unknown-linux-musl/release/pagella
+          file "$BIN"
+          ldd "$BIN" > /tmp/ldd.txt 2>&1 || true
+          cat /tmp/ldd.txt
+          if grep -q 'libc\.so' /tmp/ldd.txt; then
+            echo "FAIL: musl binary links libc dynamically" >&2
+            exit 1
+          fi
+          "$BIN" --version
+
   selfhosted:
     runs-on: ubuntu-latest
     steps:
