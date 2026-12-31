@@ -2757,7 +2757,7 @@ fn run_convert_entry(args: &[String]) -> Result<u8, CliError> {
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
-            "-o" | "--output" | "--lang" | "--jobs" => index += 2,
+            "-o" | "--output" | "--lang" | "--jobs" | "--font" => index += 2,
             other if other.starts_with('-') => index += 1,
             other => {
                 inputs.push(other.to_owned());
@@ -2775,6 +2775,7 @@ fn run_convert_entry(args: &[String]) -> Result<u8, CliError> {
 /// `--jobs N` bounds the number of concurrent worker threads.
 fn run_convert_batch(args: &[String], inputs: &[String]) -> Result<u8, CliError> {
     let mut output: Option<String> = None;
+    let mut font_path: Option<String> = None;
     let mut jobs: usize = 1;
     let mut index = 0usize;
     while index < args.len() {
@@ -2798,8 +2799,16 @@ fn run_convert_batch(args: &[String], inputs: &[String]) -> Result<u8, CliError>
                 let _ = option_value(args, index, arg)?;
                 index += 2;
             }
+            "--font" => {
+                font_path = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
             other if other.starts_with("--output=") => {
                 output = Some(other["--output=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with("--font=") => {
+                font_path = Some(other["--font=".len()..].to_owned());
                 index += 1;
             }
             other if other.starts_with("--jobs=") => {
@@ -2835,14 +2844,21 @@ fn run_convert_batch(args: &[String], inputs: &[String]) -> Result<u8, CliError>
             (input.clone(), out)
         })
         .collect();
+    let batch_font = font_path.clone();
     let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in pairs.chunks(jobs.max(1)) {
+            let batch_font = batch_font.clone();
             handles.push(scope.spawn(move || {
                 chunk
                     .iter()
                     .map(|(input, out)| {
-                        run_convert(&[input.clone(), "-o".to_owned(), out.clone()])
+                        let mut args = vec![input.clone(), "-o".to_owned(), out.clone()];
+                        if let Some(font) = &batch_font {
+                            args.push("--font".to_owned());
+                            args.push(font.clone());
+                        }
+                        run_convert(&args)
                             .map(|_| ())
                             .map_err(|error| format!("{input}: {error}"))
                     })
@@ -2876,6 +2892,7 @@ fn run_convert_batch(args: &[String], inputs: &[String]) -> Result<u8, CliError>
 fn run_convert(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
+    let mut font_path: Option<String> = None;
     let mut list = false;
     let mut json = false;
     let mut index = 0usize;
@@ -2903,6 +2920,14 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
                 index += 2;
             }
             other if other.starts_with("--lang=") => {
+                index += 1;
+            }
+            "--font" => {
+                font_path = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            other if other.starts_with("--font=") => {
+                font_path = Some(other["--font=".len()..].to_owned());
                 index += 1;
             }
             other if other.starts_with('-') => {
@@ -2950,6 +2975,13 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         input.ok_or_else(|| CliError::Usage("`convert` requires an input file".to_owned()))?;
     let output =
         output.ok_or_else(|| CliError::Usage("`convert` requires `-o <out.pdf>`".to_owned()))?;
+    let custom_font =
+        match &font_path {
+            Some(path) => Some(fs::read(path).map_err(|error| {
+                CliError::Runtime(format!("cannot read font `{path}`: {error}"))
+            })?),
+            None => None,
+        };
     let input_path = Path::new(&input);
     let bytes = fs::read(input_path)
         .map_err(|error| CliError::Runtime(format!("cannot read `{input}`: {error}")))?;
@@ -3135,7 +3167,20 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             !text.is_ascii() || block.lines.iter().any(|line| !line.text.is_ascii())
         })
     });
-    let pdf = if has_non_ascii {
+    let pdf = if let Some(font_bytes) = custom_font.as_deref() {
+        if font_bytes.get(0..4) == Some(b"OTTO") {
+            if !images.is_empty() {
+                return Err(CliError::Runtime(
+                    "CFF/OTF custom font with embedded images is unsupported".to_owned(),
+                ));
+            }
+            pagella_write::ir_to_pdf_with_cff_font(&ir, font_bytes)
+        } else if images.is_empty() {
+            pagella_write::ir_to_pdf_with_font(&ir, font_bytes)
+        } else {
+            pagella_write::ir_to_pdf_with_font_and_images(&ir, font_bytes, &images)
+        }
+    } else if has_non_ascii {
         if images.is_empty() {
             pagella_write::ir_to_pdf_with_font(&ir, SELFHOSTED_FONT)
         } else {

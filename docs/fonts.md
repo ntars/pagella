@@ -51,8 +51,20 @@ GB/T 9704-2012 默认（`crates/pagella-typeset/src/gongwen.rs`）：正文 3 �
 - 度量：`crates/pagella-typeset/src/metrics.rs`（CJK 度量、竖排度量与 OFL 条目匹配）。
 - 不链接系统 PDF 库；字体可随包替换；无外部字体下载。
 
+## PDF 写回：缺字降级与 `--font`
+
+- 默认嵌入随包分发的 `assets/fonts/PagellaSelfhosted.ttf`（合成字形子集，当前约 418 字形）。
+  `convert` 写 PDF 时，字体 cmap 缺失的字符会各自追加**独立的占位字形**（复用字体的 `.notdef` 占位轮廓，自研字体为空心方框；空白为空白轮廓；全角标点/省略号按全角宽度计），
+  并写入对应的唯一 ToUnicode 映射：视觉上是明确的缺字占位，文本层（`pagella text` / 搜索 / 复制）保留原 Unicode 字符，不会把多个缺字都串成同一个字符。
+- CFF/OTF（`OTTO`）字体无法扩展 glyf 字形表，缺字回退到 `.notdef` 并映射为 `U+FFFD`；需要完整字形时请使用覆盖目标字符的字体。
+- 正式排版/出图可用 `pagella convert <in> -o out.pdf --font <path-to-ttf-or-otf>` 嵌入调用方提供的 CJK 字体（纯 Rust 解析与子集化，不上传、不下载；带内嵌图片的 CFF/OTF 组合暂不支持）。
+- 红探针：`crates/pagella-cli/tests/cli.rs::convert_preserves_missing_cjk_characters_in_text_layer` 断言
+  `中文测试 罕见汉字 龘 𠀀` 转换后的 `pagella text` 逐字保留；`crates/pagella-write/src/embed_font.rs` 单测断言缺字 gid 互不相同且 ToUnicode 正确。
+
 ## 自检
 
 ```sh
 cargo test -p pagella-typeset
+cargo test -p pagella-write
+cargo test -p pagella-cli convert_preserves_missing_cjk_characters_in_text_layer
 ```

@@ -44,6 +44,7 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 |---|---|---|
 | XLSX 公式 | 支持（38 函数，数值结果） | 见上节；条件函数仅接受数值条件 |
 | XLSX 图表 / 数据透视 / 条件格式 | **不支持**（降级：忽略） | 解析时不产出块、不报错；如需图表外观请先转 PDF 再走 PDF 链路 |
+| PDF 缺字字形 | **降级**（占位字形 + 正确 ToUnicode） | 默认自研字体缺字渲染为占位方框，文本层保留原 Unicode；`convert --font <ttf\|otf>` 可嵌入调用方 CJK 字体（见 `docs/fonts.md`） |
 | XLSX 宏 / VBA | **不支持** | `vbaProject.bin` 被忽略 |
 | PDF AcroForm | 支持 | `pagella forms list <pdf> [--json]` / `pagella forms fill <pdf> --set name=value -o out.pdf`；`edit --ops '{"form":{...}}'`；字段 Tx/Btn/Ch（含多选、富文本、旋转外观） |
 | PDF 附件（EmbeddedFiles） | 支持 | `edit --ops` 的 `attach` / `detach`；API `pagella_write::attachments::{list_attachments,add_attachment,remove_attachment}` |

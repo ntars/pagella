@@ -27,7 +27,7 @@
 | `info` | PDF 元信息 | `--json` `--password` | `pagella.info/v1` |
 | `text` | 抽取文本 run + 坐标 | `--json` `--page` `--password` | `pagella.text/v1` |
 | `diff` | 两 PNG 比较 | `--regions` `--heatmap` `--mask` `--json` `--region-gap` | `pagella.diff/v1` |
-| `convert` | 格式互转（单文件或批处理） | `-o <file>` / `-o <dir>` `--jobs N` `--list [--json]` | `pagella.convert-matrix/v1` |
+| `convert` | 格式互转（单文件或批处理） | `-o <file>` / `-o <dir>` `--jobs N` `--font <ttf\|otf>` `--list [--json]` | `pagella.convert-matrix/v1` |
 | `math` | LaTeX/OMML 公式 → PDF | `-o <pdf>` `--math latex\|omml` | — |
 | `ocr` | 扫描件 OCR | `-o <md\|json>` `--lang` `--coordinates` `--vertical` `--json` | `pagella.ocr/v1` |
 | `edit` | PDF 结构化编辑 | `--ops <json>` `-o` `--password` `--reflow` | — |

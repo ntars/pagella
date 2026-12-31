@@ -127,6 +127,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("-o, --output <file>", "Output file."),
             ("--lang <tag>", "OCR language hint (M5)."),
             (
+                "--font <ttf|otf>",
+                "Embed a caller-supplied TrueType/OpenType font when writing PDF.",
+            ),
+            (
                 "--list [--json]",
                 "Print the supported input/output format matrix.",
             ),

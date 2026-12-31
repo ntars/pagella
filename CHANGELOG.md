@@ -17,6 +17,14 @@ Version rules for this repository:
 
 ## [Unreleased]
 
+### Fixed
+
+- PDF writing: characters missing from the embedded font now get unique
+  placeholder glyphs and correct ToUnicode mappings instead of collapsing onto
+  gid 0 (which made `pagella text` return the first missing character for every
+  missing glyph). `pagella convert --font <ttf|otf>` embeds a caller-supplied
+  font for full CJK glyph coverage.
+
 ## [1.0.0] - 2026-12-31
 
 Pagella 1.0.0：无界面的 Office 文件内核 + K7 判据套件。统一 docx / xlsx / pptx / ofd / pdf / epub 与旧版 Office、WPS、CAJ 的语义（`doc-ir` v1）与度量排版，中文原生（clreq、公文版式、国密签章），可解析可逆向；对外提供可复跑的等价判据（`pagella-oracle/report@1`）。

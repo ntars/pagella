@@ -4173,3 +4173,80 @@ fn convert_batch_converts_multiple_inputs_into_directory() {
     assert_eq!(bad.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_preserves_missing_cjk_characters_in_text_layer() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("rare.txt");
+    let text = "中文测试 罕见汉字 龘 𠀀";
+    std::fs::write(&input, text).expect("write txt");
+    let pdf = dir.join("rare.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().unwrap(),
+        "-o",
+        pdf.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let extracted = pagella(&["text", pdf.to_str().unwrap()]);
+    assert_eq!(extracted.status.code(), Some(0));
+    let plain: String = stdout(&extracted)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let want: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        plain.contains(&want),
+        "missing glyphs collapsed in text layer: {plain:?} (want {want:?})"
+    );
+
+    // A caller-supplied CJK font is embedded instead of the built-in subset.
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/fonts/PagellaSelfhosted.ttf"
+    );
+    let pdf2 = dir.join("rare-font.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().unwrap(),
+        "-o",
+        pdf2.to_str().unwrap(),
+        "--font",
+        font,
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let extracted = pagella(&["text", pdf2.to_str().unwrap()]);
+    assert_eq!(extracted.status.code(), Some(0));
+    let plain: String = stdout(&extracted)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(plain.contains(&want), "custom font text layer: {plain:?}");
+
+    let bad = pagella(&[
+        "convert",
+        input.to_str().unwrap(),
+        "-o",
+        dir.join("bad.pdf").to_str().unwrap(),
+        "--font",
+        "/nonexistent/pagella-font.ttf",
+    ]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("font"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
