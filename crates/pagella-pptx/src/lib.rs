@@ -9,7 +9,7 @@
 
 use std::io::{Cursor, Write};
 
-use pagella_ir::{BlockKind, Document as IrDocument, Line, Page, Style, TextAlign};
+use pagella_ir::{Block, BlockKind, Document as IrDocument, Line, Page, Style, TextAlign};
 
 /// Errors returned while writing a PPTX package.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +108,83 @@ fn text_shape(
     )
 }
 
-fn table_frame(id: usize, rows: usize, columns: usize, bbox: (f64, f64, f64, f64)) -> String {
+/// Collects cell texts for a table from the consecutive `Text` blocks that
+/// follow it, returning `(cells, consumed_blocks)`.
+fn table_cell_texts(
+    following: &[Block],
+    rows: usize,
+    columns: usize,
+    row_spans: &[usize],
+) -> (Vec<Vec<String>>, usize) {
+    let mut cells = vec![vec![String::new(); columns]; rows];
+    if rows == 0 || columns == 0 {
+        return (cells, 0);
+    }
+    let available: Vec<&str> = following
+        .iter()
+        .map_while(|block| match &block.kind {
+            BlockKind::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    if available.is_empty() {
+        return (cells, 0);
+    }
+    let tab_rows = available.len() <= rows
+        && available
+            .iter()
+            .all(|text| text.split('\t').count() == columns)
+        && (available.len() == rows || available.iter().all(|text| text.contains('\t')));
+    if tab_rows {
+        let start = rows - available.len();
+        for (offset, text) in available.iter().enumerate() {
+            for (column, field) in text.split('\t').enumerate().take(columns) {
+                cells[start + offset][column] = field.to_owned();
+            }
+        }
+        return (cells, available.len());
+    }
+    let mut consumed = 0usize;
+    let mut cell_index = 0usize;
+    'outer: for row_cells in &mut cells {
+        for cell in row_cells.iter_mut().take(columns) {
+            let continuation = row_spans.get(cell_index).copied().unwrap_or(1) == 0;
+            cell_index += 1;
+            if continuation {
+                continue;
+            }
+            if consumed >= available.len() {
+                break 'outer;
+            }
+            *cell = available[consumed].to_owned();
+            consumed += 1;
+        }
+    }
+    (cells, consumed)
+}
+
+fn cell_paragraphs(text: &str) -> String {
+    if text.is_empty() {
+        return "<a:p/>".to_owned();
+    }
+    let mut paragraphs = String::new();
+    for line in text.split('\n') {
+        paragraphs.push_str(&format!(
+            "<a:p><a:r><a:t>{}</a:t></a:r></a:p>",
+            escape_xml(line)
+        ));
+    }
+    paragraphs
+}
+
+fn table_frame(
+    id: usize,
+    rows: usize,
+    columns: usize,
+    bbox: (f64, f64, f64, f64),
+    row_spans: &[usize],
+    cells: &[Vec<String>],
+) -> String {
     let (x, y, width, height) = bbox;
     if rows == 0 || columns == 0 {
         return String::new();
@@ -116,13 +192,25 @@ fn table_frame(id: usize, rows: usize, columns: usize, bbox: (f64, f64, f64, f64
     let cell_width = emu(width / columns as f64);
     let cell_height = emu(height / rows as f64);
     let mut grid = String::new();
-    for _ in 0..rows {
+    let mut cell_index = 0usize;
+    for row in 0..rows {
         grid.push_str("<a:tr h=\"");
         grid.push_str(&cell_height.to_string());
         grid.push_str("\">");
-        for _ in 0..columns {
+        for column in 0..columns {
+            let continuation = row_spans.get(cell_index).copied().unwrap_or(1) == 0;
+            cell_index += 1;
+            let text = if continuation {
+                ""
+            } else {
+                cells
+                    .get(row)
+                    .and_then(|row_cells| row_cells.get(column))
+                    .map_or("", String::as_str)
+            };
             grid.push_str(&format!(
-                "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody><a:tcPr w=\"{cell_width}\"/></a:tc>"
+                "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{}</a:txBody><a:tcPr w=\"{cell_width}\"/></a:tc>",
+                cell_paragraphs(text)
             ));
         }
         grid.push_str("</a:tr>");
@@ -148,7 +236,10 @@ fn line_style(lines: &[Line], fallback: &Style) -> Style {
 fn slide_xml(page: &Page) -> String {
     let mut shapes = String::new();
     let mut next_id = 2usize;
-    for block in &page.blocks {
+    let blocks = &page.blocks;
+    let mut index = 0usize;
+    while index < blocks.len() {
+        let block = &blocks[index];
         let bbox = (
             block.bbox.x,
             block.bbox.y,
@@ -171,6 +262,7 @@ fn slide_xml(page: &Page) -> String {
                 };
                 shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
                 next_id += 1;
+                index += 1;
             }
             BlockKind::Formula(node) => {
                 let style = line_style(&block.lines, &Style::default());
@@ -182,15 +274,26 @@ fn slide_xml(page: &Page) -> String {
                     style.text_align,
                 ));
                 next_id += 1;
+                index += 1;
             }
-            BlockKind::Table { rows, columns, .. } => {
-                let frame = table_frame(next_id, *rows, *columns, bbox);
+            BlockKind::Table {
+                rows,
+                columns,
+                row_spans,
+                ..
+            } => {
+                let (cells, consumed) =
+                    table_cell_texts(&blocks[index + 1..], *rows, *columns, row_spans);
+                let frame = table_frame(next_id, *rows, *columns, bbox, row_spans, &cells);
                 if !frame.is_empty() {
                     shapes.push_str(&frame);
                     next_id += 1;
                 }
+                index += 1 + consumed;
             }
-            BlockKind::Image { .. } | BlockKind::Unknown => {}
+            BlockKind::Image { .. } | BlockKind::Unknown => {
+                index += 1;
+            }
         }
     }
     let width = emu(page.width.max(1.0));
@@ -408,6 +511,100 @@ mod tests {
         assert!(slide.contains("algn=\"ctr\""));
         assert!(slide.contains("sz=\"2000\""));
         assert!(slide.contains("val=\"FF0000\""));
+    }
+    fn table_only_document(following: Vec<&str>, row_spans: Vec<usize>) -> IrDocument {
+        use pagella_ir::{BlockKind, Rect};
+        let mut blocks = vec![Block {
+            bbox: Rect::new(72.0, 120.0, 300.0, 60.0),
+            kind: BlockKind::Table {
+                rows: 2,
+                columns: 2,
+                row_spans,
+                column_widths: vec![100.0, 200.0],
+            },
+            lines: Vec::new(),
+            reading_order: 0,
+        }];
+        for (index, text) in following.into_iter().enumerate() {
+            blocks.push(Block {
+                bbox: Rect::new(72.0, 200.0 + index as f64 * 20.0, 200.0, 18.0),
+                kind: BlockKind::Text(text.to_owned()),
+                lines: Vec::new(),
+                reading_order: index as u32 + 1,
+            });
+        }
+        IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    fn slide1_xml_for(document: &IrDocument) -> String {
+        let bytes = ir_to_pptx(document).expect("write pptx");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open pptx zip");
+        use std::io::Read;
+        let mut slide = String::new();
+        archive
+            .by_name("ppt/slides/slide1.xml")
+            .expect("slide1")
+            .read_to_string(&mut slide)
+            .expect("read slide");
+        slide
+    }
+
+    #[test]
+    fn table_cells_are_filled_from_following_text_blocks() {
+        let doc = table_only_document(vec!["\u{7532}", "\u{4E59}", "\u{4E19}"], vec![1, 1, 0, 1]);
+        let slide = slide1_xml_for(&doc);
+        assert!(!slide.contains("R0C0"), "placeholder leaked: {slide}");
+        let table_xml = slide
+            .split_once("<a:tbl>")
+            .and_then(|(_, rest)| rest.split_once("</a:tbl>"))
+            .map(|(table, _)| table)
+            .expect("table element");
+        for token in ["\u{7532}", "\u{4E59}", "\u{4E19}"] {
+            assert!(
+                table_xml.contains(&format!("<a:t>{token}</a:t>")),
+                "cell text {token} missing from <a:tbl>: {table_xml}"
+            );
+            assert_eq!(
+                slide.matches(token).count(),
+                1,
+                "cell text {token} duplicated as separate text box: {slide}"
+            );
+        }
+        let outside = &slide[..slide.find("<a:tbl>").expect("tbl start")];
+        assert!(!outside.contains("\u{7532}"), "text box leaked: {outside}");
+    }
+
+    #[test]
+    fn table_cells_support_tab_rows_and_empty_fallback() {
+        let doc = table_only_document(vec!["A1\tB1", "A2\tB2"], Vec::new());
+        let slide = slide1_xml_for(&doc);
+        assert!(!slide.contains("\t"), "tab row text must be split: {slide}");
+        for token in ["A1", "B1", "A2", "B2"] {
+            assert!(
+                slide.contains(&format!("<a:t>{token}</a:t>")),
+                "cell text {token} missing: {slide}"
+            );
+            assert_eq!(
+                slide.matches(token).count(),
+                1,
+                "text {token} duplicated: {slide}"
+            );
+        }
+        let empty = table_only_document(vec![], Vec::new());
+        let slide = slide1_xml_for(&empty);
+        assert!(!slide.contains("R0C0"), "placeholder leaked: {slide}");
+        assert!(slide.contains("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>"));
     }
 }
 

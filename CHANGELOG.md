@@ -19,6 +19,11 @@ Version rules for this repository:
 
 ### Fixed
 
+- DOCX/PPTX writing: table cells are populated from the text blocks that
+  follow a table in the IR (tab-separated spreadsheet rows or row-major cell
+  text skipping vertical-merge continuations). The placeholder `R{row}C{col}`
+  cells and duplicated loose paragraphs are gone; empty tables stay empty.
+
 - PDF writing: characters missing from the embedded font now get unique
   placeholder glyphs and correct ToUnicode mappings instead of collapsing onto
   gid 0 (which made `pagella text` return the first missing character for every

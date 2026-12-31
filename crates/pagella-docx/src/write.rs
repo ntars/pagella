@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use pagella_ir::{BlockKind, Document as IrDocument};
+use pagella_ir::{Block, BlockKind, Document as IrDocument};
 
 use crate::DocxError;
 
@@ -30,7 +30,74 @@ fn paragraph(text: &str) -> String {
     )
 }
 
-fn table(rows: usize, columns: usize, row_spans: &[usize], widths: &[f64]) -> String {
+/// Collects cell texts for a table from the consecutive `Text` blocks that
+/// follow it, returning `(cells, consumed_blocks)`.
+///
+/// Two producer conventions are recognised:
+/// * spreadsheet-style rows: `rows` text blocks whose `\t`-separated fields
+///   match `columns`;
+/// * cell-style (DOCX/EPUB): one text block per non-empty cell in row-major
+///   order, skipping vertical-merge continuation cells.
+fn table_cell_texts(
+    following: &[Block],
+    rows: usize,
+    columns: usize,
+    row_spans: &[usize],
+) -> (Vec<Vec<String>>, usize) {
+    let mut cells = vec![vec![String::new(); columns]; rows];
+    if rows == 0 || columns == 0 {
+        return (cells, 0);
+    }
+    let available: Vec<&str> = following
+        .iter()
+        .map_while(|block| match &block.kind {
+            BlockKind::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    if available.is_empty() {
+        return (cells, 0);
+    }
+    let tab_rows = available.len() <= rows
+        && available
+            .iter()
+            .all(|text| text.split('\t').count() == columns)
+        && (available.len() == rows || available.iter().all(|text| text.contains('\t')));
+    if tab_rows {
+        let start = rows - available.len();
+        for (offset, text) in available.iter().enumerate() {
+            for (column, field) in text.split('\t').enumerate().take(columns) {
+                cells[start + offset][column] = field.to_owned();
+            }
+        }
+        return (cells, available.len());
+    }
+    let mut consumed = 0usize;
+    let mut cell_index = 0usize;
+    'outer: for row_cells in &mut cells {
+        for cell in row_cells.iter_mut().take(columns) {
+            let continuation = row_spans.get(cell_index).copied().unwrap_or(1) == 0;
+            cell_index += 1;
+            if continuation {
+                continue;
+            }
+            if consumed >= available.len() {
+                break 'outer;
+            }
+            *cell = available[consumed].to_owned();
+            consumed += 1;
+        }
+    }
+    (cells, consumed)
+}
+
+fn table(
+    rows: usize,
+    columns: usize,
+    row_spans: &[usize],
+    widths: &[f64],
+    cells: &[Vec<String>],
+) -> String {
     let grid: String = (0..columns)
         .map(|index| {
             let width = widths
@@ -50,9 +117,6 @@ fn table(rows: usize, columns: usize, row_spans: &[usize], widths: &[f64]) -> St
             let span = row_spans.get(cell_index).copied().unwrap_or(1);
             let is_continuation = span == 0;
             body.push_str("<w:tc><w:tcPr>");
-            if column > 0 && is_continuation {
-                // A vertically merged continuation cannot also span horizontally.
-            }
             if span > 1 {
                 body.push_str("<w:vMerge w:val=\"restart\"/>");
             } else if is_continuation {
@@ -67,7 +131,15 @@ fn table(rows: usize, columns: usize, row_spans: &[usize], widths: &[f64]) -> St
             body.push_str(&format!("<w:tcW w:w=\"{width}\" w:type=\"dxa\"/>"));
             body.push_str("</w:tcPr>");
             if !is_continuation {
-                body.push_str(&paragraph(&format!("R{}C{}", row, column)));
+                let text = cells
+                    .get(row)
+                    .and_then(|row_cells| row_cells.get(column))
+                    .map_or("", String::as_str);
+                if text.is_empty() {
+                    body.push_str("<w:p/>");
+                } else {
+                    body.push_str(&paragraph(text));
+                }
             }
             body.push_str("</w:tc>");
             cell_index += 1;
@@ -84,12 +156,16 @@ fn table(rows: usize, columns: usize, row_spans: &[usize], widths: &[f64]) -> St
 pub fn ir_to_document_xml(document: &IrDocument) -> String {
     let mut body = String::new();
     for page in &document.pages {
-        for block in &page.blocks {
+        let blocks = &page.blocks;
+        let mut index = 0usize;
+        while index < blocks.len() {
+            let block = &blocks[index];
             match &block.kind {
                 BlockKind::Text(text) => {
                     if !text.is_empty() {
                         body.push_str(&paragraph(text));
                     }
+                    index += 1;
                 }
                 BlockKind::Table {
                     rows,
@@ -98,13 +174,21 @@ pub fn ir_to_document_xml(document: &IrDocument) -> String {
                     column_widths,
                 } => {
                     if *rows > 0 && *columns > 0 {
-                        body.push_str(&table(*rows, *columns, row_spans, column_widths));
+                        let (cells, consumed) =
+                            table_cell_texts(&blocks[index + 1..], *rows, *columns, row_spans);
+                        body.push_str(&table(*rows, *columns, row_spans, column_widths, &cells));
+                        index += 1 + consumed;
+                    } else {
+                        index += 1;
                     }
                 }
                 BlockKind::Formula(node) => {
                     body.push_str(&paragraph(&format!("${}$", node.text)));
+                    index += 1;
                 }
-                BlockKind::Image { .. } | BlockKind::Unknown => {}
+                BlockKind::Image { .. } | BlockKind::Unknown => {
+                    index += 1;
+                }
             }
         }
     }
@@ -246,5 +330,185 @@ mod tests {
         assert!(xml.contains("<w:tbl>"));
         assert!(archive.by_name("[Content_Types].xml").is_ok());
         assert!(archive.by_name("_rels/.rels").is_ok());
+    }
+
+    fn text_block_for_table(text: &str, order: u32) -> Block {
+        Block {
+            bbox: Rect::default(),
+            kind: BlockKind::Text(text.to_owned()),
+            lines: Vec::new(),
+            reading_order: order,
+        }
+    }
+
+    fn table_document(
+        rows: usize,
+        columns: usize,
+        row_spans: Vec<usize>,
+        following: Vec<&str>,
+    ) -> IrDocument {
+        let mut blocks = vec![Block {
+            bbox: Rect::default(),
+            kind: BlockKind::Table {
+                rows,
+                columns,
+                row_spans,
+                column_widths: vec![1440.0; columns],
+            },
+            lines: Vec::new(),
+            reading_order: 0,
+        }];
+        for (index, text) in following.into_iter().enumerate() {
+            blocks.push(text_block_for_table(text, index as u32 + 1));
+        }
+        IrDocument {
+            annotations: Vec::new(),
+            resources: Vec::new(),
+            pages: vec![Page {
+                reading_order: (0..blocks.len() as u32).collect(),
+                width: 595.0,
+                height: 842.0,
+                blocks,
+            }],
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    #[test]
+    fn table_cells_come_from_following_text_blocks_without_placeholders() {
+        // 2x2 table with a vertical merge in the first column: the reader
+        // emits one text block per non-empty cell in row-major order.
+        let doc = table_document(
+            2,
+            2,
+            vec![1, 1, 0, 1],
+            vec!["\u{7532}", "\u{4E59}", "\u{4E19}"],
+        );
+        let xml = ir_to_document_xml(&doc);
+        assert!(!xml.contains("R0C0"), "placeholder leaked: {xml}");
+        assert!(!xml.contains("R0C1"), "placeholder leaked: {xml}");
+        assert!(xml.contains("<w:t xml:space=\"preserve\">\u{7532}</w:t>"));
+        assert!(xml.contains("<w:t xml:space=\"preserve\">\u{4E59}</w:t>"));
+        assert!(xml.contains("<w:t xml:space=\"preserve\">\u{4E19}</w:t>"));
+        for token in ["\u{7532}", "\u{4E59}", "\u{4E19}"] {
+            assert_eq!(
+                xml.matches(token).count(),
+                1,
+                "cell text {token} must not be duplicated outside the table: {xml}"
+            );
+        }
+        let table_xml = xml
+            .split_once("<w:tbl>")
+            .and_then(|(_, rest)| rest.split_once("</w:tbl>"))
+            .map(|(table, _)| table)
+            .expect("table element");
+        for token in ["\u{7532}", "\u{4E59}", "\u{4E19}"] {
+            assert!(table_xml.contains(token), "{token} must sit inside <w:tbl>");
+        }
+        // The vertical merge continuation cell stays empty and marked.
+        assert!(table_xml.contains("<w:vMerge/>"));
+        let (round_trip, warnings) =
+            crate::docx_to_ir_with_warnings(&ir_to_docx(&doc).expect("write docx"))
+                .expect("read written docx");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        let texts: Vec<String> = round_trip.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "\u{7532}".to_owned(),
+                "\u{4E59}".to_owned(),
+                "\u{4E19}".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn table_cells_support_tab_separated_row_texts() {
+        let doc = table_document(2, 2, vec![1, 1, 1, 1], vec!["A1\tB1", "A2\tB2"]);
+        let xml = ir_to_document_xml(&doc);
+        assert!(!xml.contains("R0C0"), "placeholder leaked: {xml}");
+        assert!(
+            !xml.contains("\t"),
+            "tab row text must be split into cells: {xml}"
+        );
+        for token in ["A1", "B1", "A2", "B2"] {
+            assert_eq!(
+                xml.matches(token).count(),
+                1,
+                "cell text {token} must appear exactly once: {xml}"
+            );
+        }
+        let table_xml = xml
+            .split_once("<w:tbl>")
+            .and_then(|(_, rest)| rest.split_once("</w:tbl>"))
+            .map(|(table, _)| table)
+            .expect("table element");
+        for token in ["A1", "B1", "A2", "B2"] {
+            assert!(table_xml.contains(token), "{token} must sit inside <w:tbl>");
+        }
+    }
+
+    #[test]
+    fn table_writer_preserves_realistic_docx_cells() {
+        let source = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpus/realistic/docx/real-01.docx"
+        ))
+        .expect("read realistic docx");
+        let ir = crate::docx_to_ir(&source).expect("parse realistic docx");
+        let written = ir_to_docx(&ir).expect("write realistic docx");
+        let (xml, _) = {
+            let mut archive = zip::ZipArchive::new(Cursor::new(written.clone())).expect("zip");
+            let mut xml = String::new();
+            use std::io::Read;
+            archive
+                .by_name("word/document.xml")
+                .expect("document.xml")
+                .read_to_string(&mut xml)
+                .expect("read document.xml");
+            (xml, ())
+        };
+        assert!(!xml.contains("R0C0"), "placeholder leaked: {xml}");
+        assert!(!xml.contains("R3C3"), "placeholder leaked: {xml}");
+        let table_xml = xml
+            .split_once("<w:tbl>")
+            .and_then(|(_, rest)| rest.split_once("</w:tbl>"))
+            .map(|(table, _)| table)
+            .expect("table element");
+        for token in [
+            "\u{5E8F}\u{53F7}",
+            "\u{4E8B}\u{9879}",
+            "\u{5B8C}\u{6210}\u{65F6}\u{95F4}",
+            "\u{4E8B}\u{9879} 1",
+        ] {
+            assert!(
+                table_xml.contains(token),
+                "realistic cell {token} missing from table: {table_xml}"
+            );
+        }
+        assert_eq!(
+            xml.matches("\u{5E8F}\u{53F7}").count(),
+            1,
+            "cell text duplicated: {xml}"
+        );
+        let (round_trip, _) = crate::docx_to_ir_with_warnings(&written).expect("read back");
+        let texts: Vec<&str> = round_trip.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"\u{5E8F}\u{53F7}"), "texts: {texts:?}");
+        assert!(texts.contains(&"\u{4E8B}\u{9879} 1"), "texts: {texts:?}");
     }
 }

@@ -4250,3 +4250,129 @@ fn convert_preserves_missing_cjk_characters_in_text_layer() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_preserves_table_cell_text_in_docx_and_pptx() {
+    let dir = std::env::temp_dir().join(format!("pagella-table-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let docx_src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/realistic/docx/real-01.docx"
+    );
+    let xlsx_src = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/realistic/xlsx/real-01.xlsx"
+    );
+    let read_part = |path: &std::path::Path, part: &str| -> String {
+        let bytes = std::fs::read(path).expect("read package");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open zip");
+        let mut text = String::new();
+        use std::io::Read;
+        archive
+            .by_name(part)
+            .unwrap_or_else(|error| panic!("{part} missing in {}: {error}", path.display()))
+            .read_to_string(&mut text)
+            .expect("read part");
+        text
+    };
+    let table_fragment = |xml: &str, open: &str, close: &str| -> String {
+        xml.split_once(open)
+            .and_then(|(_, rest)| rest.split_once(close))
+            .map(|(table, _)| table.to_owned())
+            .unwrap_or_else(|| panic!("table element missing in {xml}"))
+    };
+
+    // DOCX -> DOCX: real cells inside <w:tbl>, no R0C0 placeholders, no duplicate paragraphs.
+    let out_docx = dir.join("real-01.docx");
+    let result = pagella(&["convert", docx_src, "-o", out_docx.to_str().unwrap()]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let document_xml = read_part(&out_docx, "word/document.xml");
+    assert!(
+        !document_xml.contains("R0C0"),
+        "placeholder leaked: {document_xml}"
+    );
+    let docx_table = table_fragment(&document_xml, "<w:tbl>", "</w:tbl>");
+    for token in ["序号", "事项 1", "完成时间"] {
+        assert!(
+            docx_table.contains(token),
+            "missing {token} in table: {docx_table}"
+        );
+        assert_eq!(
+            document_xml.matches(token).count(),
+            1,
+            "cell text {token} duplicated: {document_xml}"
+        );
+    }
+
+    // DOCX -> PPTX: table cells carry text instead of an empty grid or detached text boxes.
+    let out_pptx = dir.join("real-01.pptx");
+    let result = pagella(&["convert", docx_src, "-o", out_pptx.to_str().unwrap()]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let slide = read_part(&out_pptx, "ppt/slides/slide1.xml");
+    let pptx_table = table_fragment(&slide, "<a:tbl>", "</a:tbl>");
+    assert!(
+        pptx_table.contains("<a:t>序号</a:t>"),
+        "table cell missing: {pptx_table}"
+    );
+    assert!(
+        pptx_table.contains("事项 1"),
+        "table cell missing: {pptx_table}"
+    );
+    assert_eq!(
+        slide.matches("序号").count(),
+        1,
+        "cell text duplicated: {slide}"
+    );
+
+    // XLSX -> DOCX/PPTX: tab-separated row blocks become real cells.
+    let xlsx_docx = dir.join("real-01.xlsx.docx");
+    let result = pagella(&["convert", xlsx_src, "-o", xlsx_docx.to_str().unwrap()]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let document_xml = read_part(&xlsx_docx, "word/document.xml");
+    assert!(!document_xml.contains("R0C0"), "placeholder leaked");
+    assert!(
+        !document_xml.contains("\t"),
+        "xlsx row tab leaked into docx"
+    );
+    let docx_table = table_fragment(&document_xml, "<w:tbl>", "</w:tbl>");
+    for token in ["编号", "A001", "项目 1"] {
+        assert!(
+            docx_table.contains(token),
+            "xlsx cell {token} missing: {docx_table}"
+        );
+    }
+    let xlsx_pptx = dir.join("real-01.xlsx.pptx");
+    let result = pagella(&["convert", xlsx_src, "-o", xlsx_pptx.to_str().unwrap()]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let slide = read_part(&xlsx_pptx, "ppt/slides/slide1.xml");
+    let pptx_table = table_fragment(&slide, "<a:tbl>", "</a:tbl>");
+    for token in ["编号", "A001", "项目 1"] {
+        assert!(
+            pptx_table.contains(token),
+            "xlsx pptx cell {token} missing: {pptx_table}"
+        );
+    }
+    assert!(!slide.contains("\t"), "xlsx row tab leaked into pptx");
+    let _ = std::fs::remove_dir_all(&dir);
+}

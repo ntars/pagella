@@ -49,6 +49,7 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 | PDF AcroForm | 支持 | `pagella forms list <pdf> [--json]` / `pagella forms fill <pdf> --set name=value -o out.pdf`；`edit --ops '{"form":{...}}'`；字段 Tx/Btn/Ch（含多选、富文本、旋转外观） |
 | PDF 附件（EmbeddedFiles） | 支持 | `edit --ops` 的 `attach` / `detach`；API `pagella_write::attachments::{list_attachments,add_attachment,remove_attachment}` |
 | DOCX 内嵌对象 / OLE / 附件 | **不支持**（降级：忽略） | `w:object` / `oleObject` 被忽略；不提取 attachment |
+| DOCX / PPTX 表格写回 | 支持（单元格文本） | 消费 Table block 后紧随的 `Text` 块：xlsx 风格行文本按 `\t` 拆列；docx/epub 风格单元格文本按行主序填充并跳过 vMerge 续格；无后续文本时写空单元格，不再输出 `R{row}C{col}` 占位符或重复段落（嵌套表/图片/页眉页脚仍不写） |
 | OFD 版本 | OFD 1.1（最小包读写） | 仅解析 1.1 结构；其它版本字段忽略 |
 | EPUB | 基础（章节/文本/图片/表格） | 不做完整 CSS 布局（见下节） |
 
