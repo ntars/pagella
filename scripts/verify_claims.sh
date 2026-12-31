@@ -236,5 +236,12 @@ else
     fail "shell completions are out of date (run bash scripts/gen_completions.sh)"
 fi
 
+# 14. Format capability boundary declarations (MB-02).
+if grep -q '能力边界与降级声明' docs/spec/formats.md 2>/dev/null; then
+    ok "docs/spec/formats.md declares capability boundaries (charts/pivot/OLE unsupported, AcroForm/attachments supported)"
+else
+    fail "docs/spec/formats.md is missing the capability boundary section"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))

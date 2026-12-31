@@ -38,6 +38,21 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 - 条件函数（`COUNTIF`/`SUMIF`/`AVERAGEIF`）只接受数值条件（tokenizer 暂无字符串字面量），例如 `=COUNTIF(A1:A3,3)`；
 - 非法输入返回 `FormulaError`（`Parse` / `Circular` / `Unknown`）；`SQRT(-1)`、`MOD(x,0)`、`LN(0)` 等产生错误。
 
+## 能力边界与降级声明（MB-02）
+
+| 能力 | 状态 | 说明 / 命令 |
+|---|---|---|
+| XLSX 公式 | 支持（38 函数，数值结果） | 见上节；条件函数仅接受数值条件 |
+| XLSX 图表 / 数据透视 / 条件格式 | **不支持**（降级：忽略） | 解析时不产出块、不报错；如需图表外观请先转 PDF 再走 PDF 链路 |
+| XLSX 宏 / VBA | **不支持** | `vbaProject.bin` 被忽略 |
+| PDF AcroForm | 支持 | `pagella forms list <pdf> [--json]` / `pagella forms fill <pdf> --set name=value -o out.pdf`；`edit --ops '{"form":{...}}'`；字段 Tx/Btn/Ch（含多选、富文本、旋转外观） |
+| PDF 附件（EmbeddedFiles） | 支持 | `edit --ops` 的 `attach` / `detach`；API `pagella_write::attachments::{list_attachments,add_attachment,remove_attachment}` |
+| DOCX 内嵌对象 / OLE / 附件 | **不支持**（降级：忽略） | `w:object` / `oleObject` 被忽略；不提取 attachment |
+| OFD 版本 | OFD 1.1（最小包读写） | 仅解析 1.1 结构；其它版本字段忽略 |
+| EPUB | 基础（章节/文本/图片/表格） | 不做完整 CSS 布局（见下节） |
+
+写入路径：表单/附件写入只写调用方指定的输出路径（不落 `/tmp` 之外的隐藏目录）；`forms fill` 与 `edit` 均只读输入、写 `-o` 目标。
+
 ## EPUB 渲染范围（W-14）
 
 EPUB 仅转换为 IR / PDF 基础文本（章节按 spine 顺序），不做阅读器级 CSS 布局；
