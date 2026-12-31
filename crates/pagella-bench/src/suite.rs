@@ -78,6 +78,11 @@ pub const SUITES: &[Suite] = &[
         description: "MB-03 in-process scale smoke: IR writers at size and a large PDF content stream",
         run: scale,
     },
+    Suite {
+        name: "realistic",
+        description: "MB-01 realistic complex corpus: docx/xlsx/pptx/pdf/ofd parse checks (12 each)",
+        run: realistic,
+    },
 ];
 
 /// Returns the registered suites.
@@ -958,6 +963,109 @@ fn cn() -> Vec<CaseResult> {
                 checked += 1;
             }
             Ok(Some(format!("clreq_samples={checked} baseline_match")))
+        }),
+    ]
+}
+
+fn realistic() -> Vec<CaseResult> {
+    use std::path::Path;
+
+    let root = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../corpus/realistic"
+    ));
+    let list = |sub: &str| -> Vec<std::path::PathBuf> {
+        let dir = root.join(sub);
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        paths.sort();
+        paths
+    };
+    let load = |path: &std::path::Path| -> Result<Vec<u8>, String> {
+        std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    vec![
+        run_case("realistic.docx", || {
+            let files = list("docx");
+            let mut count = 0usize;
+            for path in &files {
+                let bytes = load(path)?;
+                pagella_docx::docx_to_ir(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                count += 1;
+            }
+            if count >= 12 {
+                Ok(Some(format!("cases={count}")))
+            } else {
+                Err(format!("only {count} docx cases"))
+            }
+        }),
+        run_case("realistic.xlsx", || {
+            let files = list("xlsx");
+            let mut count = 0usize;
+            for path in &files {
+                let bytes = load(path)?;
+                pagella_xlsx::xlsx_to_ir(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                count += 1;
+            }
+            if count >= 12 {
+                Ok(Some(format!("cases={count}")))
+            } else {
+                Err(format!("only {count} xlsx cases"))
+            }
+        }),
+        run_case("realistic.pptx", || {
+            let files = list("pptx");
+            let mut count = 0usize;
+            for path in &files {
+                let bytes = load(path)?;
+                pagella_pptx::pptx_to_ir(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                count += 1;
+            }
+            if count >= 12 {
+                Ok(Some(format!("cases={count}")))
+            } else {
+                Err(format!("only {count} pptx cases"))
+            }
+        }),
+        run_case("realistic.pdf", || {
+            let files = list("pdf");
+            let mut count = 0usize;
+            for path in &files {
+                let bytes = load(path)?;
+                let document = pagella_pdf::Document::open(bytes)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let pages = document
+                    .pages()
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                if pages.is_empty() {
+                    return Err(format!("{}: no pages", path.display()));
+                }
+                count += 1;
+            }
+            if count >= 12 {
+                Ok(Some(format!("cases={count}")))
+            } else {
+                Err(format!("only {count} pdf cases"))
+            }
+        }),
+        run_case("realistic.ofd", || {
+            let files = list("ofd");
+            let mut count = 0usize;
+            for path in &files {
+                let bytes = load(path)?;
+                pagella_ofd::ofd_to_ir(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                count += 1;
+            }
+            if count >= 12 {
+                Ok(Some(format!("cases={count}")))
+            } else {
+                Err(format!("only {count} ofd cases"))
+            }
         }),
     ]
 }

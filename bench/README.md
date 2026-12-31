@@ -50,6 +50,7 @@ The report schema is `pagella.bench/v1`:
 | `cn` | K-07 | Self-developed template OCR on 20 synthetic scanned pages (CER, pages/s) |
 | `interop` | N-02 | N×N round-trip exchange matrix (docx/pdf/pptx/epub/ofd): semantic + SSIM |
 | `scale` | MB-03 | in-process scale smoke: large PDF content stream, IR writers at size (pdf 100 pages, docx 2000 blocks, ofd 100 pages, epub 500 blocks, pptx 100 blocks) |
+| `realistic` | MB-01 | realistic complex corpus: docx/xlsx/pptx/pdf/ofd parse checks (12 cases each) |
 
 ## Score table
 
