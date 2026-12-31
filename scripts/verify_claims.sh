@@ -243,5 +243,19 @@ else
     fail "docs/spec/formats.md is missing the capability boundary section"
 fi
 
+# 15. Realistic corpus counts (MB-01).
+REALISTIC_COUNT=$(python3 -c "import json; print(len(json.load(open('corpus/realistic/golden.json')).get('cases', {})))" 2>/dev/null || echo 0)
+if [[ "$REALISTIC_COUNT" -ge 60 ]]; then
+    ok "corpus/realistic golden has $REALISTIC_COUNT cases (>= 60)"
+else
+    fail "corpus/realistic golden has only $REALISTIC_COUNT cases (need >= 60)"
+fi
+REALISTIC_SUITES=$(ls corpus/realistic/suite 2>/dev/null | wc -l | tr -d ' ')
+if [[ "$REALISTIC_SUITES" -ge 60 ]]; then
+    ok "corpus/realistic/suite has $REALISTIC_SUITES oracle cases (>= 60)"
+else
+    fail "corpus/realistic/suite has only $REALISTIC_SUITES oracle cases (need >= 60)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
