@@ -1,0 +1,173 @@
+.TH PAGELLA 1 "2026-12-31" "pagella 1.0.0" "User Commands"
+.SH NAME
+pagella \- CJK-first document engine: read, typeset, write, rasterize
+.SH SYNOPSIS
+.B pagella
+.I command
+.RI [ options ]
+.br
+.B pagella
+.B \-\-version
+|
+.B \-\-help
+.SH DESCRIPTION
+.B pagella
+is a single-binary document engine for PDF, OFD, DOCX, XLSX, PPTX, EPUB,
+legacy Office (XLS/DOC/PPT), WPS and CAJ files. It reads, converts, typesets,
+writes, rasterizes and validates documents with native Chinese typesetting
+(clreq, GB/T 9704-2012) and GM cryptography (SM2/SM3/SM4).
+.PP
+All processing is local: no network access and no telemetry.
+.SH COMMANDS
+.TP
+.B render
+Rasterize PDF pages to images.
+.TP
+.B info
+Print PDF version, page geometry, encryption and metadata.
+.TP
+.B text
+Extract text runs with page-space coordinates.
+.TP
+.B diff
+Compare two rendered PNG images (SSIM and pixel difference).
+.TP
+.B convert
+Convert DOCX/XLSX/PPTX/XLS/DOC/PPT/EPUB/OFD/UOF/WPS/CEB/SEP/CAJ to PDF,
+DOCX, PPTX, EPUB, OFD, UOF or WPS/ET/DPS.
+.TP
+.B math
+Typeset a LaTeX or OMML formula and write a PDF.
+.TP
+.B ocr
+Run layout analysis and OCR on scanned documents.
+.TP
+.B edit
+Apply structured edits to a PDF and save the result.
+.TP
+.B sign
+Apply a PAdES digital signature (RSA/ECDSA/SM2, optional RFC 3161 timestamp).
+.TP
+.B tag
+Add a PDF/UA structure tree and accessibility entries.
+.TP
+.B validate
+Validate a document against a conformance profile (pdfa, pdfua, pdfx,
+signature, gm, gongwen, ofd11).
+.TP
+.B merge
+Merge several PDFs into one.
+.TP
+.B split
+Split a PDF into page ranges.
+.TP
+.B models
+Manage local OCR / layout model weights.
+.TP
+.B bench
+Run a benchmark suite and print metrics.
+.TP
+.B oracle
+Run format-equivalence oracle adapters and verify corpus manifests.
+.TP
+.B sbom
+Generate a CycloneDX SBOM from Cargo.lock.
+.TP
+.B typeset
+Typeset Chinese official documents (GB/T 9704-2012) to PDF.
+.TP
+.B reverse
+Inspect document encryption, permissions and structure.
+.TP
+.B license
+Extract electronic license/certificate fields.
+.TP
+.B invoice
+Extract Chinese electronic invoice fields (VAT e-invoice).
+.TP
+.B interop
+Run N\(muN format round-trip exchange matrix (docx/pdf/pptx).
+.TP
+.B gm
+Self-developed SM2/SM3 and RFC 3161 time-stamp utilities.
+.TP
+.B ofd
+Sign and verify OFD packages with self-developed SM2/SM3.
+.TP
+.B serve
+Start the optional local HTTP/JSON service (loopback only).
+.TP
+.B help
+Print help for a command.
+.SH OPTIONS
+The common options are:
+.TP
+.B \-\-help
+Print top-level help, or per-command help with
+.BR "help <command>" .
+.TP
+.B \-\-version
+Print the version string (pagella MAJOR.MINOR.PATCH).
+.TP
+.B \-\-json
+Emit machine-readable JSON (pagella.<command>/v1) where supported.
+.TP
+.BI \-o " path"
+Output file or directory (command dependent).
+.PP
+Run
+.B pagella help <command>
+for the complete option list of a command.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Runtime error (missing file, parse failure, wrong password, write error).
+.TP
+.B 2
+Usage error (unknown option, missing argument, invalid value).
+.TP
+.B 3
+Validation failure (for example
+.BR validate ).
+.SH EXAMPLES
+Inspect a PDF:
+.PP
+.RS
+pagella info input.pdf --json
+.RE
+.PP
+Convert and render:
+.PP
+.RS
+pagella convert input.docx -o out.pdf
+.br
+pagella render out.pdf -o pages/ --dpi 150
+.RE
+.PP
+Typeset an official document:
+.PP
+.RS
+pagella typeset --template gongwen-notice notice.md -o notice.pdf
+.RE
+.PP
+Start the local service:
+.PP
+.RS
+pagella serve --port 8710 --token secret
+.RE
+.SH FILES
+.TP
+.I docs/index.md
+Documentation index (also
+.I docs/install.md
+,
+.IR docs/faq.md ,
+.IR docs/spec/cli.md ).
+.SH SEE ALSO
+.BR pagella (1)
+documentation under
+.I docs/manual/
+.

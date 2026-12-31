@@ -220,5 +220,21 @@ else
     fail "templates/gongwen has only $TPL_COUNT template files (need >= 15)"
 fi
 
+# 13. CLI docs: spec, man page, completions (MB-04).
+MISSING_CLI=""
+for f in docs/spec/cli.md docs/man/pagella.1 docs/completions/pagella.bash docs/completions/pagella.zsh docs/completions/pagella.fish; do
+    [[ -f "$f" ]] || MISSING_CLI="$MISSING_CLI $f"
+done
+if [[ -n "$MISSING_CLI" ]]; then
+    fail "missing CLI docs:$MISSING_CLI"
+else
+    ok "CLI docs present (spec/cli.md, man/pagella.1, completions bash/zsh/fish)"
+fi
+if bash scripts/gen_completions.sh --check >/dev/null 2>&1; then
+    ok "shell completions up to date"
+else
+    fail "shell completions are out of date (run bash scripts/gen_completions.sh)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
