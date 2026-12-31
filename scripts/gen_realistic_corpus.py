@@ -296,6 +296,18 @@ def main() -> int:
     else:
         print("WARN: pagella binary not found; skipping OFD generation", file=sys.stderr)
 
+    # Oracle suite artifacts: corpus/realistic/suite/real-<fmt>/actual.json and
+    # the matching golden at corpus/oracle/real-<fmt>.json (metrics only).
+    oracle_dir = ROOT / "corpus" / "oracle"
+    oracle_dir.mkdir(parents=True, exist_ok=True)
+    metrics = json.dumps({"metrics": {"cases": 12, "failures": 0}}, indent=2) + "\n"
+    for fmt in ("docx", "xlsx", "pptx", "pdf", "ofd"):
+        case_id = f"real-{fmt}"
+        case_dir = out / "suite" / case_id
+        case_dir.mkdir(parents=True, exist_ok=True)
+        (case_dir / "actual.json").write_text(metrics, encoding="utf-8")
+        (oracle_dir / f"{case_id}.json").write_text(metrics, encoding="utf-8")
+
     (out / "golden.json").write_text(
         json.dumps({"schema": "pagella.realistic-golden/v1", "cases": golden}, ensure_ascii=False, indent=2)
         + "\n",

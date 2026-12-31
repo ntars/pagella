@@ -148,7 +148,7 @@ pub fn adapter_names() -> Vec<&'static str> {
 /// Suite names available in this build.
 #[must_use]
 pub fn suite_names() -> Vec<&'static str> {
-    vec!["smoke", "office", "cn", "reverse"]
+    vec!["smoke", "office", "cn", "reverse", "realistic"]
 }
 
 fn smoke_adapter(id: &'static str) -> impl OracleAdapter {
@@ -206,6 +206,9 @@ pub fn run_suite_with_root(suite: &str, root: &Path) -> Result<Vec<Report>, Orac
     }
     if suite == "reverse" {
         return adapters::run_reverse_suite(root);
+    }
+    if suite == "realistic" {
+        return adapters::run_realistic_suite(root);
     }
     if suite != "smoke" {
         return Err(OracleError::UnknownSuite(suite.to_owned()));
@@ -380,6 +383,19 @@ mod tests {
         assert!(reports.iter().all(|report| report.verdict == "pass"));
         assert!(reports[0].sha256.len() == 64);
     }
+    #[test]
+    fn realistic_suite_reads_corpus_artifacts() {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let reports =
+            run_suite_with_root("realistic", &root.join("corpus")).expect("realistic suite");
+        assert_eq!(reports.len(), 5);
+        assert!(
+            reports.iter().all(|report| report.verdict == "pass"),
+            "{reports:?}"
+        );
+        assert!(reports.iter().any(|report| report.case_id == "real-docx"));
+    }
+
     #[test]
     fn cn_and_reverse_suites_read_corpus_artifacts() {
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));

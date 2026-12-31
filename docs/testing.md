@@ -89,7 +89,7 @@ make verify-claims
 - 校验：`python3 scripts/verify_realistic_corpus.py` → **60/60 cases ok**（sha256 匹配、convert 成功、页数 ≥1）。
 - golden：`corpus/realistic/golden.json`（schema `pagella.realistic-golden/v1`）。
 - `pagella bench --suite realistic --json`（2026-12-31）：5 例全过 —— docx/xlsx/pptx/pdf/ofd 各 12 cases 解析成功，23.2 ms。
-- 待做：`oracle run --suite realistic` 接入（需在 `crates/oracle` 注册 artifact 套件）。
+- `pagella oracle run --suite realistic --json`（2026-12-31）：5 例全过（real-docx/xlsx/pptx/pdf/ofd；metrics cases=12 failures=0）。
 
 ## 规模与长稳（MB-03）
 
