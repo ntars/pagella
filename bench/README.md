@@ -49,6 +49,7 @@ The report schema is `pagella.bench/v1`:
 | `ocr` | M5 | CER, OCR evaluation throughput, reading order, table spans, Markdown/GGUF fixtures |
 | `cn` | K-07 | Self-developed template OCR on 20 synthetic scanned pages (CER, pages/s) |
 | `interop` | N-02 | N×N round-trip exchange matrix (docx/pdf/pptx/epub/ofd): semantic + SSIM |
+| `scale` | MB-03 | in-process scale smoke: large PDF content stream, IR writers at size (pdf 100 pages, docx 2000 blocks, ofd 100 pages, epub 500 blocks, pptx 100 blocks) |
 
 ## Score table
 
@@ -94,5 +95,7 @@ the score diff on pull requests.
 | `cn` | OCR CER on 20 synthetic scanned pages | 0.0006 (≤ 0.03 gate), 2.80 pages/s | Apple M5 Max · aarch64-macos | 2026-12-27 |
 | `ocr` | real scanned pages (5 PDFs) + table cells + formula match | CER 0.0000 · cell_accuracy 1.00 · formula_match 1.00 · 8/8 cases | Apple M5 Max · aarch64-macos | 2026-12-27 |
 | `interop` | `pass_rate` | 1.00 (25/25 cells; docx/pdf/pptx/epub/ofd × 5, semantic_equal + ssim 1.0) | Apple M5 Max · aarch64-macos | 2026-12-28 |
+| `scale` | `pass_rate` | 1.00 (6/6 cases) | Apple M5 Max · aarch64-macos | 2026-12-31 |
+| `scale` | `duration_ms` | 38.69 ms | Apple M5 Max · aarch64-macos | 2026-12-31 |
 | `cn` | `clreq_baseline_20` | 20/20 self-rendered clreq baseline pages match (PNG SHA-256) | Apple M5 Max · aarch64-macos | 2026-12-28 |
 | `pdf-render` | `pass_rate` | 0.985 (66/67 cases; 1 expected: encrypted PDF requires password) | Apple M5 Max · aarch64-macos | 2026-12-28 |

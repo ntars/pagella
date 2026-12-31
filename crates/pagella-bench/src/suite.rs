@@ -73,6 +73,11 @@ pub const SUITES: &[Suite] = &[
         description: "N-02 round-trip exchange matrix (docx/pdf/pptx/epub/ofd): semantic + SSIM equality",
         run: interop,
     },
+    Suite {
+        name: "scale",
+        description: "MB-03 in-process scale smoke: IR writers at size and a large PDF content stream",
+        run: scale,
+    },
 ];
 
 /// Returns the registered suites.
@@ -953,6 +958,114 @@ fn cn() -> Vec<CaseResult> {
                 checked += 1;
             }
             Ok(Some(format!("clreq_samples={checked} baseline_match")))
+        }),
+    ]
+}
+
+fn scale() -> Vec<CaseResult> {
+    use pagella_ir::{Block, BlockKind, Document, Line, Page, Rect, Style};
+
+    fn simple_doc(pages: usize, blocks_per_page: usize, text: &str) -> Document {
+        let mut page_list = Vec::with_capacity(pages);
+        for _ in 0..pages {
+            let mut blocks = Vec::with_capacity(blocks_per_page);
+            for index in 0..blocks_per_page {
+                let y = 40.0 + (index as f64) * 14.0;
+                blocks.push(Block {
+                    bbox: Rect::new(36.0, y, 500.0, 12.0),
+                    kind: BlockKind::Text(text.to_owned()),
+                    lines: vec![Line {
+                        bbox: Rect::new(36.0, y, 500.0, 12.0),
+                        baseline: y + 10.0,
+                        glyphs: Vec::new(),
+                        text: text.to_owned(),
+                        style: Style {
+                            font_size: 10.0,
+                            ..Style::default()
+                        },
+                    }],
+                    reading_order: index as u32,
+                });
+            }
+            page_list.push(Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: (0..blocks_per_page as u32).collect(),
+            });
+        }
+        Document {
+            pages: page_list,
+            resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    vec![
+        run_case("scale.pdf_content_stream_1mb", || {
+            let mut content = String::new();
+            for _ in 0..20_000 {
+                content.push_str("BT /F1 12 Tf 10 100 Td (Scale) Tj ET\n");
+            }
+            let pdf = build_simple_pdf(&content);
+            let doc = pagella_pdf::Document::open(pdf).map_err(|e| e.to_string())?;
+            let pages = doc.pages().map_err(|e| e.to_string())?;
+            if pages.is_empty() {
+                return Err("no pages extracted".to_owned());
+            }
+            Ok(Some(format!("content_bytes={}", content.len())))
+        }),
+        run_case("scale.ir_pdf_100_pages", || {
+            let doc = simple_doc(100, 5, "Scale PDF page text");
+            let bytes = pagella_write::ir_to_pdf(&doc).map_err(|e| e.to_string())?;
+            if bytes.starts_with(b"%PDF-") && bytes.len() > 10_000 {
+                Ok(Some(format!("bytes={}", bytes.len())))
+            } else {
+                Err(format!("unexpected pdf size {}", bytes.len()))
+            }
+        }),
+        run_case("scale.ir_docx_2000_blocks", || {
+            let doc = simple_doc(1, 2000, "Scale DOCX block text");
+            let bytes = pagella_docx::write::ir_to_docx(&doc).map_err(|e| e.to_string())?;
+            let back = pagella_docx::docx_to_ir(&bytes).map_err(|e| e.to_string())?;
+            let blocks: usize = back.pages.iter().map(|page| page.blocks.len()).sum();
+            if blocks >= 1900 {
+                Ok(Some(format!(
+                    "bytes={bytes_len} blocks={blocks}",
+                    bytes_len = bytes.len()
+                )))
+            } else {
+                Err(format!("round-trip lost blocks: {blocks}"))
+            }
+        }),
+        run_case("scale.ir_ofd_100_pages", || {
+            let doc = simple_doc(100, 3, "Scale OFD page text");
+            let bytes = pagella_ofd::ir_to_ofd(&doc).map_err(|e| e.to_string())?;
+            if bytes.len() > 1_000 {
+                Ok(Some(format!("bytes={}", bytes.len())))
+            } else {
+                Err(format!("unexpected ofd size {}", bytes.len()))
+            }
+        }),
+        run_case("scale.ir_epub_500_blocks", || {
+            let doc = simple_doc(1, 500, "Scale EPUB block text");
+            let bytes = pagella_epub::ir_to_epub(&doc).map_err(|e| e.to_string())?;
+            if bytes.len() > 1_000 {
+                Ok(Some(format!("bytes={}", bytes.len())))
+            } else {
+                Err(format!("unexpected epub size {}", bytes.len()))
+            }
+        }),
+        run_case("scale.ir_pptx_100_blocks", || {
+            let doc = simple_doc(1, 100, "Scale PPTX block text");
+            let bytes = pagella_pptx::ir_to_pptx(&doc).map_err(|e| e.to_string())?;
+            if bytes.len() > 1_000 {
+                Ok(Some(format!("bytes={}", bytes.len())))
+            } else {
+                Err(format!("unexpected pptx size {}", bytes.len()))
+            }
         }),
     ]
 }
