@@ -55,6 +55,14 @@ Version rules for this repository:
 
 ### Fixed
 
+- DOCX multi-section pagination and complex fields: `docx_to_ir` now splits
+  body content into one IR page per `w:sectPr` section using each section's
+  `w:pgSz` dimensions (portrait/landscape), and the PDF writer uses the
+  `docx-sections` annotation's `pg_mar` values as per-page layout margins,
+  replaces `{{FN/EN/CM}}`/`{{FLD:...}}` placeholders as before, and expands
+  `{{PAGE}}`/`{{NUMPAGES}}` to the current page number and total page count.
+  Complex fields (`w:fldChar`/`w:instrText` TOC/REF/HYPERLINK) are recognized
+  as `{{FLD:...}}` tokens and round-trip through `w:fldSimple`.
 - DOCX placeholder rendering and page setup: `pagella_ir::render_text_placeholders`
   now strips `{{FN/EN/CM:<id>}}` citation markers and expands
   `{{FLD:<kind>|<instr>|<display>}}` tokens to display text in the PDF, PPTX,

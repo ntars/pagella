@@ -486,13 +486,84 @@ fn sanitize_dimension(value: f64, fallback: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PageMargins {
+    top: f64,
+    right: f64,
+    bottom: f64,
+    left: f64,
+}
+
+impl Default for PageMargins {
+    fn default() -> Self {
+        Self {
+            top: 72.0,
+            right: 72.0,
+            bottom: 72.0,
+            left: 72.0,
+        }
+    }
+}
+
+fn page_margins(document: &IrDocument) -> Vec<PageMargins> {
+    let Some(annotation) = document
+        .annotations
+        .iter()
+        .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&annotation.contents) else {
+        return Vec::new();
+    };
+    let Some(sections) = value.as_array() else {
+        return Vec::new();
+    };
+    sections
+        .iter()
+        .map(|section| {
+            let mut margins = PageMargins::default();
+            if let Some(attributes) = section.get("pg_mar").and_then(serde_json::Value::as_array) {
+                for attribute in attributes {
+                    let Some(pair) = attribute.as_array() else {
+                        continue;
+                    };
+                    let key = pair
+                        .first()
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let key = key.strip_prefix("w:").unwrap_or(key);
+                    let value = pair
+                        .get(1)
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .unwrap_or(0.0)
+                        / 20.0;
+                    if !(value.is_finite() && value > 0.0) {
+                        continue;
+                    }
+                    match key {
+                        "top" => margins.top = value,
+                        "right" => margins.right = value,
+                        "bottom" => margins.bottom = value,
+                        "left" => margins.left = value,
+                        _ => {}
+                    }
+                }
+            }
+            margins
+        })
+        .collect()
+}
+
 fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -> Vec<LayoutPage> {
     let mut pages = Vec::new();
-    for source_page in &document.pages {
+    let margins = page_margins(document);
+    for (page_index, source_page) in document.pages.iter().enumerate() {
         let width = sanitize_dimension(source_page.width, 595.0);
         let height = sanitize_dimension(source_page.height, 842.0);
-        let margin = 72.0;
-        let max_width = (width - margin * 2.0).max(40.0);
+        let margin = margins.get(page_index).copied().unwrap_or_default();
+        let max_width = (width - margin.left - margin.right).max(40.0);
         let mut current = LayoutPage {
             width,
             height,
@@ -500,7 +571,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
             images: Vec::new(),
             formulas: Vec::new(),
         };
-        let mut cursor_y = margin;
+        let mut cursor_y = margin.top;
         for block in &source_page.blocks {
             if let BlockKind::Image {
                 resource: Some(resource),
@@ -510,7 +581,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 if let Some(index) = image_indices.get(&resource.name) {
                     let image_width = sanitize_dimension(block.bbox.width, 120.0).min(max_width);
                     let image_height = sanitize_dimension(block.bbox.height, 80.0);
-                    if cursor_y + image_height > height - margin
+                    if cursor_y + image_height > height - margin.bottom
                         && (!current.lines.is_empty()
                             || !current.images.is_empty()
                             || !current.formulas.is_empty())
@@ -523,11 +594,11 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                             images: Vec::new(),
                             formulas: Vec::new(),
                         };
-                        cursor_y = margin;
+                        cursor_y = margin.top;
                     }
                     current.images.push(LayoutImage {
                         index: *index,
-                        x: margin,
+                        x: margin.left,
                         y: cursor_y,
                         width: image_width,
                         height: image_height,
@@ -544,9 +615,9 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 .or_else(|| parse_latex(&formula.text).ok())
                 .unwrap_or_else(|| MathNode::Text(formula.text.clone()));
                 let font_size = 12.0;
-                let layout = layout_math(&parsed, margin, 0.0, font_size);
+                let layout = layout_math(&parsed, margin.left, 0.0, font_size);
                 let total_height = layout.height + layout.depth;
-                if cursor_y + total_height > height - margin
+                if cursor_y + total_height > height - margin.bottom
                     && (!current.lines.is_empty()
                         || !current.images.is_empty()
                         || !current.formulas.is_empty())
@@ -559,10 +630,10 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                         images: Vec::new(),
                         formulas: Vec::new(),
                     };
-                    cursor_y = margin;
+                    cursor_y = margin.top;
                 }
                 let baseline = cursor_y + layout.height.max(font_size * 0.8);
-                let placed = layout_math(&parsed, margin, baseline, font_size);
+                let placed = layout_math(&parsed, margin.left, baseline, font_size);
                 current.formulas.extend(placed.ops);
                 cursor_y += total_height + 12.0;
             }
@@ -585,7 +656,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     let step = inline_formula_line_metrics(wrapped_text, font_size, line_height)
                         .map(|metrics| metrics.line_height.max(base_step))
                         .unwrap_or(base_step);
-                    if cursor_y + step > height - margin && !current.lines.is_empty() {
+                    if cursor_y + step > height - margin.bottom && !current.lines.is_empty() {
                         pages.push(current);
                         current = LayoutPage {
                             width,
@@ -594,7 +665,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                             images: Vec::new(),
                             formulas: Vec::new(),
                         };
-                        cursor_y = margin;
+                        cursor_y = margin.top;
                     }
                     let first_indent = if index == 0 {
                         if style.text_indent.is_finite() {
@@ -609,12 +680,12 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     let usable = (max_width - first_indent).max(0.0);
                     let x = match style.text_align {
                         TextAlign::Center => {
-                            margin + first_indent + (usable - visible_width).max(0.0) / 2.0
+                            margin.left + first_indent + (usable - visible_width).max(0.0) / 2.0
                         }
                         TextAlign::Right => {
-                            margin + first_indent + (usable - visible_width).max(0.0)
+                            margin.left + first_indent + (usable - visible_width).max(0.0)
                         }
-                        TextAlign::Left | TextAlign::Justify => margin + first_indent,
+                        TextAlign::Left | TextAlign::Justify => margin.left + first_indent,
                     };
                     current.lines.push(build_layout_line(
                         wrapped_text,
@@ -633,6 +704,17 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
             || pages.is_empty()
         {
             pages.push(current);
+        }
+    }
+    let total_pages = pages.len();
+    for (index, page) in pages.iter_mut().enumerate() {
+        for line in &mut page.lines {
+            if line.text.contains("{{PAGE}}") || line.text.contains("{{NUMPAGES}}") {
+                line.text = line
+                    .text
+                    .replace("{{PAGE}}", &(index + 1).to_string())
+                    .replace("{{NUMPAGES}}", &total_pages.to_string());
+            }
         }
     }
     pages

@@ -310,11 +310,37 @@ fn field_token(kind: &str, instr: &str, display: &str) -> String {
     )
 }
 
+fn ancestor_run<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    node.ancestors().find(|ancestor| {
+        ancestor.is_element() && ancestor.tag_name().name() == "r" && is_wordprocessingml(*ancestor)
+    })
+}
+
 fn descendant_text(node: roxmltree::Node<'_, '_>) -> String {
     node.descendants()
         .filter(|descendant| descendant.is_element() && descendant.tag_name().name() == "t")
         .filter_map(|text_node| text_node.text())
         .collect()
+}
+
+fn attribute_points(attributes: &[(String, String)], name: &str) -> Option<f64> {
+    attributes
+        .iter()
+        .find(|(key, _)| key.strip_prefix("w:").unwrap_or(key) == name)
+        .and_then(|(_, value)| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value / 20.0)
+}
+
+fn section_page_size(section: &DocxSection) -> (f64, f64) {
+    let width = attribute_points(&section.pg_sz, "w");
+    let height = attribute_points(&section.pg_sz, "h");
+    match (width, height) {
+        (Some(width), Some(height)) => (width.round(), height.round()),
+        _ => (595.0, 842.0),
+    }
 }
 
 fn element_attributes(node: roxmltree::Node<'_, '_>) -> Vec<(String, String)> {
@@ -1277,6 +1303,59 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 ));
             }
         }
+        let mut active_field: Option<(usize, String, String, Option<&'static str>, bool)> = None;
+        for descendant in node
+            .descendants()
+            .filter(|descendant| descendant.is_element() && is_wordprocessingml(*descendant))
+        {
+            match descendant.tag_name().name() {
+                "fldChar" => match attr_value(descendant, "fldCharType").as_deref() {
+                    Some("begin") => {
+                        let start = ancestor_run(descendant)
+                            .map_or(descendant.range().start, |run| run.range().start);
+                        active_field = Some((start, String::new(), String::new(), None, false));
+                    }
+                    Some("separate") => {
+                        if let Some(state) = &mut active_field {
+                            state.4 = true;
+                        }
+                    }
+                    Some("end") => {
+                        if let Some((start, instr, display, kind, _in_result)) = active_field.take()
+                            && let Some(kind) = kind
+                        {
+                            let end = ancestor_run(descendant).map_or(start, |run| run.range().end);
+                            field_nodes.push((
+                                start,
+                                end,
+                                field_token(kind, instr.trim(), &display),
+                            ));
+                        }
+                    }
+                    _ => {}
+                },
+                "instrText" => {
+                    if let Some(state) = &mut active_field
+                        && let Some(text) = descendant.text()
+                    {
+                        state.1.push_str(text);
+                        if state.3.is_none() {
+                            state.3 = field_kind_for(&state.1);
+                        }
+                    }
+                }
+                "t" => {
+                    if let Some(state) = &mut active_field
+                        && state.3.is_some()
+                        && state.4
+                        && let Some(text) = descendant.text()
+                    {
+                        state.2.push_str(text);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut keyed_runs: Vec<(usize, String, RunProps)> = node
             .descendants()
             .filter(|descendant| {
@@ -1810,15 +1889,62 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         }
         cursor_y += font_size * 1.2;
     }
-    let reading_order = (0..blocks.len() as u32).collect();
+    let total_blocks = blocks.len();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    if sections.is_empty() {
+        ranges.push((0, total_blocks));
+    } else {
+        let mut start = 0usize;
+        for (index, section) in sections.iter().enumerate() {
+            let end = if index + 1 == sections.len() {
+                total_blocks
+            } else {
+                section
+                    .break_after_block
+                    .unwrap_or(start)
+                    .min(total_blocks)
+                    .max(start)
+            };
+            ranges.push((start, end));
+            start = end;
+        }
+    }
+    for annotation in &mut annotations {
+        if let Some(block_index) = annotation.block {
+            let index = block_index as usize;
+            if let Some((page_index, (start, _))) = ranges
+                .iter()
+                .enumerate()
+                .find(|(_, (start, end))| index >= *start && index < *end)
+            {
+                annotation.page = page_index;
+                annotation.block = Some((index - *start) as u32);
+            }
+        }
+    }
+    let mut remaining = blocks;
+    let mut pages = Vec::with_capacity(ranges.len());
+    for (page_index, (start, end)) in ranges.iter().enumerate() {
+        let take = end.saturating_sub(*start).min(remaining.len());
+        let mut page_blocks: Vec<Block> = remaining.drain(..take).collect();
+        for (local_index, block) in page_blocks.iter_mut().enumerate() {
+            block.reading_order = local_index as u32;
+        }
+        let (width, height) = sections
+            .get(page_index)
+            .map(section_page_size)
+            .unwrap_or((595.0, 842.0));
+        let reading_order = (0..page_blocks.len() as u32).collect();
+        pages.push(Page {
+            width,
+            height,
+            blocks: page_blocks,
+            reading_order,
+        });
+    }
     Ok((
         IrDocument {
-            pages: vec![Page {
-                width: 595.0,
-                height: 842.0,
-                blocks,
-                reading_order,
-            }],
+            pages,
             resources,
             annotations,
             source_format: pagella_ir::source::SourceFormat::Docx,
@@ -2006,7 +2132,7 @@ pub(crate) fn crafted_aux_docx() -> Vec<u8> {
     use std::io::Write as _;
     let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
     let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink><w:r><w:t> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Ref456 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Section 1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
     let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/doc" TargetMode="External"/></Relationships>"#;
     let header = |text: &str| {
         format!(
@@ -2025,7 +2151,10 @@ pub(crate) fn crafted_aux_docx() -> Vec<u8> {
         ("_rels/.rels", root_rels.to_owned()),
         ("word/document.xml", document.to_owned()),
         ("word/_rels/document.xml.rels", rels.to_owned()),
-        ("word/header1.xml", header("Default Header")),
+        (
+            "word/header1.xml",
+            header("Default Header Page {{PAGE}} of {{NUMPAGES}}"),
+        ),
         ("word/header2.xml", header("First Header")),
         ("word/footer1.xml", footer("Default Footer")),
         ("word/footer2.xml", footer("First Footer")),
@@ -2782,9 +2911,19 @@ mod tests {
     fn extracts_reference_anchors_aux_info_and_sections() {
         let bytes = crafted_aux_docx();
         let ir = docx_to_ir(&bytes).expect("crafted docx");
-        let body_text: String = ir.pages[0]
-            .blocks
+        assert_eq!(
+            ir.pages.len(),
+            2,
+            "two sections should produce two IR pages"
+        );
+        assert_eq!(ir.pages[0].width, 595.0);
+        assert_eq!(ir.pages[0].height, 842.0);
+        assert_eq!(ir.pages[1].width, 842.0);
+        assert_eq!(ir.pages[1].height, 595.0);
+        let body_text: String = ir
+            .pages
             .iter()
+            .flat_map(|page| page.blocks.iter())
             .filter_map(|block| match &block.kind {
                 BlockKind::Text(text) => Some(text.as_str()),
                 _ => None,
@@ -2868,6 +3007,10 @@ mod tests {
         assert!(
             body_text.contains(r#"{{FLD:HYPERLINK|HYPERLINK "https://example.com/doc"|Example}}"#),
             "hyperlink field token: {body_text}"
+        );
+        assert!(
+            body_text.contains(r#"{{FLD:REF|REF _Ref456 \h|Section 1}}"#),
+            "complex REF field token: {body_text}"
         );
         assert!(
             sections.contents.contains("16838"),

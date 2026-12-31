@@ -5029,7 +5029,7 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
     let source = {
         let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
         let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink><w:r><w:t> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Ref456 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Section 1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
         let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/doc" TargetMode="External"/></Relationships>"#;
         let header = |text: &str| {
             format!(
@@ -5048,7 +5048,10 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
             ("_rels/.rels", root_rels.to_owned()),
             ("word/document.xml", document.to_owned()),
             ("word/_rels/document.xml.rels", rels.to_owned()),
-            ("word/header1.xml", header("Default Header")),
+            (
+                "word/header1.xml",
+                header("Default Header Page {{PAGE}} of {{NUMPAGES}}"),
+            ),
             ("word/header2.xml", header("First Header")),
             ("word/footer1.xml", footer("Default Footer")),
             ("word/footer2.xml", footer("First Footer")),
@@ -5124,6 +5127,10 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
         document.contains(r#"<w:fldSimple w:instr="REF _Ref123 \h">"#),
         "{document}"
     );
+    assert!(
+        document.contains(r#"<w:fldSimple w:instr="REF _Ref456 \h">"#),
+        "{document}"
+    );
     let mut comments = String::new();
     archive
         .by_name("word/comments.xml")
@@ -5144,6 +5151,39 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
         "stderr: {}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let pdf_bytes = std::fs::read(&pdf).expect("read pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    let mut boxes: Vec<(f64, f64)> = Vec::new();
+    let mut rest = pdf_text.as_ref();
+    while let Some(pos) = rest.find("/MediaBox [0 0 ") {
+        rest = &rest[pos + "/MediaBox [0 0 ".len()..];
+        let Some(end) = rest.find(']') else {
+            break;
+        };
+        let values: Vec<f64> = rest[..end]
+            .split_whitespace()
+            .filter_map(|part| part.parse::<f64>().ok())
+            .collect();
+        if values.len() == 2 {
+            boxes.push((values[0], values[1]));
+        }
+        rest = &rest[end..];
+    }
+    assert!(
+        boxes.len() >= 2,
+        "expected at least two PDF pages, got {boxes:?}"
+    );
+    assert!(
+        (boxes[0].0 - 595.3).abs() <= 1.0 && (boxes[0].1 - 841.9).abs() <= 1.0,
+        "portrait section MediaBox: {boxes:?}"
+    );
+    assert!(
+        boxes
+            .iter()
+            .any(|(w, h)| (*w - 841.9).abs() <= 1.0 && (*h - 595.3).abs() <= 1.0),
+        "landscape section MediaBox missing: {boxes:?}"
+    );
+    let total_pages = boxes.len();
     let text = pagella(&["text", pdf.to_str().expect("pdf")]);
     let plain: String = stdout(&text)
         .chars()
@@ -5159,13 +5199,22 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
         "TableofContents",
         "Figure1",
         "Example",
+        "Section1",
+        &format!("Page{total_pages}of{total_pages}"),
     ] {
         assert!(
             plain.contains(needle),
             "missing {needle} in pdf text: {plain}"
         );
     }
-    for literal in ["{{FN:", "{{EN:", "{{CM:", "{{FLD:"] {
+    for literal in [
+        "{{FN:",
+        "{{EN:",
+        "{{CM:",
+        "{{FLD:",
+        "{{PAGE}}",
+        "{{NUMPAGES}}",
+    ] {
         assert!(
             !plain.contains(literal),
             "placeholder literal {literal} leaked into pdf text: {plain}"

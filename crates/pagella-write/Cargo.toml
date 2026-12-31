@@ -21,9 +21,9 @@ sha2.workspace = true
 pagella-gm.workspace = true
 pagella-tsa.workspace = true
 p256.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 rand.workspace = true
 pagella-render.workspace = true
 miniz_oxide.workspace = true
-serde_json.workspace = true
