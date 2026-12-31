@@ -2,7 +2,7 @@
 
 ## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**64 个 `test result: ok` 块，882 tests，0 失败**（2026-12-31 实测）。
+`cargo test --workspace`：**64 个 `test result: ok` 块，885 tests，0 失败**（2026-12-31 实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
@@ -46,7 +46,7 @@ cargo llvm-cov --workspace --lcov --output-path lcov.info --fail-under-lines 60
 - 本地无 `cargo-llvm-cov` 时以 `cargo test --workspace` 全绿作为最低门禁。
 - 红探针：人为删除某 crate 的测试 → 覆盖率低于门槛时 CI 失败。
 - **2026-12-31 实测**（`bash scripts/coverage_gate.sh`，cargo llvm-cov 表格）：
-  **区域 84.76%（71212 中 10850 未覆盖）、函数执行 77.96%（5314 中 1171 未执行）、行 84.95%（56726 中 8536 未覆盖）**。
+  **区域 84.62%（71803 中 11045 未覆盖）、函数执行 77.62%（5352 中 1198 未执行）、行 84.78%（57159 中 8701 未覆盖）**。
 
 ## 语料回归
 
