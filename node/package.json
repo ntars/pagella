@@ -1,0 +1,8 @@
+{
+  "name": "pagella-node",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Node (N-API) binding for the pagella C ABI",
+  "main": "index.js",
+  "license": "MIT"
+}

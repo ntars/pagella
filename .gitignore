@@ -21,3 +21,5 @@ examples/wasm/pkg/
 
 __pycache__/
 *.pyc
+
+node/pagella.node

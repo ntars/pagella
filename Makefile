@@ -1,4 +1,4 @@
-.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims release-check ci scale stress capi-smoke
+.PHONY: fmt lint test bench deny verify-corpus check-wasm fuzz-build cleanroom goal-gate verify-claims release-check ci scale stress capi-smoke go-smoke node-smoke
 
 fmt:
 	cargo fmt --all -- --check
@@ -50,5 +50,11 @@ stress:
 
 capi-smoke:
 	bash scripts/capi_smoke.sh
+
+go-smoke:
+	bash scripts/go_smoke.sh
+
+node-smoke:
+	bash scripts/node_smoke.sh
 
 ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims

@@ -70,6 +70,8 @@ make verify-claims
 - `bash scripts/test_install.sh`：`install.sh` 的安装流 / `--verify` / `--verify-sig`（openssl 签名）/ SHA256SUMS 与 .sig 篡改 / 缺失条目 / 未知选项 共 9 条断言（R-01 + MB-07，file:// mock release）。
 - `bash scripts/reproducible.sh`：两次独立 release 构建的 SHA-256 比对（2026-12-31：同 hash，见 `docs/reproducible.md`）。
 - `bash scripts/capi_smoke.sh`（`make capi-smoke`）：编译 `examples/embed/capi_smoke.c` 链接 `libpagella_capi`，验证 version/text/render/错误路径。
+- `bash scripts/go_smoke.sh`（`make go-smoke`）：`go test ./...`（cgo 绑定 version/text/render/convert）。
+- `bash scripts/node_smoke.sh`（`make node-smoke`）：cc 构建 N-API addon 并跑 `node/smoke.js`。
 - `bash scripts/lint_packaging.sh`：packaging 元数据（homebrew/scoop/debian/rpm/aur）+ Dockerfile + docs/install.md 版本/资产名/sha256 格式校验。
 - `bash scripts/test_packaging.sh`：lint + offline tarball 解包运行 + pagella-up（mock list-remote/install/current/list）共 6 断言。
 - `python3 scripts/verify_examples.py`：跑 `examples/workflows/*.sh`（≥20 个，当前 25 个），全过退出 0。

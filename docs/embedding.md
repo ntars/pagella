@@ -69,8 +69,9 @@ bash scripts/verify_oracle_kit.sh
 | --- | --- | --- |
 | C ABI | 已完成（`crates/pagella-capi`：cdylib/staticlib） | `include/pagella.h`；`pagella_version` / `pagella_text` / `pagella_render` / `pagella_convert` / `pagella_free` |
 | Python（ctypes） | 已完成 | `python/pagella/__init__.py`（`version` / `text` / `render` / `convert`） |
-| Go（cgo） | 待做 | — |
-| Node（N-API / WASM npm） | 待做 | — |
+| Go（cgo） | 已完成 | `go/pagella/pagella.go`（`Version` / `Text` / `Render` / `Convert`）；`bash scripts/go_smoke.sh` |
+| Node（N-API） | 已完成 | `node/index.js` + `node/pagella.c`（`version` / `text` / `render` / `convert`）；`bash scripts/node_smoke.sh` |
+| WASM npm 包 | 待做 | — |
 
 ```sh
 # C smoke
