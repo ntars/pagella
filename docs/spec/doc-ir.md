@@ -18,6 +18,7 @@
 
 - `SourceFormat`（`crates/pagella-ir/src/source.rs`）：`Unknown|Docx|Xlsx|Pptx|Pdf|Ofd|Epub|Caj|Kdh|Wps|Et|Dps|Uof|Md|Html|Txt|Json`，提供 `label()` 与 `from_extension()`。
 - `LossRecord` / `ConversionLoss`：每次转换中丢失或近似的语义（如 `images_omitted`、`font_subset`）按 `kind`/`path`/`message` 记录，使 `pagella interop --matrix` 的语义等价判定可审计。
+- XLSX 元数据标记（可选，向后兼容）：`Annotation { kind: Other, alt: Some("xlsx-meta:<sheet>"), page: Some(first_page), contents: json }` 保存 `xl/styles.xml` 数字格式、公式文本/缓存值、冻结窗格 `<pane>` 属性、行高与显式 `<rowBreaks>`；无标记的旧 IR 仍按纯值写出。
 - DOCX 辅助部件来源标记（可选，向后兼容）：`Annotation { kind: Other, alt: Some("docx-aux:<part>"), block: Some(block_index), contents: text }` 指向页内 `Text` 块；writer 按 `<part>` 回写 `word/header*.xml`/`footer*.xml`/`footnotes.xml`/`endnotes.xml`/`comments.xml` 及 rels/`sectPr` 引用，无标记的旧 IR 仍按正文输出。辅助文本中的 `{{PAGE}}`/`{{NUMPAGES}}` 占位标记读写为 `w:fldSimple` PAGE/NUMPAGES 域。
 
 ## 读写合同

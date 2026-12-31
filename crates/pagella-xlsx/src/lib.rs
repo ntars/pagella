@@ -8,7 +8,8 @@
 #![forbid(unsafe_code)]
 
 use pagella_ir::{
-    Block, BlockKind, Document as IrDocument, Line, Page, Rect, Style, source::SourceFormat,
+    Annotation, AnnotationKind, Block, BlockKind, Document as IrDocument, Line, Page, Rect, Style,
+    source::SourceFormat,
 };
 use roxmltree::Document;
 use std::collections::BTreeMap;
@@ -69,8 +70,26 @@ fn read_part(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Stri
     String::from_utf8(bytes).map_err(|error| XlsxError::Encoding(error.to_string()))
 }
 
+/// Convert a zero-based column index into spreadsheet letters.
+pub(crate) fn column_letters(mut col: usize) -> String {
+    let mut out = String::new();
+    loop {
+        out.insert(0, (b'A' + (col % 26) as u8) as char);
+        if col < 26 {
+            break;
+        }
+        col = col / 26 - 1;
+    }
+    out
+}
+
+/// Format a zero-based cell position as `A1`-style reference.
+pub(crate) fn cell_reference(row: usize, col: usize) -> String {
+    format!("{}{}", column_letters(col), row + 1)
+}
+
 /// Parse cell reference (e.g. "A1", "BC23") into (column_index, row_index).
-fn parse_cell_ref(ref_text: &str) -> Option<(usize, usize)> {
+pub(crate) fn parse_cell_ref(ref_text: &str) -> Option<(usize, usize)> {
     let mut col = 0usize;
     let mut row_start = 0usize;
     for (i, ch) in ref_text.chars().enumerate() {
@@ -270,7 +289,13 @@ fn builtin_number_format(id: u32) -> Option<&'static str> {
     })
 }
 
-fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<NumberFormat> {
+#[derive(Debug, Clone)]
+struct StyleFormat {
+    parsed: NumberFormat,
+    code: String,
+}
+
+fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<StyleFormat> {
     let Ok(xml) = read_part(archive, "xl/styles.xml") else {
         return Vec::new();
     };
@@ -310,8 +335,12 @@ fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<NumberForm
             .get(&num_fmt_id)
             .map(String::as_str)
             .or_else(|| builtin_number_format(num_fmt_id))
-            .unwrap_or("General");
-        formats.push(parse_number_format(code));
+            .unwrap_or("General")
+            .to_owned();
+        formats.push(StyleFormat {
+            parsed: parse_number_format(&code),
+            code,
+        });
     }
     formats
 }
@@ -394,6 +423,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
     }
 
     let mut pages: Vec<Page> = Vec::new();
+    let mut annotations: Vec<Annotation> = Vec::new();
 
     for (sheet_index, sheet_name) in sheet_names.iter().enumerate() {
         // Find the sheet's part path via workbook.xml relationships.
@@ -411,6 +441,14 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         };
         let sheet_doc =
             Document::parse(&sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
+        let freeze = sheet_doc
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "pane")
+            .map(|pane| {
+                pane.attributes()
+                    .map(|attribute| (attribute.name().to_owned(), attribute.value().to_owned()))
+                    .collect::<Vec<_>>()
+            });
 
         // Parse column widths.
         let mut col_widths: BTreeMap<usize, f64> = BTreeMap::new();
@@ -446,6 +484,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         let mut raw_numbers: BTreeMap<(usize, usize), String> = BTreeMap::new();
         let mut shared_masters: BTreeMap<String, ((usize, usize), String)> = BTreeMap::new();
         let mut shared_dependents: Vec<((usize, usize), String)> = Vec::new();
+        let mut cell_styles: BTreeMap<(usize, usize), (String, NumberFormat, Option<String>)> =
+            BTreeMap::new();
+        let mut row_heights: BTreeMap<usize, String> = BTreeMap::new();
         let mut max_row = 0;
         let mut max_col = 0;
         for row in sheet_doc
@@ -458,6 +499,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 .unwrap_or(1)
                 - 1;
             max_row = max_row.max(r + 1);
+            if let Some(height) = row.attribute("ht") {
+                row_heights.insert(r, height.to_owned());
+            }
             for cell in row
                 .descendants()
                 .filter(|node| node.is_element() && node.tag_name().name() == "c")
@@ -492,11 +536,38 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                         shared_dependents.push(((row_idx, col), si.to_owned()));
                     }
                 }
+                let raw_value_text = cell
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == "v")
+                    .and_then(|node| node.text())
+                    .unwrap_or("");
+                if let Some(style) = style_formats.get(style_index)
+                    && style.code != "General"
+                {
+                    let raw_numeric = if (cell_type == "n" || cell_type.is_empty())
+                        && raw_value_text.trim().parse::<f64>().is_ok()
+                    {
+                        Some(raw_value_text.trim().to_owned())
+                    } else {
+                        None
+                    };
+                    cell_styles.insert(
+                        (row_idx, col),
+                        (style.code.clone(), style.parsed, raw_numeric),
+                    );
+                }
                 let value = match cell_type {
-                    "inlineStr" | "str" => cell
+                    "inlineStr" => cell
                         .descendants()
                         .find(|node| node.is_element() && node.tag_name().name() == "t")
                         .and_then(|node| node.text())
+                        .unwrap_or("")
+                        .to_owned(),
+                    "str" => cell
+                        .descendants()
+                        .find(|node| node.is_element() && node.tag_name().name() == "t")
+                        .and_then(|node| node.text())
+                        .or(Some(raw_value_text))
                         .unwrap_or("")
                         .to_owned(),
                     "s" => cell
@@ -507,12 +578,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                         .and_then(|index| shared_strings.get(index).cloned())
                         .unwrap_or_default(),
                     _ => {
-                        let raw = cell
-                            .descendants()
-                            .find(|node| node.is_element() && node.tag_name().name() == "v")
-                            .and_then(|node| node.text())
-                            .unwrap_or("")
-                            .to_owned();
+                        let raw = raw_value_text.to_owned();
                         let is_numeric = cell_type == "n" || cell_type.is_empty();
                         if is_numeric && raw.trim().parse::<f64>().is_ok() {
                             raw_numbers.insert((row_idx, col), raw.trim().to_owned());
@@ -521,7 +587,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                             && let Some(fmt) = style_formats.get(style_index)
                             && !raw.trim().is_empty()
                         {
-                            format_number(&raw, fmt)
+                            format_number(&raw, &fmt.parsed)
                         } else {
                             raw
                         }
@@ -543,6 +609,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         // Evaluate formula cells; both numeric and text/error results are kept,
         // and raw numeric values feed formulas even when display formatting
         // (thousands separators/percent) changes the grid text.
+        let mut evaluated_raw: BTreeMap<(usize, usize), String> = BTreeMap::new();
         if !formulas.is_empty() {
             let mut formula_values = grid.clone();
             for (pos, raw) in &raw_numbers {
@@ -555,7 +622,21 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             let mut evaluated: Vec<((usize, usize), String)> = Vec::new();
             for (pos, formula_text) in &formulas {
                 match formula::evaluate_value(formula_text, &context) {
-                    Ok(value) => evaluated.push((*pos, value.to_cell_string())),
+                    Ok(value) => {
+                        let raw = value.to_cell_string();
+                        evaluated_raw.insert(*pos, raw.clone());
+                        let display = cell_styles
+                            .get(pos)
+                            .map(|(_, parsed, _)| {
+                                if raw.trim().parse::<f64>().is_ok() {
+                                    format_number(&raw, parsed)
+                                } else {
+                                    raw.clone()
+                                }
+                            })
+                            .unwrap_or_else(|| raw.clone());
+                        evaluated.push((*pos, display));
+                    }
                     Err(formula::FormulaError::Circular) => {
                         if grid.get(pos).is_none_or(|cached| cached.is_empty()) {
                             evaluated.push((*pos, "#REF!".to_owned()));
@@ -570,6 +651,28 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             }
             for (pos, value) in evaluated {
                 grid.insert(pos, value);
+            }
+        }
+
+        let mut meta_cells: BTreeMap<(usize, usize), meta::CellMeta> = BTreeMap::new();
+        for (pos, (code, _, raw_numeric)) in &cell_styles {
+            let entry = meta_cells.entry(*pos).or_default();
+            entry.format = Some(code.clone());
+            if let Some(raw) = raw_numeric {
+                entry.raw = Some(raw.clone());
+            }
+        }
+        for (pos, formula) in &formulas {
+            let entry = meta_cells.entry(*pos).or_default();
+            entry.formula = Some(formula.clone());
+            if let Some(raw) = evaluated_raw.get(pos) {
+                entry.raw = Some(raw.clone());
+            } else if entry.raw.is_none() {
+                entry.raw = raw_numbers
+                    .get(pos)
+                    .cloned()
+                    .or_else(|| grid.get(pos).cloned())
+                    .filter(|value| !value.is_empty());
             }
         }
 
@@ -618,6 +721,13 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             .filter_map(|node| node.attribute("id").and_then(|v| v.parse::<usize>().ok()))
             .collect();
         breaks.sort_unstable();
+        let sheet_meta = meta::SheetMeta {
+            freeze,
+            row_breaks: breaks.clone(),
+            row_heights,
+            cells: meta_cells,
+        };
+        let sheet_has_meta = !sheet_meta.is_empty();
         // The XML DOM is no longer needed; release it before building rows.
         drop(sheet_doc);
 
@@ -663,6 +773,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         if table_rows.is_empty() {
             chunk_starts = vec![0];
         }
+        let first_page_index = pages.len();
         for chunk_index in 0..chunk_starts.len() {
             let start = chunk_starts[chunk_index];
             let end = chunk_starts
@@ -744,18 +855,30 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 reading_order: (0..reading_order).collect(),
             });
         }
+        if sheet_has_meta {
+            annotations.push(Annotation {
+                page: first_page_index,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: sheet_meta.to_json(),
+                alt: Some(format!("{}{}", meta::META_PREFIX, sheet_name)),
+                block: None,
+                resource: None,
+            });
+        }
     }
 
     Ok(IrDocument {
         pages,
         resources: Vec::new(),
-        annotations: Vec::new(),
+        annotations,
         source_format: SourceFormat::Xlsx,
         losses: pagella_ir::source::ConversionLoss::default(),
     })
 }
 
 pub mod formula;
+mod meta;
 pub mod write;
 
 #[cfg(test)]
@@ -1064,5 +1187,120 @@ mod pagination_and_format_tests {
         assert!(joined.contains("3\t6\t6\t#DIV/0!\tx"), "row 1: {joined}");
         assert!(joined.contains("5\t10\t6"), "row 2: {joined}");
         assert!(joined.contains("7\t14\t6"), "row 3: {joined}");
+    }
+}
+
+#[cfg(test)]
+mod write_roundtrip_tests {
+    use super::*;
+
+    fn styled_formula_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/styles.xml", options).unwrap();
+            zip.write_all(
+                br##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="0.00%"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/></cellXfs></styleSheet>"##,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br##"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="17.5"/></cols><sheetData><row r="1"><c r="A1" s="1"><v>1234.567</v></c><c r="B1" s="2"><v>0.125</v></c><c r="C1" s="2"><f>SUM(B1:B2)</f><v>0</v></c></row><row r="2" ht="24" customHeight="1"><c r="A2"><v>10</v></c><c r="B2" s="2"><v>0.25</v></c><c r="C2" s="2"><f>B1+B2</f><v>0</v></c></row><row r="3"><c r="A3"><v>30</v></c><c r="B3"><v>3</v></c><c r="C3"><f>A2+A3</f><v>0</v></c></row></sheetData><rowBreaks count="1" manualBreakCount="1"><brk id="2" max="16383" man="1"/></rowBreaks></worksheet>"##,
+            )
+            .unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn round_trips_formula_styles_freeze_and_row_breaks() {
+        let source = styled_formula_xlsx();
+        let first = xlsx_to_ir(&source).expect("read styled xlsx");
+        let joined: String = first
+            .pages
+            .iter()
+            .flat_map(|page| page.blocks.iter())
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(joined.contains("1,234.57"), "display format: {joined}");
+        assert!(joined.contains("12.50%"), "percent format: {joined}");
+        assert!(joined.contains("37.50%"), "percent formula: {joined}");
+        assert!(joined.contains("40"), "sum formula: {joined}");
+        assert_eq!(
+            first.pages.len(),
+            2,
+            "explicit row break should split pages"
+        );
+        let written = crate::write::ir_to_xlsx(&first).expect("write xlsx");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(written)).expect("open xlsx");
+        use std::io::Read;
+        let mut styles = String::new();
+        archive
+            .by_name("xl/styles.xml")
+            .expect("styles.xml")
+            .read_to_string(&mut styles)
+            .expect("read styles");
+        assert!(styles.contains("#,##0.00"), "styles: {styles}");
+        assert!(styles.contains("0.00%"), "styles: {styles}");
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .expect("sheet1")
+            .read_to_string(&mut sheet)
+            .expect("read sheet");
+        assert!(
+            sheet.contains("<pane ySplit=\"1\" topLeftCell=\"A2\""),
+            "{sheet}"
+        );
+        assert!(sheet.contains("<f>SUM(B1:B2)</f>"), "{sheet}");
+        assert!(sheet.contains("<f>B1+B2</f>"), "{sheet}");
+        assert!(sheet.contains("<f>A2+A3</f>"), "{sheet}");
+        assert!(sheet.contains("<v>1234.567</v>"), "{sheet}");
+        assert!(sheet.contains("<v>0.125</v>"), "{sheet}");
+        assert!(sheet.contains("s=\"1\""), "{sheet}");
+        assert!(sheet.contains("s=\"2\""), "{sheet}");
+        assert!(sheet.contains("ht=\"24\""), "{sheet}");
+        assert!(sheet.contains("<rowBreaks count=\"1\""), "{sheet}");
+        assert!(sheet.contains("brk id=\"2\""), "{sheet}");
+        let second =
+            xlsx_to_ir(&crate::write::ir_to_xlsx(&first).expect("write xlsx")).expect("read back");
+        assert_eq!(first.pages, second.pages);
+        assert_eq!(
+            first
+                .annotations
+                .iter()
+                .filter(|annotation| {
+                    annotation
+                        .alt
+                        .as_deref()
+                        .is_some_and(|alt| alt.starts_with("xlsx-meta:"))
+                })
+                .count(),
+            1
+        );
+        assert_eq!(
+            first
+                .annotations
+                .iter()
+                .map(|annotation| annotation.contents.clone())
+                .collect::<Vec<_>>(),
+            second
+                .annotations
+                .iter()
+                .map(|annotation| annotation.contents.clone())
+                .collect::<Vec<_>>()
+        );
     }
 }

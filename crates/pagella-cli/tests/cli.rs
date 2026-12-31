@@ -4844,6 +4844,10 @@ fn convert_xlsx_to_xlsx_round_trip() {
     assert!(sheet1.contains("A001"), "{sheet1}");
     assert!(sheet1.contains("<v>427</v>"), "{sheet1}");
     assert!(sheet1.contains("mergeCell ref=\"A8:C8\""), "{sheet1}");
+    assert!(
+        sheet1.contains("<pane ySplit=\"1\" topLeftCell=\"A2\""),
+        "freeze pane not preserved: {sheet1}"
+    );
     for part in [
         "xl/styles.xml",
         "xl/_rels/workbook.xml.rels",

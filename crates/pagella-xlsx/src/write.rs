@@ -3,18 +3,21 @@
 //! Reconstructs sheets from XLSX-style IR pages (title `Sheet: <name>`,
 //! a `Table` block plus following tab-separated row `Text` blocks), or falls
 //! back to one sheet per IR page for flow formats. Preserves cell values as
-//! numeric or inline text, merged ranges (per-cell `row_spans` convention) and
-//! column widths. Formula definitions are not stored in the IR, so formula
-//! cells are written as their evaluated values.
+//! numeric or inline text, merged ranges (per-cell `row_spans` convention),
+//! column widths and optional `xlsx-meta:<sheet>` annotations (formula
+//! definitions and cached values, number formats, freeze panes, row heights
+//! and explicit row breaks). Old IR without metadata still writes plain
+//! values.
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Write};
 
 use pagella_ir::{Block, BlockKind, Document as IrDocument};
 
 use crate::XlsxError;
+use crate::meta::{META_PREFIX, SheetMeta};
 
 fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -53,6 +56,7 @@ struct Sheet {
     rows: Vec<Vec<String>>,
     widths: Vec<f64>,
     merges: Vec<(usize, usize, usize, usize)>,
+    meta: SheetMeta,
 }
 
 fn sheet_title_parts(text: &str) -> Option<(String, bool)> {
@@ -123,10 +127,38 @@ fn table_rows_for(
     (grid, consumed)
 }
 
-fn worksheet_xml(sheet: &Sheet) -> String {
+fn styles_xml(format_codes: &[String]) -> String {
+    if format_codes.is_empty() {
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs></styleSheet>".to_owned();
+    }
+    let mut num_fmts = String::new();
+    let mut xfs = String::new();
+    for (index, code) in format_codes.iter().enumerate() {
+        let id = 164 + index;
+        num_fmts.push_str(&format!(
+            "<numFmt numFmtId=\"{id}\" formatCode=\"{}\"/>",
+            escape_xml(code)
+        ));
+        xfs.push_str(&format!("<xf numFmtId=\"{id}\" applyNumberFormat=\"1\"/>"));
+    }
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"{}\">{num_fmts}</numFmts><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"{}\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>{xfs}</cellXfs></styleSheet>",
+        format_codes.len(),
+        format_codes.len() + 1
+    )
+}
+
+fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
     );
+    if let Some(freeze) = &sheet.meta.freeze {
+        out.push_str("<sheetViews><sheetView workbookViewId=\"0\"><pane");
+        for (name, value) in freeze {
+            out.push_str(&format!(" {name}=\"{}\"", escape_xml(value)));
+        }
+        out.push_str("/></sheetView></sheetViews>");
+    }
     if !sheet.widths.is_empty() {
         out.push_str("<cols>");
         for (index, width) in sheet.widths.iter().enumerate() {
@@ -149,26 +181,76 @@ fn worksheet_xml(sheet: &Sheet) -> String {
     }
     out.push_str("<sheetData>");
     for (row_index, row) in sheet.rows.iter().enumerate() {
-        out.push_str(&format!("<row r=\"{}\">", row_index + 1));
+        if let Some(height) = sheet.meta.row_heights.get(&row_index) {
+            out.push_str(&format!(
+                "<row r=\"{}\" ht=\"{}\" customHeight=\"1\">",
+                row_index + 1,
+                escape_xml(height)
+            ));
+        } else {
+            out.push_str(&format!("<row r=\"{}\">", row_index + 1));
+        }
         for (col_index, value) in row.iter().enumerate() {
             if covered.contains(&(row_index, col_index)) {
                 continue;
             }
             let reference = cell_ref(row_index, col_index);
+            let cell_meta = sheet.meta.cells.get(&(row_index, col_index));
+            let style_attr = cell_meta
+                .and_then(|meta| meta.format.as_deref())
+                .and_then(|code| style_map.get(code))
+                .map(|index| format!(" s=\"{index}\""))
+                .unwrap_or_default();
+            if let Some(meta) = cell_meta
+                && let Some(formula) = &meta.formula
+            {
+                let formula = formula.trim_start_matches('=');
+                let cached = meta.raw.as_deref().unwrap_or(value.as_str());
+                if cached.starts_with('#') {
+                    out.push_str(&format!(
+                        "<c r=\"{reference}\"{style_attr} t=\"e\"><f>{}</f><v>{}</v></c>",
+                        escape_xml(formula),
+                        escape_xml(cached)
+                    ));
+                } else if cached.trim().parse::<f64>().is_ok_and(|n| n.is_finite()) {
+                    out.push_str(&format!(
+                        "<c r=\"{reference}\"{style_attr}><f>{}</f><v>{}</v></c>",
+                        escape_xml(formula),
+                        escape_xml(cached.trim())
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<c r=\"{reference}\"{style_attr} t=\"str\"><f>{}</f><v>{}</v></c>",
+                        escape_xml(formula),
+                        escape_xml(cached)
+                    ));
+                }
+                continue;
+            }
+            if let Some(meta) = cell_meta
+                && let Some(raw) = &meta.raw
+                && raw.trim().parse::<f64>().is_ok_and(|n| n.is_finite())
+            {
+                out.push_str(&format!(
+                    "<c r=\"{reference}\"{style_attr}><v>{}</v></c>",
+                    escape_xml(raw.trim())
+                ));
+                continue;
+            }
             if value.is_empty() {
-                out.push_str(&format!("<c r=\"{reference}\"/>"));
+                out.push_str(&format!("<c r=\"{reference}\"{style_attr}/>"));
             } else if value
                 .trim()
                 .parse::<f64>()
                 .is_ok_and(|number| number.is_finite())
             {
                 out.push_str(&format!(
-                    "<c r=\"{reference}\"><v>{}</v></c>",
+                    "<c r=\"{reference}\"{style_attr}><v>{}</v></c>",
                     escape_xml(value.trim())
                 ));
             } else {
                 out.push_str(&format!(
-                    "<c r=\"{reference}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                    "<c r=\"{reference}\"{style_attr} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
                     escape_xml(value)
                 ));
             }
@@ -187,8 +269,28 @@ fn worksheet_xml(sheet: &Sheet) -> String {
         }
         out.push_str("</mergeCells>");
     }
+    if !sheet.meta.row_breaks.is_empty() {
+        out.push_str(&format!(
+            "<rowBreaks count=\"{0}\" manualBreakCount=\"{0}\">",
+            sheet.meta.row_breaks.len()
+        ));
+        for id in &sheet.meta.row_breaks {
+            out.push_str(&format!("<brk id=\"{id}\" max=\"16383\" man=\"1\"/>"));
+        }
+        out.push_str("</rowBreaks>");
+    }
     out.push_str("</worksheet>");
     out
+}
+
+fn metadata_for(document: &IrDocument, sheet_name: &str) -> SheetMeta {
+    let marker = format!("{META_PREFIX}{sheet_name}");
+    document
+        .annotations
+        .iter()
+        .find(|annotation| annotation.alt.as_deref() == Some(marker.as_str()))
+        .and_then(|annotation| SheetMeta::from_json(&annotation.contents))
+        .unwrap_or_default()
 }
 
 /// Writes an IR document as a minimal XLSX package.
@@ -220,8 +322,10 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
                     }
                     name = format!("{base}{suffix}");
                 }
+                let meta = metadata_for(document, &name);
                 sheets.push(Sheet {
                     name,
+                    meta,
                     ..Sheet::default()
                 });
                 current = Some(sheets.len() - 1);
@@ -229,8 +333,11 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
             index = 1;
         }
         if current.is_none() {
+            let name = format!("Sheet{}", page_index + 1);
+            let meta = metadata_for(document, &name);
             sheets.push(Sheet {
-                name: format!("Sheet{}", page_index + 1),
+                name,
+                meta,
                 ..Sheet::default()
             });
             current = Some(sheets.len() - 1);
@@ -289,8 +396,10 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
         }
     }
     if sheets.is_empty() {
+        let meta = metadata_for(document, "Sheet1");
         sheets.push(Sheet {
             name: "Sheet1".to_owned(),
+            meta,
             ..Sheet::default()
         });
     }
@@ -328,7 +437,24 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
         "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>",
         sheets.len() + 1
     ));
-    let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"1\"><fill><patternFill patternType=\"none\"/></fill></fills><borders count=\"1\"><border/></borders><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellXfs></styleSheet>";
+    let mut format_codes = BTreeSet::new();
+    for sheet in &sheets {
+        for cell in sheet.meta.cells.values() {
+            if let Some(code) = &cell.format
+                && !code.is_empty()
+                && code != "General"
+            {
+                format_codes.insert(code.clone());
+            }
+        }
+    }
+    let format_codes: Vec<String> = format_codes.into_iter().collect();
+    let style_map: BTreeMap<String, usize> = format_codes
+        .iter()
+        .enumerate()
+        .map(|(index, code)| (code.clone(), index + 1))
+        .collect();
+    let styles = styles_xml(&format_codes);
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
@@ -348,7 +474,7 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
         for (index, sheet) in sheets.iter().enumerate() {
             write_part(
                 &format!("xl/worksheets/sheet{}.xml", index + 1),
-                worksheet_xml(sheet).as_bytes(),
+                worksheet_xml(sheet, &style_map).as_bytes(),
             )?;
         }
         zip.finish()

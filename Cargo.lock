@@ -946,6 +946,7 @@ version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
+ "serde_json",
  "zip",
 ]
 

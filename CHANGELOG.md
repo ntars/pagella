@@ -19,6 +19,13 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX round-trip metadata: XLSX cells now preserve formula definitions with
+  cached/evaluated values, number-format styles (`xl/styles.xml` custom
+  `numFmt`/`cellXfs`), freeze panes (`<pane>` attributes), row heights, and
+  explicit `<rowBreaks>` through an optional `xlsx-meta:<sheet>` IR annotation
+  (JSON); `ir_to_xlsx` writes them back while old IR without metadata still
+  writes plain values. Display formatting is applied to evaluated formula
+  results, and `t="str"` formula results read their cached `<v>` value.
 - XLSX writing: `pagella_xlsx::write::ir_to_xlsx` rebuilds a SpreadsheetML
   package (workbook/styles/worksheets) from XLSX-style IR pages; `pagella
   convert -o out.xlsx`, `convert --list`, and `interop` `Format::Xlsx` writer
