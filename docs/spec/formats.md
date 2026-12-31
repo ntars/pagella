@@ -26,17 +26,23 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 - 所有格式读入器/写出器全部自研（MIT、纯 Rust），无外部运行时依赖。
 - CAJ 写出、WPS CFB 容器、CEB/CEBX/SEP 与 UOF 写出为后续 K-04/X-03/X-04 交付物。
 
-## XLSX 公式支持（MB-02）
+## XLSX 公式支持（MB-02 / 第 49 轮）
 
-`crates/pagella-xlsx/src/formula.rs` 支持（数值结果）：
+`crates/pagella-xlsx/src/formula.rs` 支持（数值/文本/布尔与错误值结果）：
 
-- 算术/比较/括号/区域（`A1`、`A1:B3`、`+ - * / ^`、`= <> < > <= >=`，含递归求值与循环引用检测）；
-- 函数（共 38 个）：`SUM`、`AVERAGE`、`COUNT`、`MAX`、`MIN`、`ROUND`、`IF`、`ABS`、`INT`、`MOD`、
+- 字面量与引用：数字、字符串字面量（`"a""b"` 转义）、布尔 `TRUE`/`FALSE`、单元格与区域引用 `A1`、`A1:B3`、绝对/混合引用 `$A$1`、`A$1`、`$A1`；
+- 运算：`+ - * / ^`、比较 `= <> < > <= >=`、文本连接 `&`、一元 `+/-`、括号；`1/0` 等除零返回 `#DIV/0!`；
+- 函数（48 个）：`SUM`、`AVERAGE`、`COUNT`、`MAX`、`MIN`、`ROUND`、`IF`、`IFERROR`、`ABS`、`INT`、`MOD`、
   `ROUNDUP`、`ROUNDDOWN`、`TRUNC`、`SIGN`、`SQRT`、`POWER`、`EXP`、`LN`、`LOG10`、`PI`、
   `SIN`、`COS`、`TAN`、`DEGREES`、`RADIANS`、`AND`、`OR`、`NOT`、`MEDIAN`、`PRODUCT`、
-  `FLOOR`、`CEILING`、`COUNTIF`、`SUMIF`、`AVERAGEIF`、`LARGE`、`SMALL`、`IF`（条件）；
-- 条件函数（`COUNTIF`/`SUMIF`/`AVERAGEIF`）只接受数值条件（tokenizer 暂无字符串字面量），例如 `=COUNTIF(A1:A3,3)`；
-- 非法输入返回 `FormulaError`（`Parse` / `Circular` / `Unknown`）；`SQRT(-1)`、`MOD(x,0)`、`LN(0)` 等产生错误。
+  `FLOOR`、`CEILING`、`COUNTIF`、`COUNTIFS`、`SUMIF`、`SUMIFS`、`AVERAGEIF`、`AVERAGEIFS`、
+  `LARGE`、`SMALL`、`INDEX`、`MATCH`、`VLOOKUP`、`LEFT`、`RIGHT`、`MID`、`LEN`；
+- `SUM`/`AVERAGE`/`COUNT`/`MEDIAN`/`PRODUCT` 同时统计区域与标量参数（如 `=SUM(A1:A3,10)`）；
+- 条件函数支持数值与文本条件及比较符：`COUNTIF(A1:A5,">2")`、`COUNTIF(B1:B3,"apple")`、
+  `SUMIF(A1:A5,">3",C1:C5)`、`SUMIFS(C1:C5,A1:A5,">1",A1:A5,"<5")`、`COUNTIFS`、`AVERAGEIFS`；
+- 查找函数：`VLOOKUP(lookup, table, col, FALSE/TRUE)`（精确/升序近似）、`INDEX`、`MATCH(lookup, array, 0|1|-1)`；
+- 错误语义：`#DIV/0!`、`#VALUE!`、`#REF!`、`#NAME?`、`#NUM!`、`#N/A` 在运算中显式传播并写入结果单元格，`IFERROR` 可捕获；`evaluate_value()` 返回 `Value`，旧的 `evaluate()` 数值 API 保持兼容（错误映射为 `Err`）；
+- 读取器展开共享公式（`<f t="shared" si="..">` 主单元格 + 依赖格相对引用按行/列偏移重写，`$` 绝对引用不偏移）；公式引用使用未格式化的数值（千分位/百分比等显示格式不影响计算）。
 
 ## 能力边界与降级声明（MB-02）
 

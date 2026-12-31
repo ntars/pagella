@@ -89,6 +89,111 @@ fn column_letters_to_index(letters: &str) -> usize {
     }) - 1
 }
 
+/// Shifts relative cell references in a shared formula by an offset while
+/// preserving `$` absolute markers and string literals.
+fn shift_formula(formula: &str, row_delta: isize, col_delta: isize) -> String {
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::with_capacity(formula.len());
+    let mut index = 0usize;
+    let mut in_string = false;
+    while index < chars.len() {
+        let ch = chars[index];
+        if in_string {
+            out.push(ch);
+            if ch == '"' {
+                if chars.get(index + 1) == Some(&'"') {
+                    out.push('"');
+                    index += 2;
+                    continue;
+                }
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '$' {
+            let start = index;
+            while index < chars.len()
+                && (chars[index].is_ascii_alphanumeric()
+                    || chars[index] == '_'
+                    || chars[index] == '$')
+            {
+                index += 1;
+            }
+            let chunk: String = chars[start..index].iter().collect();
+            let next = chars.get(index).copied();
+            if next == Some('(') || next == Some('!') {
+                out.push_str(&chunk);
+                continue;
+            }
+            match shift_cell_ref(&chunk, row_delta, col_delta) {
+                Some(shifted) => out.push_str(&shifted),
+                None => out.push_str(&chunk),
+            }
+            continue;
+        }
+        out.push(ch);
+        index += 1;
+    }
+    out
+}
+
+fn shift_cell_ref(chunk: &str, row_delta: isize, col_delta: isize) -> Option<String> {
+    let absolute_col = chunk.starts_with('$');
+    let rest = chunk.strip_prefix('$').unwrap_or(chunk);
+    let letters_end = rest
+        .find(|ch: char| !ch.is_ascii_alphabetic())
+        .unwrap_or(rest.len());
+    let letters = &rest[..letters_end];
+    if letters.is_empty() {
+        return None;
+    }
+    let tail = &rest[letters_end..];
+    let absolute_row = tail.starts_with('$');
+    let digits = tail.strip_prefix('$').unwrap_or(tail);
+    if digits.is_empty() || !digits.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let mut col = 0isize;
+    for ch in letters.chars() {
+        col = col * 26 + (ch.to_ascii_uppercase() as isize - 'A' as isize + 1);
+    }
+    let row: isize = digits.parse().ok()?;
+    let new_col = if absolute_col {
+        col
+    } else {
+        (col + col_delta).max(1)
+    };
+    let new_row = if absolute_row {
+        row
+    } else {
+        (row + row_delta).max(1)
+    };
+    let mut letters_out = String::new();
+    let mut value = new_col as usize;
+    while value > 0 {
+        let rem = (value - 1) % 26;
+        letters_out.insert(0, (b'A' + rem as u8) as char);
+        value = (value - 1) / 26;
+    }
+    let mut out = String::new();
+    if absolute_col {
+        out.push('$');
+    }
+    out.push_str(&letters_out);
+    if absolute_row {
+        out.push('$');
+    }
+    out.push_str(&new_row.to_string());
+    Some(out)
+}
+
 /// Parsed subset of an Excel number format.
 #[derive(Debug, Clone, Copy, Default)]
 struct NumberFormat {
@@ -335,6 +440,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         // Build grid: rows of cells.
         let mut grid: BTreeMap<(usize, usize), String> = BTreeMap::new();
         let mut formulas: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        let mut raw_numbers: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        let mut shared_masters: BTreeMap<String, ((usize, usize), String)> = BTreeMap::new();
+        let mut shared_dependents: Vec<((usize, usize), String)> = Vec::new();
         let mut max_row = 0;
         let mut max_col = 0;
         for row in sheet_doc
@@ -362,12 +470,24 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                     .attribute("s")
                     .and_then(|v| v.parse::<usize>().ok())
                     .unwrap_or(0);
-                if let Some(formula_text) = cell
+                if let Some(formula_node) = cell
                     .descendants()
                     .find(|node| node.is_element() && node.tag_name().name() == "f")
-                    .and_then(|node| node.text())
                 {
-                    formulas.insert((row_idx, col), formula_text.to_owned());
+                    let shared = formula_node.attribute("t") == Some("shared");
+                    let formula_text = formula_node
+                        .text()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty());
+                    if let Some(formula_text) = formula_text {
+                        if shared && let Some(si) = formula_node.attribute("si") {
+                            shared_masters
+                                .insert(si.to_owned(), ((row_idx, col), formula_text.to_owned()));
+                        }
+                        formulas.insert((row_idx, col), formula_text.to_owned());
+                    } else if shared && let Some(si) = formula_node.attribute("si") {
+                        shared_dependents.push(((row_idx, col), si.to_owned()));
+                    }
                 }
                 let value = match cell_type {
                     "inlineStr" | "str" => cell
@@ -391,6 +511,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                             .unwrap_or("")
                             .to_owned();
                         let is_numeric = cell_type == "n" || cell_type.is_empty();
+                        if is_numeric && raw.trim().parse::<f64>().is_ok() {
+                            raw_numbers.insert((row_idx, col), raw.trim().to_owned());
+                        }
                         if is_numeric
                             && let Some(fmt) = style_formats.get(style_index)
                             && !raw.trim().is_empty()
@@ -405,16 +528,41 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             }
         }
 
-        // Evaluate formula cells with the minimal evaluator.
+        for (pos, si) in shared_dependents {
+            if let Some((master_pos, master_formula)) = shared_masters.get(&si) {
+                let row_delta = pos.0 as isize - master_pos.0 as isize;
+                let col_delta = pos.1 as isize - master_pos.1 as isize;
+                let expanded = shift_formula(master_formula, row_delta, col_delta);
+                formulas.insert(pos, expanded);
+            }
+        }
+
+        // Evaluate formula cells; both numeric and text/error results are kept,
+        // and raw numeric values feed formulas even when display formatting
+        // (thousands separators/percent) changes the grid text.
         if !formulas.is_empty() {
+            let mut formula_values = grid.clone();
+            for (pos, raw) in &raw_numbers {
+                formula_values.insert(*pos, raw.clone());
+            }
             let context = formula::Context {
-                values: &grid,
+                values: &formula_values,
                 formulas: &formulas,
             };
             let mut evaluated: Vec<((usize, usize), String)> = Vec::new();
             for (pos, formula_text) in &formulas {
-                if let Ok(value) = formula::evaluate(formula_text, &context) {
-                    evaluated.push((*pos, format!("{value}")));
+                match formula::evaluate_value(formula_text, &context) {
+                    Ok(value) => evaluated.push((*pos, value.to_cell_string())),
+                    Err(formula::FormulaError::Circular) => {
+                        if grid.get(pos).is_none_or(|cached| cached.is_empty()) {
+                            evaluated.push((*pos, "#REF!".to_owned()));
+                        }
+                    }
+                    Err(_) => {
+                        if grid.get(pos).is_none_or(|cached| cached.is_empty()) {
+                            evaluated.push((*pos, "#VALUE!".to_owned()));
+                        }
+                    }
                 }
             }
             for (pos, value) in evaluated {
@@ -658,6 +806,43 @@ mod formula_tests {
     }
 
     #[test]
+    fn formatted_numbers_feed_formula_references() {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/styles.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="0"/><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="2"/></cellXfs></styleSheet>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1"><v>2.5</v></c><c r="B1"><f>A1*2</f><v>0</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        let ir = xlsx_to_ir(&buf).expect("formatted formula xlsx");
+        let joined: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("2.50\t5"), "{joined}");
+    }
+
+    #[test]
     fn resolves_shared_strings_and_evaluates_formulas() {
         let ir = xlsx_to_ir(&xlsx_with_formula()).expect("convert");
         let texts: Vec<String> = ir.pages[0]
@@ -814,5 +999,39 @@ mod pagination_and_format_tests {
             text.contains("MergedHeader") && text.contains("B3"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn expands_shared_formulas_and_writes_error_cells() {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>3</v></c><c r="B1"><f t="shared" ref="B1:B3" si="0">A1*2</f><v>0</v></c><c r="C1"><f t="shared" ref="C1:C3" si="1">$A$1*2</f><v>0</v></c><c r="D1"><f>1/0</f><v>0</v></c><c r="E1"><f>IFERROR(1/0,"x")</f><v>0</v></c></row><row r="2"><c r="A2"><v>5</v></c><c r="B2"><f t="shared" si="0"/><v>0</v></c><c r="C2"><f t="shared" si="1"/><v>0</v></c></row><row r="3"><c r="A3"><v>7</v></c><c r="B3"><f t="shared" si="0"/><v>0</v></c><c r="C3"><f t="shared" si="1"/><v>0</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        let ir = xlsx_to_ir(&buf).expect("shared formula xlsx");
+        let joined: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("3\t6\t6\t#DIV/0!\tx"), "row 1: {joined}");
+        assert!(joined.contains("5\t10\t6"), "row 2: {joined}");
+        assert!(joined.contains("7\t14\t6"), "row 3: {joined}");
     }
 }

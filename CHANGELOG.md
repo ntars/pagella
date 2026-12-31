@@ -19,6 +19,12 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX formula engine: string literals and text criteria (`COUNTIF(A1:A5,">2")`),
+  absolute/mixed references (`$A$1`), `&` concatenation, scalar arguments in
+  aggregate functions (`SUM(A1:A3,10)`), `SUMIFS`/`COUNTIFS`/`AVERAGEIFS`/
+  `INDEX`/`MATCH`/`VLOOKUP`/`IFERROR`/`LEFT`/`RIGHT`/`MID`/`LEN`, explicit
+  Excel error values (`#DIV/0!`, `#VALUE!`, `#N/A`, ...), shared-formula
+  expansion in the XLSX reader, and raw numeric values for formatted cells.
 - Oracle K7 external adoption: `pagella oracle run --suite <name> --cases <dir>
   --adapter <script> --golden <dir> [--json]` runs any external kernel script
   over a directory of cases, compares its `{"metrics":{...}}` JSON with golden
