@@ -123,5 +123,27 @@ else
     fail "docs/api.md command table differs from pagella --help: $(diff <(echo "$HELP_CMDS") <(echo "$API_CMDS") | tr '\n' ' ')"
 fi
 
+# 8. docs/naming.md §5 namespace states are terminal (R-03).
+NAMING_BAD=$(awk -F'|' '
+  /^## 5\./ { in_section = 1; next }
+  in_section && /^## / { exit }
+  in_section && /^\|/ {
+    item = $2; status = $3;
+    gsub(/^[ \t]+|[ \t]+$/, "", item);
+    gsub(/^[ \t]+|[ \t]+$/, "", status);
+    if (item == "Item" || item ~ /^-+$/ || item == "") next;
+    rows++;
+    if (status !~ /^(已做|不做|阻塞)/ || status ~ /待/) {
+      printf "%s=[%s] ", item, status;
+    }
+  }
+  END { if (rows < 5) printf "row_count=%d ", rows }
+' docs/naming.md)
+if [[ -n "$NAMING_BAD" ]]; then
+    fail "docs/naming.md §5 has non-terminal namespace states: $NAMING_BAD"
+else
+    ok "docs/naming.md §5 namespace states are terminal (已做/不做/阻塞)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))

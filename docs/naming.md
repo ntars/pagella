@@ -45,13 +45,16 @@ The name was adopted on 2026-12-18 after collision checks. Alternatives retained
 | Crates | `pagella-<layer>` under `crates/pagella-<layer>/` |
 | Version strings | Pure `major.minor.patch` for releases; `-alpha.N`, `-beta.N`, `-rc.N` for pre-releases; tags carry no `v` prefix |
 
-## 5. Namespace / Registration Decisions (R-03, 2026-12-27)
+## 5. Namespace / Registration Decisions (R-03, 2026-12-31)
+
+> 状态词只能取 `已做` / `不做` / `阻塞`（`阻塞（…）` 可带原因）。不得出现「待」或空白；
+> `scripts/verify_claims.sh` 对此表做断言。
 
 | Item | Status | Detail |
 | --- | --- | --- |
 | GitHub org `pagella` | 不做 | Repository remains `ntars/pagella`; no org migration planned |
-| crates.io `pagella` | 阻塞（凭据） | Publishing requires a crates.io API token not available in this workspace |
+| crates.io `pagella` | 阻塞（缺 crates.io token） | Publishing needs a crates.io API token with publish scope (`CARGO_REGISTRY_TOKEN`) and a verified crates.io account email; neither is available in this workspace. With a token: `cargo publish --workspace` on the `1.0.0` tag |
 | npm `pagella` | 不做 | No JS package is published; reserved for a future WASM package (W-15) |
 | PyPI `pagella` | 不做 | No Python package is published (project is no-Python by design) |
-| `pagella.dev` / `pagella.io` domains | 阻塞（凭据/外部） | Domain registration requires an external registrar account |
-| Trademark search | 阻塞（人工） | Formal trademark search/registration needs a human legal review |
+| `pagella.dev` / `pagella.io` domains | 不做（人工决定） | Domain registration needs an external registrar account; decision: no domain is registered |
+| Trademark search | 不做（人工决定） | Formal trademark search/registration needs human legal review; decision: not pursued for now |
