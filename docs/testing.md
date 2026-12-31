@@ -98,6 +98,7 @@ make verify-claims
 
 - `make stress` / `bash scripts/stress.sh`（2026-12-31）：1000 次 convert 0 失败（7s）；serve 200 次 `/health` 0 失败，fd 8 → 8（无增长）；临时文件不累积。
 - 红探针：`--p95-ms 0` 或 `--max-rss-mb 0` → `bench_gate.py --scale` 退出 1（阈值判定生效）。
+- CI：`.github/workflows/scale.yml`（每周日 03:17 UTC + 手动 dispatch）构建 release 二进制并运行 `bench_gate.py --scale` 与 `scripts/stress.sh`（周级阻断）。
 
 ## 性能与内存基线（W-18）
 

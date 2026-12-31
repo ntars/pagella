@@ -1,0 +1,27 @@
+name: Scale (weekly)
+
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release -p pagella-cli
+      - name: Scale gate (pdf_100mb / xlsx_100k_rows / docx_2000_pages / ofd_500_files / serve_concurrent_20 / rss_peak_mb)
+        env:
+          PAGELLA_BIN: ${{ github.workspace }}/target/release/pagella
+        run: python3 scripts/bench_gate.py --scale --json
+      - name: Stress (1000 converts + serve fd growth check)
+        env:
+          PAGELLA_BIN: ${{ github.workspace }}/target/release/pagella
+        run: bash scripts/stress.sh
