@@ -1,11 +1,30 @@
 #!/usr/bin/env sh
-# Pagella installer: download a single-file release binary.
+# Pagella installer: download a release archive, verify SHA-256, install the
+# single-file binary.
 #
-# Usage: curl -fsSL https://github.com/ntars/pagella/releases/latest/download/install.sh | sh
+# Usage:
+#   curl -fsSL https://github.com/ntars/pagella/releases/latest/download/install.sh | sh
+#   sh scripts/install.sh --verify
+#
+# Options:
+#   --verify   download and verify SHA-256 only; do not install
+#
 # Environment overrides:
-#   PAGELLA_VERSION=1.0.0   release tag to install
+#   PAGELLA_VERSION=1.0.0               release tag to install (default: latest)
 #   PAGELLA_INSTALL_DIR=/usr/local/bin  target directory (must be writable)
+#   PAGELLA_BASE_URL=...                download base URL (http(s):// or file://)
 set -eu
+
+verify_only=0
+for arg in "$@"; do
+  case "$arg" in
+    --verify) verify_only=1 ;;
+    -h|--help)
+      sed -n '2,15p' "$0" 2>/dev/null || true
+      exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
 
 repo="ntars/pagella"
 version="${PAGELLA_VERSION:-latest}"
@@ -22,23 +41,85 @@ case "$os:$arch" in
   *) echo "unsupported platform: $os $arch" >&2; exit 1 ;;
 esac
 
-if [ "$version" = "latest" ]; then
+if [ -n "${PAGELLA_BASE_URL:-}" ]; then
+  base="${PAGELLA_BASE_URL%/}"
+elif [ "$version" = "latest" ]; then
   base="https://github.com/$repo/releases/latest/download"
 else
   base="https://github.com/$repo/releases/download/$version"
 fi
 
-asset="pagella-$target"
-if [ "$target" = "x86_64-pc-windows-msvc" ]; then
-  asset="$asset.exe"
+# Resolve "latest" to a concrete tag so the archive name can be built.
+if [ "$version" = "latest" ]; then
+  resolved="$(curl -fsSLI -o /dev/null -w '%{url_effective}' \
+    "https://github.com/$repo/releases/latest" 2>/dev/null || true)"
+  case "$resolved" in
+    */tag/*) version="${resolved##*/}" ;;
+  esac
 fi
+
+if [ "$target" = "x86_64-pc-windows-msvc" ]; then
+  asset="pagella-${version}-${target}.zip"
+else
+  asset="pagella-${version}-${target}.tar.gz"
+fi
+
+fetch() {
+  src="$1"
+  dest="$2"
+  case "$src" in
+    file://*) cp "${src#file://}" "$dest" ;;
+    http://*|https://*) curl -fsSL "$src" -o "$dest" ;;
+    *) cp "$src" "$dest" ;;
+  esac
+}
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    openssl dgst -sha256 "$1" | awk '{print $NF}'
+  fi
+}
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+
 echo "downloading $base/$asset" >&2
-curl -fsSL "$base/$asset" -o "$tmp/pagella"
-if curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null; then
-  (cd "$tmp" && grep "  $asset\$" SHA256SUMS | sha256sum -c - 2>/dev/null || true)
+fetch "$base/$asset" "$tmp/$asset"
+fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
+
+expected="$(grep "  ${asset}\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -1 || true)"
+if [ -z "$expected" ]; then
+  echo "missing SHA256SUMS entry for $asset" >&2
+  exit 1
+fi
+actual="$(sha256_of "$tmp/$asset")"
+if [ "$actual" != "$expected" ]; then
+  echo "checksum mismatch for $asset: expected $expected, got $actual" >&2
+  exit 1
+fi
+echo "verified $asset (sha256 $actual)" >&2
+
+if [ "$verify_only" -eq 1 ]; then
+  exit 0
+fi
+
+mkdir -p "$tmp/extract"
+case "$asset" in
+  *.zip) unzip -o -q "$tmp/$asset" -d "$tmp/extract" ;;
+  *) tar -xzf "$tmp/$asset" -C "$tmp/extract" ;;
+esac
+
+binary="$tmp/extract/pagella"
+if [ "$target" = "x86_64-pc-windows-msvc" ]; then
+  binary="$binary.exe"
+fi
+if [ ! -f "$binary" ]; then
+  echo "archive $asset does not contain the pagella binary" >&2
+  exit 1
 fi
 
 mkdir -p "$install_dir" 2>/dev/null || true
@@ -46,6 +127,6 @@ if [ ! -w "$install_dir" ] && [ "$target" != "x86_64-pc-windows-msvc" ]; then
   echo "cannot write to $install_dir; set PAGELLA_INSTALL_DIR to a writable directory" >&2
   exit 1
 fi
-mv "$tmp/pagella" "$install_dir/pagella"
+mv "$binary" "$install_dir/pagella"
 chmod +x "$install_dir/pagella" 2>/dev/null || true
 echo "installed pagella to $install_dir/pagella"

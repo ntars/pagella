@@ -22,12 +22,30 @@
 
 结论：干净克隆在 1.0.0 tag 上可构建、可通过全部本地门禁（复跑结果）。
 
-## 2. Release 资产与 install.sh 实测（待外部步骤）
+## 2. install.sh 本地实测（file:// mock release）
+
+`scripts/install.sh` 现在匹配 `release.yml` 的归档命名（`pagella-<版本>-<target>.tar.gz` / `.zip`），
+强制 SHA-256 校验（mismatch 或缺失条目一律非 0 退出），并支持 `--verify`（只校验不安装）与
+`PAGELLA_BASE_URL`（file:// mock 用）。
+
+`bash scripts/test_install.sh` 实测（2026-12-31）：
+
+| 用例 | 结果 |
+|---|---|
+| install 流：下载 → SHA-256 校验 → 解包 → 运行（mock `pagella 1.0.0`） | PASS |
+| `--verify`：仅校验，不安装 | PASS |
+| SHA256SUMS 改错一位（一个 hex 位）→ 非 0 退出（rc=1） | PASS |
+| SHA256SUMS 缺本资产条目 → 非 0 退出（rc=1） | PASS |
+| 未知选项 → usage error（rc=2） | PASS |
+
+`test_install: 5 passed, 0 failed`。
+
+## 3. Release 资产与真实下载实测（待外部步骤）
 
 以下步骤需要先 `git push origin main`、`git push origin 1.0.0`（外部步骤待重试；推送由用户执行）：
 
 - `git ls-remote --tags origin` 含 `1.0.0`（annotated）；
-- GitHub Release 资产：Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x64 单文件 + `SHA256SUMS` + `RELEASE_NOTES.md`；
+- GitHub Release 资产：Linux x86_64/aarch64、macOS x86_64/aarch64、Windows x64 归档 + `SHA256SUMS` + `RELEASE_NOTES.md`；
 - `PAGELLA_INSTALL_DIR=/tmp/pbin PAGELLA_VERSION=1.0.0 sh scripts/install.sh` → 下载、校验和、解压、`pagella --version`。
 
-本地目前可验证的部分已完成：`release_check.sh 1.0.0 --dry-run` 0 failures（Cargo.toml 版本、`pagella --version`、CHANGELOG `[1.0.0]` 节、release-notes 提取）。
+本地目前可验证的部分已完成：`release_check.sh 1.0.0 --dry-run` 0 failures（Cargo.toml 版本、`pagella --version`、CHANGELOG `[1.0.0]` 节、release-notes 提取）；install.sh 的完整断言测试见 §2。

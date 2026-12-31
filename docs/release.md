@@ -51,7 +51,7 @@ git push origin 1.0.0
 - git tag exists, is annotated (`git cat-file -t` = `tag`), and its commit is
   reachable from `origin/main` (skipped with `--dry-run`).
 
-Local dry-run: `make release-check VERSION=1.0.0`.
+Local dry-run: `make release-check VERSION=1.0.0`. `scripts/install.sh --verify` downloads the archive and checks SHA-256 without installing; `bash scripts/test_install.sh` runs the install-flow assertions on a file:// mock release.
 
 ## 5. Post-Release Verification
 

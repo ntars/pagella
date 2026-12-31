@@ -67,6 +67,8 @@ make goal-gate
 make verify-claims
 ```
 
+- `bash scripts/test_install.sh`：`install.sh` 的安装流 / `--verify` / SHA256SUMS 篡改 / 缺失条目 / 未知选项断言（R-01，file:// mock release）。
+
 ## Fuzz targets (W-19)
 
 `fuzz/fuzz_targets/` 共 8 个：`pdf_lexer`、`pdf_page_tree`、`pdf_content`、`ir`、`ofd_package`、`docx_package`、`epub_package`、`write_ops`；
