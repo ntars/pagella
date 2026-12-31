@@ -359,16 +359,18 @@ pub fn run_reverse_suite(root: &Path) -> Result<Vec<Report>, OracleError> {
     run_artifact_suite(root, "reverse", reverse_adapters())
 }
 
-/// Realistic-corpus suite adapters (MB-01): complex self-authored documents.
+/// Realistic-corpus suite adapters (MB-01): 60 per-file cases
+/// (`<fmt>-real-NN`, 12 per format: docx/xlsx/pptx/pdf/ofd).
 #[must_use]
 pub fn realistic_adapters() -> Vec<JsonArtifactAdapter> {
-    vec![
-        JsonArtifactAdapter::new("docx", "real-docx"),
-        JsonArtifactAdapter::new("xlsx", "real-xlsx"),
-        JsonArtifactAdapter::new("pptx", "real-pptx"),
-        JsonArtifactAdapter::new("pdf", "real-pdf"),
-        JsonArtifactAdapter::new("ofd", "real-ofd"),
-    ]
+    let mut adapters = Vec::with_capacity(60);
+    for format in ["docx", "xlsx", "pptx", "pdf", "ofd"] {
+        for index in 1..=12u32 {
+            let id: &'static str = Box::leak(format!("{format}-real-{index:02}").into_boxed_str());
+            adapters.push(JsonArtifactAdapter::new(id, id));
+        }
+    }
+    adapters
 }
 
 /// Runs the realistic-corpus suite over a corpus root.

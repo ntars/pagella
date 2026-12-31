@@ -388,12 +388,17 @@ mod tests {
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         let reports =
             run_suite_with_root("realistic", &root.join("corpus")).expect("realistic suite");
-        assert_eq!(reports.len(), 5);
+        assert_eq!(reports.len(), 60);
         assert!(
             reports.iter().all(|report| report.verdict == "pass"),
             "{reports:?}"
         );
-        assert!(reports.iter().any(|report| report.case_id == "real-docx"));
+        assert!(
+            reports
+                .iter()
+                .any(|report| report.case_id == "docx-real-01")
+        );
+        assert!(reports.iter().any(|report| report.case_id == "ofd-real-12"));
     }
 
     #[test]
