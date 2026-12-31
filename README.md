@@ -52,13 +52,13 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 | Limitation | Scope of Impact | Temporary Workaround |
 | --- | --- | --- |
 | Some legacy/proprietary formats still incomplete | Full OFD 1.1 feature set, CAJ/KDH, CEB/CEBX/SEP and real scanned-page OCR are in progress | Use the supported formats listed in `docs/api.md` |
-| Not published to registries | No `cargo install`, prebuilt binaries, or packages yet | Build from source (see Installation) |
+| Not published to package registries | No crates.io / Homebrew / apt / rpm publication yet; prebuilt 1.0.0 archives, `install.sh` and `pagella-up.sh` are available from GitHub Releases | Use GitHub Release archives or build from source (see Installation) |
 | Scanned-page OCR is still heuristic | Text-layer PDFs work; pure image scans are in progress | Use text-layer PDFs where possible |
 
 ## Core Features
 
 - **CLI contract**: `pagella --help` and per-command help print usage; exit codes are `0` success, `1` runtime, `2` usage, `3` validation.
-- **Formats**: DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS read; PDF, DOCX, PPTX, EPUB and OFD write; PDF rasterization and diff.
+- **Formats**: DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / ET / DPS / CAJ / KDH / CEB / CEBX / SEP / TXT read; PDF, DOCX, PPTX, EPUB, OFD, UOF, WPS write; PDF rasterization and diff (see `pagella convert --list`).
 - **Chinese typesetting**: clreq kinsoku rules, punctuation compression, vertical columns, ruby annotation, GB/T 9704-2012 official-document layout (`typeset`).
 - **Security**: SM2/SM3/SM4 (pure Rust), GM CMS, PDF GM signing, OFD SM2 signing/verification, RFC 3161 time-stamp structures.
 - **Understanding**: layout analysis, OCR for text-layer PDFs, invoice / e-license field extraction.
@@ -184,7 +184,7 @@ Configuration precedence: command-line flags, then built-in defaults. Hot reload
 
 ## API
 
-The M0 public surface is the `pagella` CLI. Library crates are pre-1.0 and pre-freeze; see [docs/api.md](./docs/api.md) for the command reference and crate responsibilities.
+The public surface is the `pagella` CLI (`1.0.0`). Library APIs may still change; see [docs/api.md](./docs/api.md) for the command reference and crate responsibilities.
 
 ```text
 pagella <command> [options]
@@ -247,7 +247,7 @@ Data collection and storage: none. Pagella has no telemetry and no network calls
 
 Transport encryption: not applicable; the CLI is local. The planned `serve` command will bind to localhost only.
 
-Known risks: this is a pre-release build; some format paths (full OFD 1.1, CAJ/KDH, scanned-page OCR) are still in progress; do not process untrusted production documents without isolated testing.
+Known risks: this is the 1.0.0 release build; some format paths (full OFD 1.1, real vendor CAJ/CEB/SEP variants, scanned-page OCR) are still in progress; do not process untrusted production documents without isolated testing.
 
 Vulnerability reporting channel: open a private report through GitHub Security Advisories at <https://github.com/ntars/pagella/security/advisories/new>. See [SECURITY.md](./SECURITY.md) for the security policy.
 
@@ -260,7 +260,7 @@ Vulnerability reporting channel: open a private report through GitHub Security A
 | WebAssembly | `wasm32-unknown-unknown` | Compile check (`make check-wasm`) |
 | Browser / Database | Not applicable (no browser UI, no database) | — |
 
-Explicitly unsupported: 32-bit and big-endian targets, GPUs, non-Standard PDF security handlers and public-key encryption, Python/Node bindings.
+Explicitly unsupported: 32-bit and big-endian targets, GPUs, non-Standard PDF security handlers and public-key encryption.
 
 ## Known Issues and Limitations
 
@@ -268,23 +268,23 @@ Explicitly unsupported: 32-bit and big-endian targets, GPUs, non-Standard PDF se
 
 | Issue Description | Scope of Impact | Temporary Workaround | Tracking Link |
 | --- | --- | --- | --- |
-| Legacy/proprietary formats (CAJ/KDH, CEB/CEBX/SEP) not yet read | `convert` on those inputs | Convert via OFD/PDF/XLSX/PPTX/DOCX | [Roadmap](#future-roadmap) |
+| Real vendor CAJ/CEB/CEBX/SEP variants not fully validated (self-authored CAJ1/CEB1/CEBX/SEP1 containers are read) | `convert` on vendor-specific files | Convert via OFD/PDF/XLSX/PPTX/DOCX | [Roadmap](#future-roadmap) |
 | Scanned-page OCR is heuristic | Pure image PDFs | Use text-layer PDFs | [Roadmap](#future-roadmap) |
 
 **Current Limitations**
 
-The document IR is not frozen (M3); library APIs may change without notice. Corpus bytes are not redistributed; only the hash manifest, schema and source registry are committed.
+`doc-ir` v1 is frozen (2026-12-24); library APIs may still change without notice. Corpus bytes are not redistributed; only the hash manifest, schema and source registry are committed.
 
 **Unimplemented Features**
 
 | Feature | Status | Planned Status |
 | --- | --- | --- |
 | Full OFD 1.1 feature set (templates, composites, seals with 骑缝章) | Partial | In progress |
-| CAJ/KDH, CEB/CEBX/SEP readers | Not started | In progress |
+| Vendor CAJ/KDH, CEB/CEBX/SEP formats (self-authored containers read) | Partial | In progress |
 | Scanned-page OCR (image → text) | Heuristic | In progress |
-| CFF large-charset subsetting, RIP/CMYK, PAdES LTV | Not started | Planned |
-| WASM bindings and browser demo | Compile check only | Planned |
-| Reproducible release artifacts | Not published | Pending registry workflow |
+| CFF large-charset subsetting, RIP/CMYK, PAdES LTV | Partial | Planned |
+| WASM bindings and browser demo | wasm32 exports + npm smoke pass; registry publish pending | Planned |
+| Reproducible release artifacts | 1.0.0 archives + reproducible build recorded; registry workflow pending | Pending registry workflow |
 
 ## Changelog
 
@@ -296,10 +296,10 @@ Version changes follow Semantic Versioning and the Keep a Changelog structure; f
 
 | Planned Item | Status | Target Version |
 | --- | --- | --- |
-| M1–M4: PDF read/render/write, IR, convert, typesetting | Implemented (pre-release) | 1.0.0-alpha.x |
-| M5: OCR, layout, table/formula recognition | Text-layer path implemented; scanned OCR in progress | 1.0.0-beta.x |
-| M6+: PDF/UA, OFD write/sign, RIP, `serve`, WASM bindings | Partial (tagging, OFD write/sign, serve) | 1.0.0 |
-| 信创: musl static, LoongArch, 麒麟/UOS verification | In progress | 1.0.0 |
+| M1–M4: PDF read/render/write, IR, convert, typesetting | Implemented | 1.0.0 |
+| M5: OCR, layout, table/formula recognition | Text-layer + self-authored Chinese OCR paths implemented; real scans partial | 1.0.x |
+| M6+: PDF/UA, OFD write/sign, RIP, `serve`, WASM exports | Implemented (browser demo/registry publish pending) | 1.0.x |
+| 信创: musl static, LoongArch, 麒麟/UOS verification | musl static + target checks done; container/real-hardware validation blocked externally (K-06) | 1.0.x |
 
 ## Contributing
 

@@ -2975,6 +2975,24 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         input.ok_or_else(|| CliError::Usage("`convert` requires an input file".to_owned()))?;
     let output =
         output.ok_or_else(|| CliError::Usage("`convert` requires `-o <out.pdf>`".to_owned()))?;
+    let output_extension = Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !matches!(
+        output_extension.as_str(),
+        "pdf" | "docx" | "pptx" | "epub" | "ofd" | "uof" | "wps" | "et" | "dps"
+    ) {
+        let label = if output_extension.is_empty() {
+            "(none)"
+        } else {
+            output_extension.as_str()
+        };
+        return Err(CliError::Usage(format!(
+            "unsupported convert output extension `{label}` (expected pdf, docx, pptx, epub, ofd, uof, wps, et, or dps)"
+        )));
+    }
     let custom_font =
         match &font_path {
             Some(path) => Some(fs::read(path).map_err(|error| {
@@ -3893,11 +3911,19 @@ fn run_interop(args: &[String]) -> Result<u8, CliError> {
                 .map_err(|error| CliError::Runtime(error.to_string()))?
         );
     } else {
-        println!(
-            "{}",
-            pagella_oracle::diff::score_row(&report_json)
-                .map_err(|error| CliError::Runtime(error.to_string()))?
-        );
+        let sources = report.rows.len();
+        let mut cells = 0usize;
+        let mut passed = 0usize;
+        for row in &report.rows {
+            for entry in &row.targets {
+                cells += 1;
+                if entry.semantic_equal && entry.ssim.unwrap_or(0.0) >= 0.999 {
+                    passed += 1;
+                }
+            }
+        }
+        let failed = cells.saturating_sub(passed);
+        println!("interop matrix: {sources} sources, {cells} cells, {passed} pass, {failed} fail");
     }
     if report.all_pass() {
         Ok(EXIT_SUCCESS)

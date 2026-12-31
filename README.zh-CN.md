@@ -51,13 +51,13 @@ read（PDF/OFD/DOCX/EPUB/扫描件）→ understand（OCR/版面/表格/公式�
 | 局限 | 影响范围 | 临时规避方式 |
 | --- | --- | --- |
 | 部分国标/专有格式仍在补齐 | OFD 1.1 全量、CAJ/KDH、CEB/CEBX/SEP 与真扫描 OCR 进行中 | 使用 `docs/api.md` 列出的已支持格式 |
-| 尚未发布到包仓库 | 无 `cargo install`、预编译二进制或软件包 | 从源码构建（见安装） |
+| 尚未发布到包仓库 | 尚无 crates.io / Homebrew / apt / rpm 发布；GitHub Release 已提供 1.0.0 预编译归档、`install.sh` 与 `pagella-up.sh` | 使用 GitHub Release 归档或从源码构建（见安装） |
 | 扫描件 OCR 仍为启发式 | 文本层 PDF 可用；纯图像扫描件在补齐中 | 尽量使用文本层 PDF |
 
 ## 核心功能
 
 - **CLI 契约**：`pagella --help` 与逐命令帮助打印用法；退出码 `0` 成功、`1` 运行时、`2` 用法、`3` 校验。
-- **格式**：DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS 读取；PDF / DOCX / PPTX / EPUB / OFD 写出；PDF 栅格化与对比。
+- **格式**：DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / ET / DPS / CAJ / KDH / CEB / CEBX / SEP / TXT 读取；PDF / DOCX / PPTX / EPUB / OFD / UOF / WPS 写出；PDF 栅格化与对比（以 `pagella convert --list` 为准）。
 - **中文排版**：clreq 禁则、标点挤压、竖排、ruby 注音、GB/T 9704-2012 公文版式（`typeset`）。
 - **密码安全**：SM2/SM3/SM4（纯 Rust）、GM CMS、PDF 国密签名、OFD 国密签章与验签、RFC 3161 时间戳结构。
 - **文档理解**：版面分析、文本层 PDF 的 OCR、电子发票 / 电子证照字段抽取。
@@ -183,7 +183,7 @@ M0 不读取任何配置文件或环境变量；选项在命令行传入，并�
 
 ## API 与模块
 
-M0 公开接口面为 `pagella` CLI。库 crate 处于 1.0 前且预冻结状态；命令参考与各 crate 职责见 [docs/api.md](./docs/api.md)。
+公开接口面为 `pagella` CLI（`1.0.0`）。库 API 仍可能调整；命令参考与各 crate 职责见 [docs/api.md](./docs/api.md)。
 
 ```text
 pagella <command> [options]
@@ -246,7 +246,7 @@ pagella/
 
 传输加密：不适用；CLI 为本地工具。计划中的 `serve` 命令仅绑定 localhost。
 
-已知风险：这是预发布构建；部分格式路径（OFD 1.1 全量、CAJ/KDH、扫描件 OCR）仍在补齐；未经隔离测试请勿用于不可信生产文档。
+已知风险：这是 1.0.0 发布构建；部分格式路径（OFD 1.1 全量、真实厂商 CAJ/CEB/SEP 变体、扫描件 OCR）仍在补齐；未经隔离测试请勿用于不可信生产文档。
 
 漏洞上报渠道：通过 GitHub Security Advisories 提交私密报告：<https://github.com/ntars/pagella/security/advisories/new>。安全策略见 [SECURITY.md](./SECURITY.md)。
 
@@ -259,7 +259,7 @@ pagella/
 | WebAssembly | `wasm32-unknown-unknown` | 编译检查（`make check-wasm`） |
 | 浏览器 / 数据库 | 不适用（无浏览器界面、无数据库） | — |
 
-明确不支持：32 位与大端目标、GPU、带口令加密的 PDF 解密（待定）、Python/Node 绑定。
+明确不支持：32 位与大端目标、GPU、非标准 PDF 安全处理器与公钥加密。
 
 ## 已知问题与限制
 
@@ -267,23 +267,23 @@ pagella/
 
 | 问题描述 | 影响范围 | 临时规避方式 | 跟踪链接 |
 | --- | --- | --- | --- |
-| CAJ/KDH、CEB/CEBX/SEP 等专有格式尚未读入 | `convert` 对应输入 | 先转为 OFD/PDF/XLSX/PPTX/DOCX | [路线图](#未来路线图) |
+| 真实厂商 CAJ/CEB/CEBX/SEP 变体尚未完整验证（自研 CAJ1/CEB1/CEBX/SEP1 容器可读） | `convert` 对应厂商输入 | 先转为 OFD/PDF/XLSX/PPTX/DOCX | [路线图](#未来路线图) |
 | 扫描件 OCR 为启发式 | 纯图像 PDF | 使用文本层 PDF | [路线图](#未来路线图) |
 
 **当前限制**
 
-文档 IR 尚未冻结（M3）；库 API 可能在不通知的情况下变更。语料字节不再分发；仅提交哈希清单、模式与来源登记。
+`doc-ir` v1 已冻结（2026-12-24）；库 API 仍可能在不通知的情况下变更。语料字节不再分发；仅提交哈希清单、模式与来源登记。
 
 **未实现功能**
 
 | 功能 | 状态 | 计划状态 |
 | --- | --- | --- |
 | OFD 1.1 全量（模板、复合对象、骑缝章） | 部分 | 进行中 |
-| CAJ/KDH、CEB/CEBX/SEP 读取 | 未开始 | 进行中 |
+| 厂商 CAJ/KDH、CEB/CEBX/SEP 全量解析（自研容器已可读） | 部分 | 进行中 |
 | 扫描件 OCR（图像→文字） | 启发式 | 进行中 |
-| CFF 大字符集子集化、RIP/CMYK、PAdES LTV | 未开始 | 计划中 |
-| WASM 绑定与浏览器 demo | 仅编译检查 | 计划中 |
-| 可复现发布产物 | 未发布 | 待注册表流程 |
+| CFF 大字符集子集化、RIP/CMYK、PAdES LTV | 部分 | 计划中 |
+| WASM 绑定与浏览器 demo | wasm32 导出与 npm smoke 通过；注册表发布待做 | 计划中 |
+| 可复现发布产物 | 1.0.0 归档与可复现构建已记录；注册表流程待做 | 待注册表流程 |
 
 ## 更新日志
 
@@ -295,12 +295,10 @@ pagella/
 
 | 计划项 | 状态 | 目标版本 |
 | --- | --- | --- |
-| M1：PDF 读取 + 栅格化（`render`）、像素 diff 与模糊测试门禁 | 预览推进中 | 1.0.0 |
-| M2：PDF 写入、编辑、表单、PAdES 签章、校验 | 计划中 | 1.0.0 |
-| M3：doc-ir 冻结 + DOCX / EPUB / OFD 读取、基础 `convert` | 计划中 | 1.0.0-beta.1 |
-| M4：clreq 排版、CJK 字体度量、OMML 公式 | 计划中 | 1.0.0-beta.2 |
-| M5：OCR、版面、表格与公式识别 | 计划中 | 1.0.0 |
-| M6+：PDF/UA、OFD 写入/签章、RIP、`serve`、WASM 绑定 | 计划中 | 1.0.0 |
+| M1–M4：PDF 读取/渲染/写入、IR、转换、排版 | 已实现 | 1.0.0 |
+| M5：OCR、版面、表格与公式识别 | 文本层与自研中文 OCR 路径已实现；真扫描件部分 | 1.0.x |
+| M6+：PDF/UA、OFD 写入/签章、RIP、`serve`、WASM 导出 | 已实现（浏览器 demo/注册表发布待做） | 1.0.x |
+| 信创：musl 静态、LoongArch、麒麟/UOS 验证 | musl 静态与目标检查完成；容器/实机验证外部阻塞（K-06） | 1.0.x |
 
 ## 参与贡献
 

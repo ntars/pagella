@@ -4697,3 +4697,72 @@ fn convert_preserves_media_image_in_docx_and_pptx() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn interop_matrix_plain_output_prints_summary() {
+    let result = pagella(&["interop", "--matrix"]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = stdout(&result);
+    assert!(
+        text.contains("25 cells"),
+        "summary missing cell count: {text}"
+    );
+    assert!(
+        text.contains("25 pass"),
+        "summary missing pass count: {text}"
+    );
+    assert!(
+        text.contains("0 fail"),
+        "summary missing fail count: {text}"
+    );
+}
+
+#[test]
+fn convert_rejects_unknown_output_extension_without_writing_file() {
+    let dir = std::env::temp_dir().join(format!("pagella-convert-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.txt");
+    std::fs::write(&input, "hello\n").expect("write input");
+    let output = dir.join("out.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "unknown output extension must fail; stdout: {} stderr: {}",
+        stdout(&result),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        !output.exists(),
+        "unknown output extension must not create a file"
+    );
+    let pdf = dir.join("out.PDF");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        std::fs::read(&pdf).is_ok_and(|bytes| bytes.starts_with(b"%PDF-")),
+        "uppercase .PDF must still produce a PDF"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

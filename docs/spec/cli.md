@@ -45,7 +45,7 @@
 | `reverse` | 逆向检视 | `inspect <file>` | `pagella.reverse/v1` |
 | `license` | 电子证照字段 | `extract <file>` `--json` | `pagella.license/v1` |
 | `invoice` | 发票字段 | `extract <file>` `--json` | `pagella.invoice/v1` |
-| `interop` | 交换矩阵 | `--matrix` `--json` | `pagella.interop/v1` |
+| `interop` | 交换矩阵 | `--matrix` `--json` | `pagella-oracle/diff@1` |
 | `gm` | SM3/SM2/RFC3161 | `sm3` `sm2-keygen` `sm2-sign` `sm2-verify` `tsa-parse` | `pagella.tsa/v1` |
 | `ofd` | OFD 签章 | `sign` `verify-sign` `--secret` `--seam` | `pagella.ofd-sign/v1` |
 | `serve` | 本地 HTTP 服务 | `--port` `--token` | HTTP/JSON + `/mcp` |
@@ -88,3 +88,8 @@ pagella convert a.docx b.xlsx c.pptx -o outdir/ --jobs 4
 - 2 个及以上位置参数 → 批处理；`-o` 为目标目录（不存在则创建）；
 - 每个输入写 `<outdir>/<stem>.pdf`；`--jobs N`（≥1）控制并发线程数（默认 1）；
 - 失败时汇总打印并以退出码 1 结束。
+
+## 9. 约定补充（第 51 轮）
+
+- `pagella interop --matrix` 非 `--json` 输出单行摘要 `interop matrix: N sources, M cells, P pass, F fail`（全部 pass 退出 0，否则退出 3）；`--json` 输出 `pagella-oracle/diff@1`（`kind=interop-matrix`）。
+- `pagella convert` 只接受已知输出扩展名：`pdf`、`docx`、`pptx`、`epub`、`ofd`、`uof`、`wps`、`et`、`dps`（大小写不敏感）；未知输出扩展名（如 `.xlsx`）按用法错误退出 2 且不创建文件。

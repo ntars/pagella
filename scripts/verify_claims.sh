@@ -282,5 +282,50 @@ else
     fail "license kinds: only $LICENSE_KINDS (need >= 6)"
 fi
 
+# 18. CLI/docs contract drift (第 51 轮): interop summary, schema, unknown
+# output extension, and documented command/test counts.
+INTEROP_PLAIN="$("$BIN" interop --matrix 2>&1)"
+INTEROP_PLAIN_RC=$?
+if [[ "$INTEROP_PLAIN_RC" -eq 0 ]] \
+    && echo "$INTEROP_PLAIN" | grep -q 'cells' \
+    && echo "$INTEROP_PLAIN" | grep -q 'pass' \
+    && echo "$INTEROP_PLAIN" | grep -q 'fail'; then
+    ok "interop --matrix (non-json) prints summary with cells/pass/fail (rc=0)"
+else
+    fail "interop --matrix (non-json) failed (rc=$INTEROP_PLAIN_RC): $INTEROP_PLAIN"
+fi
+INTEROP_DOC_SCHEMA=$(grep '^| `interop`' docs/spec/cli.md | grep -o '`pagella[^`]*`' | tail -1 | tr -d '`')
+INTEROP_ACTUAL_SCHEMA=$("$BIN" interop --matrix --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("schema",""))' 2>/dev/null || true)
+if [[ -n "$INTEROP_DOC_SCHEMA" && "$INTEROP_DOC_SCHEMA" == "$INTEROP_ACTUAL_SCHEMA" ]]; then
+    ok "docs/spec/cli.md interop schema matches CLI output ($INTEROP_ACTUAL_SCHEMA)"
+else
+    fail "docs/spec/cli.md interop schema ($INTEROP_DOC_SCHEMA) != CLI output ($INTEROP_ACTUAL_SCHEMA)"
+fi
+CONV_TMP="$(mktemp -d)"
+printf 'hello\n' > "$CONV_TMP/in.txt"
+"$BIN" convert "$CONV_TMP/in.txt" -o "$CONV_TMP/out.xlsx" >/dev/null 2>"$CONV_TMP/err.log"
+CONV_EXT_RC=$?
+if [[ "$CONV_EXT_RC" -ne 0 && ! -e "$CONV_TMP/out.xlsx" ]]; then
+    ok "convert rejects unknown output extension .xlsx (rc=$CONV_EXT_RC, no file)"
+else
+    fail "convert wrote unknown output extension .xlsx (rc=$CONV_EXT_RC)"
+fi
+rm -rf "$CONV_TMP"
+DOC_TEST_COUNT=$(grep -oE '[0-9]+ tests' docs/testing.md | head -1 | grep -oE '[0-9]+')
+INDEX_TEST_COUNT=$(grep -oE '66 块 / [0-9]+ tests' docs/index.md | head -1 | sed -E 's/.*\/ ([0-9]+) tests/\1/')
+ACTUAL_TEST_COUNT=$(cargo test --workspace -- --list 2>/dev/null | grep -c ': test$' || true)
+if [[ -n "$DOC_TEST_COUNT" && "$DOC_TEST_COUNT" == "$INDEX_TEST_COUNT" && "$DOC_TEST_COUNT" == "$ACTUAL_TEST_COUNT" ]]; then
+    ok "documented test count matches cargo test --list ($ACTUAL_TEST_COUNT)"
+else
+    fail "test count drift: docs/testing.md=$DOC_TEST_COUNT docs/index.md=$INDEX_TEST_COUNT actual=$ACTUAL_TEST_COUNT"
+fi
+DOC_CMD_COUNT=$(sed -n 's/^## 3\. 命令表（\([0-9]*\)）.*/\1/p' docs/spec/cli.md | head -1)
+ACTUAL_CMD_COUNT=$("$BIN" --help 2>&1 | awk '/^COMMANDS:/{f=1;next} f&&NF{print $1} f&&/^$/{exit}' | wc -l | tr -d ' ')
+if [[ -n "$DOC_CMD_COUNT" && "$DOC_CMD_COUNT" == "$ACTUAL_CMD_COUNT" ]]; then
+    ok "documented command count matches pagella --help ($ACTUAL_CMD_COUNT)"
+else
+    fail "command count drift: docs/spec/cli.md=$DOC_CMD_COUNT actual=$ACTUAL_CMD_COUNT"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))

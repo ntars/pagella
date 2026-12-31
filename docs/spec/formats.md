@@ -10,21 +10,22 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 | PDF | ✅ | ✅ | ✅ | ✅ | ✅（加密 R2–R6 部分） | pagella-pdf |
 | OFD | ✅ | ✅（最小 OFD 1.1 包） | — | ✅ | ✅（签章结构） | pagella-ofd |
 | EPUB | ✅ | ✅ | — | ✅ | — | pagella-epub |
-| CAJ | — | — | — | — | — | planned |
+| CAJ / KDH | ✅（自研 CAJ1 容器；真实厂商格式未验证） | — | — | ✅ | ✅（CAJ1 结构） | pagella-caj |
 | XLS | ✅ | — | — | ✅ | — | pagella-xls |
 | DOC | ✅ | — | — | ✅ | — | pagella-doc |
 | PPT | ✅ | — | — | ✅ | — | pagella-ppt |
-| UOF | ✅ | — | — | ✅ | — | pagella-wps |
-| WPS/ET/DPS | ✅（ZIP 变体） | — | — | ✅ | — | pagella-wps |
-| MD | — | — | — | — | — | planned |
+| UOF | ✅（UOF 2.0 content.xml） | ✅（最小 UOF 包） | — | ✅ | — | pagella-wps |
+| WPS/ET/DPS | ✅（ZIP/XML 与 CFB WpsText 样本） | ✅（UOF 映射最小包） | — | ✅ | — | pagella-wps |
+| CEB / CEBX / SEP | ✅（自研 CEB1/CEBX/SEP1 容器；真实厂商格式未验证） | — | — | ✅ | — | pagella-wps |
+| TXT / GB18030 / GBK | ✅（纯文本输入） | — | — | — | — | pagella-encoding |
+| MD | —（仅 `typeset` 输入，不是 `convert`） | — | — | — | — | pagella-typeset |
 | HTML | — | — | — | — | — | planned |
-| TXT | — | — | — | — | — | planned |
-| JSON | ✅ | ✅ | — | ✅ | — | pagella-ir |
+| JSON | ✅（OCR JSON 输入） | — | — | ✅ | — | pagella-ir |
 
 ## 自研来源与边界
 
 - 所有格式读入器/写出器全部自研（MIT、纯 Rust），无外部运行时依赖。
-- CAJ 写出、WPS CFB 容器、CEB/CEBX/SEP 与 UOF 写出为后续 K-04/X-03/X-04 交付物。
+- CAJ 写出、厂商 CAJ/CEB/CEBX/SEP 全量解析（当前支持自研 CAJ1/CEB1/CEBX/SEP1 与 UOF/WPS 最小包）与 CFF 大字符集子集化为后续交付物；`convert --list` 与上表一致。
 
 ## XLSX 公式支持（MB-02 / 第 49 轮）
 
@@ -49,7 +50,7 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 
 | 能力 | 状态 | 说明 / 命令 |
 |---|---|---|
-| XLSX 公式 | 支持（38 函数，数值结果） | 见上节；条件函数仅接受数值条件 |
+| XLSX 公式 | 支持（48 函数，数值/文本/布尔与错误值结果） | 见上节；支持绝对引用、文本条件、共享公式、查找函数与错误语义；跨表/通配符/科学计数法/数组与日期函数暂不支持 |
 | XLSX 图表 / 数据透视 / 条件格式 | **不支持**（降级：忽略） | 解析时不产出块、不报错；如需图表外观请先转 PDF 再走 PDF 链路 |
 | PDF 缺字字形 | **降级**（占位字形 + 正确 ToUnicode） | 默认自研字体缺字渲染为占位方框，文本层保留原 Unicode；`convert --font <ttf\|otf>` 可嵌入调用方 CJK 字体（见 `docs/fonts.md`） |
 | XLSX 宏 / VBA | **不支持** | `vbaProject.bin` 被忽略 |
