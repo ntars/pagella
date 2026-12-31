@@ -117,7 +117,15 @@ fn bench_missing_suite_is_usage_error() {
 fn bench_unknown_suite_is_usage_error() {
     let output = pagella(&["bench", "--suite", "does-not-exist", "--json"]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stdout(&output).is_empty());
+    // --json errors now emit a machine-readable payload on stdout.
+    let value: Value = serde_json::from_str(&stdout(&output)).expect("json error payload");
+    assert_eq!(value["error"]["code"], "E2");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown benchmark suite")
+    );
 }
 
 #[test]
@@ -4086,4 +4094,19 @@ fn forms_list_and_fill_roundtrip() {
     assert_eq!(pagella(&["forms", "list"]).status.code(), Some(2));
     assert_eq!(pagella(&["forms", "fill", input_s]).status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn json_errors_emit_machine_readable_payload() {
+    let output = pagella(&["text", "--json", "/nonexistent-pagella-file.pdf"]);
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_str(&stdout(&output)).expect("json error payload");
+    assert_eq!(value["error"]["code"], "E1");
+    assert!(
+        value["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("nonexistent-pagella-file")
+    );
+    assert!(value["error"]["file"].is_null());
 }

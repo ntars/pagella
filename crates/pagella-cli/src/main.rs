@@ -4514,11 +4514,30 @@ fn run(args: &[String]) -> Result<u8, CliError> {
     }
 }
 
+/// JSON error payload used when the invocation carries `--json`.
+///
+/// Shape: `{"error":{"code":"E<exit>","message":"...","file":null}}`.
+fn json_error_payload(error: &CliError) -> serde_json::Value {
+    serde_json::json!({
+        "error": {
+            "code": format!("E{}", error.code()),
+            "message": error.to_string(),
+            "file": serde_json::Value::Null,
+        }
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
+            if args.iter().any(|arg| arg == "--json") {
+                if let Ok(text) = serde_json::to_string(&json_error_payload(&error)) {
+                    println!("{text}");
+                }
+                return ExitCode::from(error.code());
+            }
             eprintln!("error: {error}");
             if matches!(error, CliError::Usage(_)) {
                 eprintln!();

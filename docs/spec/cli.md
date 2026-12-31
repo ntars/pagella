@@ -63,7 +63,18 @@
 - Shell 补全：`docs/completions/pagella.{bash,zsh,fish}`（`bash scripts/gen_completions.sh --check` 校验最新）。
 - man 页：`docs/man/pagella.1`（`mandoc docs/man/pagella.1` 可渲染）。
 
-## 6. 当前缺口（MB-04 剩余）
+## 6. `--json` 错误输出
+
+带 `--json` 的调用失败时，stdout 输出单行 JSON，退出码不变（1/2/3）：
+
+```json
+{"error":{"code":"E2","file":null,"message":"`bench` requires `--suite <name>`"}}
+```
+
+- `code` = `E` + 退出码（`E1` runtime、`E2` usage、`E3` validation）；
+- 非 `--json` 时仍走 stderr 文本（usage 错误附带顶层帮助）。
+
+## 7. 当前缺口（MB-04 剩余）
 
 - `convert` 批处理（多输入 + `-o <dir>` + `--jobs N`）未实现；
-- 全命令 `--json` 错误统一输出 `{"error":{"code","message","file"}}` 未实现（目前错误走 stderr 文本）。
+- `--help` 每命令 ≥2 真实示例尚未全部补齐。
