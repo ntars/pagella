@@ -19,7 +19,12 @@ DURATION="${STRESS_DURATION:-}"
 
 INPUT="$(ls corpus/selfhosted/files/first/docx/公文/*.docx | head -1)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+BINDIR="$(mktemp -d)"
+trap 'rm -rf "$TMP" "$BINDIR"' EXIT
+# Snapshot the binary so concurrent rebuilds cannot disturb a long run.
+cp "$BIN" "$BINDIR/pagella"
+chmod +x "$BINDIR/pagella"
+BIN="$BINDIR/pagella"
 
 FAIL=0
 START=$(date +%s)
