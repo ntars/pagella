@@ -9,7 +9,7 @@
 - [任务手册](./manual/00-install.md)：00 安装与首跑 · 01 格式转换 · 02 比对与判据 · 03 OCR · 04 公文排版 · 05 签章与国密 · 06 逆向与权限 · 07 批量与服务 · 08 嵌入 · 09 排错与错误码
 - [FAQ](./faq.md)：25 问（安装/使用/开发/贡献）
 - [迁移指南](./migration/word-wps-libreoffice.md)：Word/WPS/LibreOffice → Pagella 20 条命令映射
-- [示例工作流](../examples/workflows/README.md)：23 个可一键复跑的 CLI 用例（`python3 scripts/verify_examples.py`）
+- [示例工作流](../examples/workflows/README.md)：25 个可一键复跑的 CLI 用例（`python3 scripts/verify_examples.py`）
 - [文档站（静态）](./site/index.html)：最小静态页 + `search-index.json`
 - [CLI 参考](./api.md)：命令、选项、退出码与库 crate 边界。
 - [CLI 契约](./spec/cli.md)：27 命令表、退出码 0/1/2/3、JSON schema 清单、补全与 man。

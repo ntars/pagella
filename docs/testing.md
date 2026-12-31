@@ -71,7 +71,7 @@ make verify-claims
 - `bash scripts/reproducible.sh`：两次独立 release 构建的 SHA-256 比对（2026-12-31：同 hash，见 `docs/reproducible.md`）。
 - `bash scripts/lint_packaging.sh`：packaging 元数据（homebrew/scoop/debian/rpm/aur）+ Dockerfile + docs/install.md 版本/资产名/sha256 格式校验。
 - `bash scripts/test_packaging.sh`：lint + offline tarball 解包运行 + pagella-up（mock list-remote/install/current/list）共 6 断言。
-- `python3 scripts/verify_examples.py`：跑 `examples/workflows/*.sh`（≥20 个，当前 23 个），全过退出 0。
+- `python3 scripts/verify_examples.py`：跑 `examples/workflows/*.sh`（≥20 个，当前 25 个），全过退出 0。
 - `bash scripts/gen_completions.sh --check`：shell 补全（docs/completions/pagella.{bash,zsh,fish}）与 `pagella --help` 命令表一致；`mandoc docs/man/pagella.1` 可渲染 man 页。
 - `python3 scripts/gen_site_index.py`：从 docs markdown 生成 `docs/site/search-index.json`（当前 64 条）。
 - `bash scripts/sign_artifacts.sh <dir>` / `bash scripts/verify_artifacts.sh <dir> <pubkey>`：SHA256SUMS 的 openssl 签名与验签（MB-07）。

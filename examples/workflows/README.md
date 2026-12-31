@@ -29,3 +29,5 @@ python3 scripts/verify_examples.py
 - `w21-diff-render.sh` — render 两次 + diff（应无差异）
 - `w22-merge-split.sh` — merge + split 往返
 - `w23-ofd-sign-verify.sh` — OFD 签章 + 验签
+- `w24-bench-scale.sh` — bench --suite scale（6 个 in-process 规模用例）
+- `w25-json-error.sh` — `--json` 错误输出（E2 + 退出码 2）
