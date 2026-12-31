@@ -42,7 +42,7 @@ CI 的 `coverage` job 运行：
 cargo llvm-cov --workspace --lcov --output-path lcov.info --fail-under-lines 60
 ```
 
-- 最低门槛：**总行覆盖率 ≥ 60%**；每次改动后记录实测值（本地下文）。
+- 最低门槛：**总行覆盖率 ≥ 80%**（MB-07 起从 60% 提到 80%，`coverage_gate.sh` 与 CI 同步）；每次改动后记录实测值（本地下文）。
 - 本地无 `cargo-llvm-cov` 时以 `cargo test --workspace` 全绿作为最低门禁。
 - 红探针：人为删除某 crate 的测试 → 覆盖率低于门槛时 CI 失败。
 - **2026-12-31 实测**（`bash scripts/coverage_gate.sh`，cargo llvm-cov 表格）：
@@ -72,9 +72,9 @@ make verify-claims
 
 ## Fuzz targets (W-19)
 
-`fuzz/fuzz_targets/` 共 8 个：`pdf_lexer`、`pdf_page_tree`、`pdf_content`、`ir`、`ofd_package`、`docx_package`、`epub_package`、`write_ops`；
-`nightly-fuzz.yml` 矩阵覆盖全部 8 个 target。本地 `cargo check --manifest-path fuzz/Cargo.toml` 通过。
-1h 持续运行记录待 nightly 跑后补充。
+`fuzz/fuzz_targets/` 共 10 个：`pdf_lexer`、`pdf_page_tree`、`pdf_content`、`ir`、`ofd_package`、`docx_package`、`epub_package`、`write_ops`、`epub_rewrite`、`oracle_report_json`（2026-12-31 新增 2 个）；
+`nightly-fuzz.yml` 矩阵覆盖全部 10 个 target（各 1h）。本地 `cargo +nightly check --manifest-path fuzz/Cargo.toml` 通过；`cargo fuzz list` 10 行。
+1h 持续运行记录见下文 `write_ops` 的 2026-12-27 记录；其余 target 待 nightly 跑后补充。
 
 ## 性能与内存基线（W-18）
 

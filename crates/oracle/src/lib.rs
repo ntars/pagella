@@ -3,6 +3,8 @@
 //! The crate only compares source cases with reference artifacts and emits
 //! reports. It does not read or write the formats under test.
 
+#![forbid(unsafe_code)]
+
 pub mod adapters;
 pub mod baseline;
 pub mod diff;

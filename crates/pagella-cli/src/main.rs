@@ -1,5 +1,7 @@
 //! The `pagella` command-line binary.
 
+#![forbid(unsafe_code)]
+
 mod error;
 mod help;
 mod sbom;
