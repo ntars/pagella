@@ -3465,6 +3465,13 @@ fn run_typeset(args: &[String]) -> Result<u8, CliError> {
         "gongwen-letter" => pagella_typeset::gongwen::GongwenTemplate::Letter,
         "gongwen-minutes" => pagella_typeset::gongwen::GongwenTemplate::Minutes,
         "gongwen-decision" => pagella_typeset::gongwen::GongwenTemplate::Decision,
+        "gongwen-order" => pagella_typeset::gongwen::GongwenTemplate::Order,
+        "gongwen-announcement" => pagella_typeset::gongwen::GongwenTemplate::Announcement,
+        "gongwen-circular" => pagella_typeset::gongwen::GongwenTemplate::Circular,
+        "gongwen-proposal" => pagella_typeset::gongwen::GongwenTemplate::Proposal,
+        "gongwen-communique" => pagella_typeset::gongwen::GongwenTemplate::Communique,
+        "gongwen-resolution" => pagella_typeset::gongwen::GongwenTemplate::Resolution,
+        "gongwen-instruction" => pagella_typeset::gongwen::GongwenTemplate::Instruction,
         other => {
             return Err(CliError::Usage(format!(
                 "unknown gongwen template `{other}`"

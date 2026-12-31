@@ -3,7 +3,7 @@
 ## 公文版式（GB/T 9704-2012）
 
 - 实现：`crates/pagella-typeset/src/gongwen.rs`（纯 Rust，自研数值来自公开规范）
-- 8 类模板：`templates/gongwen/*.tpl.json`（通知/通报/报告/请示/批复/函/纪要/决定）
+- 15 类模板：`templates/gongwen/*.tpl.json`（通知/通报/报告/请示/批复/函/纪要/决定/命令/公告/通告/议案/公报/决议/指示）
 - 核心参数：
   - A4 210×297mm；版心 156×225mm（左边距 28mm、天头 37mm）
   - 22 行 × 28 字；行距 = 225mm/22 ≈ 28.99pt；字距 = 156mm/28 ≈ 15.80pt

@@ -1,7 +1,7 @@
 //! Chinese official document layout (GB/T 9704-2012) — self-developed.
 //!
 //! Defines the type area, grid (22 lines × 28 characters), font sizes,
-//! header/footer placement and 8 standard template kinds. No standard text
+//! header/footer placement and 15 standard template kinds. No standard text
 //! is copied; only numeric layout parameters from the public specification.
 
 /// Millimetres to points (1 pt = 25.4/72 mm).
@@ -35,7 +35,7 @@ pub const LINE_PITCH_PT: f64 = TYPE_AREA_HEIGHT_PT / LINES_PER_PAGE as f64;
 /// Character pitch derived from type area width / 28 characters.
 pub const CHAR_PITCH_PT: f64 = TYPE_AREA_WIDTH_PT / CHARS_PER_LINE as f64;
 
-/// One of the 8 official document template kinds.
+/// One of the 15 official document template kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GongwenTemplate {
     /// 通知
@@ -54,6 +54,20 @@ pub enum GongwenTemplate {
     Minutes,
     /// 决定
     Decision,
+    /// 命令
+    Order,
+    /// 公告
+    Announcement,
+    /// 通告
+    Circular,
+    /// 议案
+    Proposal,
+    /// 公报
+    Communique,
+    /// 决议
+    Resolution,
+    /// 指示
+    Instruction,
 }
 
 impl GongwenTemplate {
@@ -69,6 +83,13 @@ impl GongwenTemplate {
             Self::Letter => "gongwen-letter",
             Self::Minutes => "gongwen-minutes",
             Self::Decision => "gongwen-decision",
+            Self::Order => "gongwen-order",
+            Self::Announcement => "gongwen-announcement",
+            Self::Circular => "gongwen-circular",
+            Self::Proposal => "gongwen-proposal",
+            Self::Communique => "gongwen-communique",
+            Self::Resolution => "gongwen-resolution",
+            Self::Instruction => "gongwen-instruction",
         }
     }
 
@@ -84,12 +105,19 @@ impl GongwenTemplate {
             Self::Letter => "函",
             Self::Minutes => "纪要",
             Self::Decision => "决定",
+            Self::Order => "命令",
+            Self::Announcement => "公告",
+            Self::Circular => "通告",
+            Self::Proposal => "议案",
+            Self::Communique => "公报",
+            Self::Resolution => "决议",
+            Self::Instruction => "指示",
         }
     }
 
-    /// All 8 templates in canonical order.
+    /// All 15 templates in canonical order.
     #[must_use]
-    pub fn all() -> [Self; 8] {
+    pub fn all() -> [Self; 15] {
         [
             Self::Notice,
             Self::Bulletin,
@@ -99,6 +127,13 @@ impl GongwenTemplate {
             Self::Letter,
             Self::Minutes,
             Self::Decision,
+            Self::Order,
+            Self::Announcement,
+            Self::Circular,
+            Self::Proposal,
+            Self::Communique,
+            Self::Resolution,
+            Self::Instruction,
         ]
     }
 }
@@ -182,9 +217,9 @@ mod tests {
     }
 
     #[test]
-    fn eight_templates_are_distinct() {
+    fn fifteen_templates_are_distinct() {
         let all = GongwenTemplate::all();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 15);
         let ids: Vec<&str> = all.iter().map(|t| t.id()).collect();
         for id in &ids {
             assert_eq!(ids.iter().filter(|x| **x == *id).count(), 1);

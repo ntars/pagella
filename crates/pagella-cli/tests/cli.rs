@@ -3989,3 +3989,48 @@ fn edit_ops_all_valid_keys_apply() {
     let bytes = std::fs::read(&out).expect("output written");
     assert!(bytes.starts_with(b"%PDF"));
 }
+
+#[test]
+fn typeset_gongwen_all_fifteen_templates_emit_pdf() {
+    let dir = std::env::temp_dir().join(format!("pagella-gongwen-all-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = dir.join("doc.md");
+    std::fs::write(&src, "# 标题\n正文内容\n").expect("write md");
+    for id in [
+        "gongwen-notice",
+        "gongwen-bulletin",
+        "gongwen-report",
+        "gongwen-request",
+        "gongwen-reply",
+        "gongwen-letter",
+        "gongwen-minutes",
+        "gongwen-decision",
+        "gongwen-order",
+        "gongwen-announcement",
+        "gongwen-circular",
+        "gongwen-proposal",
+        "gongwen-communique",
+        "gongwen-resolution",
+        "gongwen-instruction",
+    ] {
+        let out = dir.join(format!("{id}.pdf"));
+        let result = pagella(&[
+            "typeset",
+            "--template",
+            id,
+            src.to_str().expect("src"),
+            "-o",
+            out.to_str().expect("out"),
+        ]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{id}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let bytes = std::fs::read(&out).expect("output written");
+        assert!(bytes.starts_with(b"%PDF-"), "{id} did not emit a PDF");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12,7 +12,7 @@ pagella typeset --template gongwen-notice notice.md -o notice.pdf
 pagella validate notice.pdf --profile gongwen --json
 ```
 
-- 模板 id：`pagella typeset --help` 列出当前可用模板（通知/请示/报告/批复/决定/意见/函/纪要 等）。
+- 模板 id：15 类（`gongwen-notice` 通知、`gongwen-bulletin` 通报、`gongwen-report` 报告、`gongwen-request` 请示、`gongwen-reply` 批复、`gongwen-letter` 函、`gongwen-minutes` 纪要、`gongwen-decision` 决定、`gongwen-order` 命令、`gongwen-announcement` 公告、`gongwen-circular` 通告、`gongwen-proposal` 议案、`gongwen-communique` 公报、`gongwen-resolution` 决议、`gongwen-instruction` 指示）。
 - 输入为 Markdown（一级标题/正文/落款等）。
 - 校验：`--profile gongwen` 输出 `pagella.validate/v1`（valid/errors）。
 

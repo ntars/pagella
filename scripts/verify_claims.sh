@@ -212,5 +212,13 @@ else
     fail "docs/migration/word-wps-libreoffice.md has only $MIG_COUNT mappings (need >= 10)"
 fi
 
+# 12. Gongwen templates (MB-10).
+TPL_COUNT=$(ls templates/gongwen/*.tpl.json 2>/dev/null | wc -l | tr -d ' ')
+if [[ "$TPL_COUNT" -ge 15 ]]; then
+    ok "templates/gongwen has $TPL_COUNT template files (>= 15)"
+else
+    fail "templates/gongwen has only $TPL_COUNT template files (need >= 15)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
