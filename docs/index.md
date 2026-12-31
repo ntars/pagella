@@ -21,6 +21,7 @@
 - [发布流程](./release-process.md)：分支、tag、Release、回滚、热修。
 - [遥测与联网声明](./telemetry.md)：无遥测、无联网 + 可验证断言。
 - [威胁模型](./threat-model.md)：不可信文件解析 / 服务端口 / 依赖供应链 / 密钥四类攻击面与缓解。
+- [可复现构建](./reproducible.md)：`--remap-path-prefix` + 两次独立构建 SHA-256 比对。
 - [兼容性矩阵与变更记录](./compatibility.md)：接口/格式兼容承诺与变更。
 - [ADR 索引](./adr/README.md)：不可逆决定。
 

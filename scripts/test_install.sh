@@ -122,5 +122,53 @@ else
   check "workflow-5 unknown option exits 2 (rc=$rc)" 1
 fi
 
+# 6. --verify-sig with a matching signature (openssl demo key)
+if command -v openssl >/dev/null 2>&1; then
+  KEY="$TMP/signing-key.pem"
+  PUB="$TMP/signing-pub.pem"
+  openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$KEY" >/dev/null 2>&1
+  openssl pkey -in "$KEY" -pubout -out "$PUB" >/dev/null 2>&1
+  SIGREL="$TMP/signed"
+  mkdir -p "$SIGREL"
+  cp "$REL/$asset" "$SIGREL/$asset"
+  cp "$REL/SHA256SUMS" "$SIGREL/SHA256SUMS"
+  if PAGELLA_SIGNING_KEY="$KEY" bash scripts/sign_artifacts.sh "$SIGREL" >/dev/null 2>&1; then
+    PAGELLA_BASE_URL="file://$SIGREL" PAGELLA_VERSION=1.0.0 PAGELLA_INSTALL_DIR="$TMP/bin6" \
+      PAGELLA_SIGNING_PUBKEY="$PUB" sh scripts/install.sh --verify-sig >/dev/null 2>&1
+    rc=$?
+    if [[ "$rc" -eq 0 && -x "$TMP/bin6/pagella" ]]; then
+      check "workflow-6 --verify-sig accepts a valid signature" 0
+    else
+      check "workflow-6 --verify-sig accepts a valid signature (rc=$rc)" 1
+    fi
+    bash scripts/verify_artifacts.sh "$SIGREL" "$PUB" >/dev/null 2>&1
+    check "workflow-7 verify_artifacts.sh accepts the signed digest" $?
+    # tampered signature -> non-zero
+    BADSIG="$TMP/badsig"
+    mkdir -p "$BADSIG"
+    cp "$SIGREL/$asset" "$SIGREL/SHA256SUMS" "$BADSIG/"
+    printf 'not-a-signature' > "$BADSIG/SHA256SUMS.sig"
+    PAGELLA_BASE_URL="file://$BADSIG" PAGELLA_VERSION=1.0.0 PAGELLA_INSTALL_DIR="$TMP/bin7" \
+      PAGELLA_SIGNING_PUBKEY="$PUB" sh scripts/install.sh --verify-sig >/dev/null 2>&1
+    rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+      check "workflow-8 tampered SHA256SUMS.sig is rejected (rc=$rc)" 0
+    else
+      check "workflow-8 tampered SHA256SUMS.sig is rejected (rc=$rc)" 1
+    fi
+    # --verify-sig without a public key -> usage (2)
+    PAGELLA_BASE_URL="file://$SIGREL" PAGELLA_VERSION=1.0.0 PAGELLA_INSTALL_DIR="$TMP/bin8" \
+      sh scripts/install.sh --verify-sig >/dev/null 2>&1
+    rc=$?
+    if [[ "$rc" -eq 2 ]]; then
+      check "workflow-9 --verify-sig without PAGELLA_SIGNING_PUBKEY exits 2" 0
+    else
+      check "workflow-9 --verify-sig without PAGELLA_SIGNING_PUBKEY exits 2 (rc=$rc)" 1
+    fi
+  else
+    check "workflow-6 signing with openssl" 1
+  fi
+fi
+
 echo "test_install: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

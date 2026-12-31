@@ -38,7 +38,7 @@
 | SHA256SUMS 缺本资产条目 → 非 0 退出（rc=1） | PASS |
 | 未知选项 → usage error（rc=2） | PASS |
 
-`test_install: 5 passed, 0 failed`。
+`test_install: 9 passed, 0 failed`（含 MB-07 新增的 `--verify-sig` 签名 4 条：valid sig 通过、verify_artifacts 通过、篡改 .sig rc=1、缺公钥 env rc=2）。
 
 ## 3. Release 资产与真实下载实测（待外部步骤）
 

@@ -7,20 +7,24 @@
 #   sh scripts/install.sh --verify
 #
 # Options:
-#   --verify   download and verify SHA-256 only; do not install
+#   --verify       download and verify SHA-256 only; do not install
+#   --verify-sig   also verify SHA256SUMS.sig with PAGELLA_SIGNING_PUBKEY
 #
 # Environment overrides:
 #   PAGELLA_VERSION=1.0.0               release tag to install (default: latest)
 #   PAGELLA_INSTALL_DIR=/usr/local/bin  target directory (must be writable)
 #   PAGELLA_BASE_URL=...                download base URL (http(s):// or file://)
+#   PAGELLA_SIGNING_PUBKEY=/path/pub.pem public key PEM for --verify-sig
 set -eu
 
 verify_only=0
+verify_sig=0
 for arg in "$@"; do
   case "$arg" in
     --verify) verify_only=1 ;;
+    --verify-sig) verify_sig=1 ;;
     -h|--help)
-      sed -n '2,15p' "$0" 2>/dev/null || true
+      sed -n '2,17p' "$0" 2>/dev/null || true
       exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
@@ -90,6 +94,20 @@ trap 'rm -rf "$tmp"' EXIT
 echo "downloading $base/$asset" >&2
 fetch "$base/$asset" "$tmp/$asset"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
+
+if [ "$verify_sig" -eq 1 ]; then
+  if [ -z "${PAGELLA_SIGNING_PUBKEY:-}" ]; then
+    echo "--verify-sig requires PAGELLA_SIGNING_PUBKEY=<public key PEM>" >&2
+    exit 2
+  fi
+  fetch "$base/SHA256SUMS.sig" "$tmp/SHA256SUMS.sig"
+  if ! openssl dgst -sha256 -verify "$PAGELLA_SIGNING_PUBKEY" \
+      -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" >/dev/null 2>&1; then
+    echo "signature verification failed for SHA256SUMS" >&2
+    exit 1
+  fi
+  echo "verified SHA256SUMS signature" >&2
+fi
 
 expected="$(grep "  ${asset}\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -1 || true)"
 if [ -z "$expected" ]; then
