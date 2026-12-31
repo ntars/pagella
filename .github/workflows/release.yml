@@ -103,11 +103,22 @@ jobs:
           mkdir -p dist
           find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} dist/ \;
           cp artifacts/release-notes/RELEASE_NOTES.md RELEASE_NOTES.md
+          cp artifacts/release-notes/RELEASE_NOTES.md dist/RELEASE_NOTES.md
           cp artifacts/sbom/sbom.cdx.json dist/sbom.cdx.json
           find artifacts -type f -name '*.sha256' -exec cat {} \; | sort -k2 > dist/SHA256SUMS
           ls -la dist
+      - name: Detect signing secret
+        id: signing
+        env:
+          SIGNING_KEY: ${{ secrets.PAGELLA_SIGNING_KEY }}
+        run: |
+          if [ -n "$SIGNING_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Sign SHA256SUMS (optional, only when signing secret is configured)
-        if: ${{ secrets.PAGELLA_SIGNING_KEY != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         env:
           SIGNING_KEY: ${{ secrets.PAGELLA_SIGNING_KEY }}
         run: |

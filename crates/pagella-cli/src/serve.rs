@@ -556,10 +556,11 @@ mod tests {
         );
         std::fs::write(&path, pdf).expect("write pdf");
         let path_str = path.to_str().expect("path");
+        let path_json = serde_json::to_string(path_str).expect("path json");
         let response = handle_request(&request(
             "POST",
             "/tool",
-            &format!(r#"{{"name":"pdf_text","arguments":{{"path":"{path_str}","page":1}}}}"#),
+            &format!(r#"{{"name":"pdf_text","arguments":{{"path":{path_json},"page":1}}}}"#),
         ));
         assert_eq!(response.status, 200);
         assert_eq!(response.body["schema"], "pagella.text/v1");
@@ -567,7 +568,7 @@ mod tests {
         let bad = handle_request(&request(
             "POST",
             "/tool",
-            &format!(r#"{{"name":"pdf_text","arguments":{{"path":"{path_str}","page":0}}}}"#),
+            &format!(r#"{{"name":"pdf_text","arguments":{{"path":{path_json},"page":0}}}}"#),
         ));
         assert_eq!(bad.status, 400);
         let _ = std::fs::remove_dir_all(dir);
@@ -647,11 +648,12 @@ mod tests {
         );
         std::fs::write(&path, pdf).expect("write pdf");
         let path_str = path.to_str().expect("path");
+        let path_json = serde_json::to_string(path_str).expect("path json");
 
         let info = handle_request(&request(
             "POST",
             "/tool",
-            &format!(r#"{{"name":"info","arguments":{{"path":"{path_str}"}}}}"#),
+            &format!(r#"{{"name":"info","arguments":{{"path":{path_json}}}}}"#),
         ));
         assert_eq!(info.status, 200);
         assert_eq!(info.body["pages"], 1);
@@ -661,7 +663,7 @@ mod tests {
             "POST",
             "/tool",
             &format!(
-                r#"{{"name":"render_page","arguments":{{"path":"{path_str}","page":1,"dpi":72}}}}"#
+                r#"{{"name":"render_page","arguments":{{"path":{path_json},"page":1,"dpi":72}}}}"#
             ),
         ));
         assert_eq!(render.status, 200);
@@ -675,7 +677,7 @@ mod tests {
         let bad_page = handle_request(&request(
             "POST",
             "/tool",
-            &format!(r#"{{"name":"render_page","arguments":{{"path":"{path_str}","page":9}}}}"#),
+            &format!(r#"{{"name":"render_page","arguments":{{"path":{path_json},"page":9}}}}"#),
         ));
         assert_eq!(bad_page.status, 400);
         let _ = std::fs::remove_dir_all(dir);

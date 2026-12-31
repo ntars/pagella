@@ -25,6 +25,9 @@ jobs:
         run: cargo install cargo-fuzz --locked
       - name: Run ${{ matrix.target }} for one hour
         working-directory: fuzz
+        env:
+          # rust-toolchain.toml pins stable; cargo-fuzz needs nightly for -Z.
+          RUSTUP_TOOLCHAIN: nightly
         run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=3600
       - name: Upload fuzz artifacts on failure
         if: failure()

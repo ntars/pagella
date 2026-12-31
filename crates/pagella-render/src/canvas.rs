@@ -903,7 +903,14 @@ mod tests {
             }
         }
         assert_eq!(rendered, reference.rgb);
-        assert_eq!(Canvas::simd_backend(), "neon");
+        let expected_backend = if cfg!(target_arch = "aarch64") {
+            "neon"
+        } else if cfg!(target_arch = "x86_64") {
+            "avx2"
+        } else {
+            "scalar"
+        };
+        assert_eq!(Canvas::simd_backend(), expected_backend);
     }
 
     use super::*;
