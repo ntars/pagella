@@ -32,7 +32,7 @@ members = [
 default-members = ["crates/pagella-cli"]
 
 [workspace.package]
-version = "1.0.0-alpha.6"
+version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -40,34 +40,34 @@ repository = "https://github.com/ntars/pagella"
 authors = ["Pagella contributors"]
 
 [workspace.dependencies]
-pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-alpha.6" }
-pagella-oracle = { path = "crates/oracle", version = "1.0.0-alpha.6" }
+pagella-ir = { path = "crates/pagella-ir", version = "1.0.0-rc.1" }
+pagella-oracle = { path = "crates/oracle", version = "1.0.0-rc.1" }
 roxmltree = "0.20"
 zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
-pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-alpha.6" }
-pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-alpha.6" }
-pagella-render = { path = "crates/pagella-render", version = "1.0.0-alpha.6" }
-pagella-write = { path = "crates/pagella-write", version = "1.0.0-alpha.6" }
-pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-alpha.6" }
-pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-alpha.6" }
-pagella-encoding = { path = "crates/pagella-encoding", version = "1.0.0-alpha.6" }
-pagella-xlsx = { path = "crates/pagella-xlsx", version = "1.0.0-alpha.6" }
-pagella-interop = { path = "crates/pagella-interop", version = "1.0.0-alpha.6" }
-pagella-wps = { path = "crates/pagella-wps", version = "1.0.0-alpha.6" }
-pagella-cfb = { path = "crates/pagella-cfb", version = "1.0.0-alpha.6" }
-pagella-xls = { path = "crates/pagella-xls", version = "1.0.0-alpha.6" }
-pagella-doc = { path = "crates/pagella-doc", version = "1.0.0-alpha.6" }
-pagella-ppt = { path = "crates/pagella-ppt", version = "1.0.0-alpha.6" }
-pagella-invoice = { path = "crates/pagella-invoice", version = "1.0.0-alpha.6" }
-pagella-caj = { path = "crates/pagella-caj", version = "1.0.0-alpha.6" }
-pagella-wasm = { path = "crates/pagella-wasm", version = "1.0.0-alpha.6" }
-pagella-license = { path = "crates/pagella-license", version = "1.0.0-alpha.6" }
-pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-alpha.6" }
-pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-alpha.6" }
-pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-alpha.6" }
-pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-alpha.6" }
-pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-alpha.6" }
-pagella-understand = { path = "crates/pagella-understand", version = "1.0.0-alpha.6" }
+pagella-pdf = { path = "crates/pagella-pdf", version = "1.0.0-rc.1" }
+pagella-bench = { path = "crates/pagella-bench", version = "1.0.0-rc.1" }
+pagella-render = { path = "crates/pagella-render", version = "1.0.0-rc.1" }
+pagella-write = { path = "crates/pagella-write", version = "1.0.0-rc.1" }
+pagella-docx = { path = "crates/pagella-docx", version = "1.0.0-rc.1" }
+pagella-pptx = { path = "crates/pagella-pptx", version = "1.0.0-rc.1" }
+pagella-encoding = { path = "crates/pagella-encoding", version = "1.0.0-rc.1" }
+pagella-xlsx = { path = "crates/pagella-xlsx", version = "1.0.0-rc.1" }
+pagella-interop = { path = "crates/pagella-interop", version = "1.0.0-rc.1" }
+pagella-wps = { path = "crates/pagella-wps", version = "1.0.0-rc.1" }
+pagella-cfb = { path = "crates/pagella-cfb", version = "1.0.0-rc.1" }
+pagella-xls = { path = "crates/pagella-xls", version = "1.0.0-rc.1" }
+pagella-doc = { path = "crates/pagella-doc", version = "1.0.0-rc.1" }
+pagella-ppt = { path = "crates/pagella-ppt", version = "1.0.0-rc.1" }
+pagella-invoice = { path = "crates/pagella-invoice", version = "1.0.0-rc.1" }
+pagella-caj = { path = "crates/pagella-caj", version = "1.0.0-rc.1" }
+pagella-wasm = { path = "crates/pagella-wasm", version = "1.0.0-rc.1" }
+pagella-license = { path = "crates/pagella-license", version = "1.0.0-rc.1" }
+pagella-gm = { path = "crates/pagella-gm", version = "1.0.0-rc.1" }
+pagella-tsa = { path = "crates/pagella-tsa", version = "1.0.0-rc.1" }
+pagella-epub = { path = "crates/pagella-epub", version = "1.0.0-rc.1" }
+pagella-ofd = { path = "crates/pagella-ofd", version = "1.0.0-rc.1" }
+pagella-typeset = { path = "crates/pagella-typeset", version = "1.0.0-rc.1" }
+pagella-understand = { path = "crates/pagella-understand", version = "1.0.0-rc.1" }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
 rsa = { version = "0.9.10", features = ["sha2", "getrandom"] }

@@ -1,38 +1,38 @@
 # 测试与覆盖率（W-21）
 
-## 测试分布（2026-12-27）
+## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**64 个 `test result: ok` 块，524 tests，0 失败**（2026-12-28 实测）。
+`cargo test --workspace`：**64 个 `test result: ok` 块，882 tests，0 失败**（2026-12-31 实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
-| pagella-typeset | 62 | clreq/禁则/ruby/gongwen/math/vertical |
-| pagella-write | 83 | PDF 写、签名、PDF/UA、validate |
-| pagella-cli | 85 | 集成测试（CLI 全命令） |
-| pagella-render | 28 | 光栅化、diff、type1/image |
-| pagella-understand | 50 | OCR、layout、tensor |
-| pagella-pdf | 42 | lexer/parser/content/filters/images |
-| pagella-docx | 22 | OOXML 读/写 |
+| pagella-pdf | 213 | lexer/parser/content/filters/images/fonts/geom |
+| pagella-cli | 131 | 集成测试（CLI 全命令） |
+| pagella-write | 130 | PDF 写、签名、PDF/UA、validate |
+| pagella-render | 111 | 光栅化、diff、type1/image |
+| pagella-typeset | 72 | clreq/禁则/ruby/gongwen/math/vertical |
+| pagella-understand | 59 | OCR、layout、tensor |
+| pagella-docx | 26 | OOXML 读/写 |
+| pagella-bench | 20 | bench/corpus |
+| pagella-ofd | 14 | 读/写/签章/验证 |
+| pagella-epub | 14 | container/OPF/css/write |
+| pagella-ir | 13 | IR/golden/source/spec |
 | pagella-gm | 12 | SM3/SM4/SM2/CMS |
-| pagella-bench | 12 | bench/corpus |
-| oracle | 8 | report/diff/adapters |
-| pagella-epub | 8 | container/OPF/css/write |
-| pagella-encoding | 7 | GB18030 全码点表 |
-| pagella-ir | 7 | IR/golden/source/spec |
-| pagella-ofd | 5 | 读/写/签章/验证 |
+| oracle | 9 | report/diff/adapters |
+| pagella-xlsx | 8 | 读 + 公式 |
+| pagella-encoding | 8 | GB18030 全码点表 |
+| pagella-doc | 6 | Word97 |
+| pagella-wps | 4 | UOF/WPS |
 | pagella-tsa | 4 | RFC 3161 DER |
-| pagella-xlsx | 4 | 读 + 公式 |
-| pagella-cfb | 3 | CFB 容器 |
-| pagella-doc | 3 | Word97 |
-| pagella-invoice | 3 | 发票字段 |
-| pagella-license | 3 | 证照字段 |
-| pagella-interop | 2 | 交换矩阵 |
-| pagella-ppt | 2 | PowerPoint97 |
-| pagella-pptx | 2 | PresentationML |
-| pagella-wps | 2 | UOF/WPS |
-| pagella-xls | 2 | BIFF8 |
+| pagella-ppt | 4 | PowerPoint97 |
+| pagella-invoice | 4 | 发票字段 |
 | pagella-caj | 4 | CAJ1 合成容器 |
-| pagella-wasm | 1 | base64 / WASM 导出 |
+| pagella-wasm | 3 | base64 / WASM 导出 |
+| pagella-license | 3 | 证照字段 |
+| pagella-interop | 3 | 交换矩阵 |
+| pagella-cfb | 3 | CFB 容器 |
+| pagella-xls | 2 | BIFF8 |
+| pagella-pptx | 2 | PresentationML |
 
 ## 覆盖率门禁
 
@@ -45,6 +45,8 @@ cargo llvm-cov --workspace --lcov --output-path lcov.info --fail-under-lines 60
 - 最低门槛：**总行覆盖率 ≥ 60%**；每次改动后记录实测值（本地下文）。
 - 本地无 `cargo-llvm-cov` 时以 `cargo test --workspace` 全绿作为最低门禁。
 - 红探针：人为删除某 crate 的测试 → 覆盖率低于门槛时 CI 失败。
+- **2026-12-31 实测**（`bash scripts/coverage_gate.sh`，cargo llvm-cov 表格）：
+  **区域 84.76%（71212 中 10850 未覆盖）、函数执行 77.96%（5314 中 1171 未执行）、行 84.95%（56726 中 8536 未覆盖）**。
 
 ## 语料回归
 
