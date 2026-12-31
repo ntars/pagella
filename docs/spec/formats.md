@@ -43,6 +43,7 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 - 查找函数：`VLOOKUP(lookup, table, col, FALSE/TRUE)`（精确/升序近似）、`INDEX`、`MATCH(lookup, array, 0|1|-1)`；
 - 错误语义：`#DIV/0!`、`#VALUE!`、`#REF!`、`#NAME?`、`#NUM!`、`#N/A` 在运算中显式传播并写入结果单元格，`IFERROR` 可捕获；`evaluate_value()` 返回 `Value`，旧的 `evaluate()` 数值 API 保持兼容（错误映射为 `Err`）；
 - 读取器展开共享公式（`<f t="shared" si="..">` 主单元格 + 依赖格相对引用按行/列偏移重写，`$` 绝对引用不偏移）；公式引用使用未格式化的数值（千分位/百分比等显示格式不影响计算）。
+- 边界：跨表引用（`Sheet2!A1`）、通配符条件（`"app*"`）、科学计数法字面量（`1E3`）、数组公式与日期函数暂不支持；不支持的公式保留缓存值，无缓存时写 `#VALUE!`（循环引用写 `#REF!`）。
 
 ## 能力边界与降级声明（MB-02）
 
