@@ -1,9 +1,10 @@
 //! PPTX (PresentationML) reader for Pagella document IR.
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use pagella_ir::{
-    Block, BlockKind, Document as IrDocument, Line, Page, Rect, Style,
+    Block, BlockKind, Document as IrDocument, Line, Page, Rect, ResourceKind, ResourceRef, Style,
     source::{ConversionLoss, SourceFormat},
 };
 use roxmltree::Document as XmlDocument;
@@ -119,6 +120,77 @@ fn append_table_blocks(
     true
 }
 
+fn read_optional_text(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<String> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut buf = String::new();
+    entry.read_to_string(&mut buf).ok()?;
+    Some(buf)
+}
+
+fn resolve_target(base_dir: &str, target: &str) -> String {
+    if let Some(stripped) = target.strip_prefix('/') {
+        return stripped.to_owned();
+    }
+    let mut parts: Vec<&str> = base_dir
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    for segment in target.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn slide_relationships(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    slide_path: &str,
+) -> HashMap<String, String> {
+    let mut relations = HashMap::new();
+    let (dir, file) = slide_path.rsplit_once('/').unwrap_or(("", slide_path));
+    let rels_path = format!("{dir}/_rels/{file}.rels");
+    let Some(rels_xml) = read_optional_text(archive, &rels_path) else {
+        return relations;
+    };
+    let Ok(xml) = XmlDocument::parse(&rels_xml) else {
+        return relations;
+    };
+    for relationship in xml
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
+    {
+        let Some(id) = relationship.attribute("Id") else {
+            continue;
+        };
+        let Some(target) = relationship.attribute("Target") else {
+            continue;
+        };
+        relations.insert(id.to_owned(), resolve_target(dir, target));
+    }
+    relations
+}
+
+fn picture_alt(shape: roxmltree::Node<'_, '_>) -> Option<String> {
+    shape
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "cNvPr")
+        .and_then(|node| {
+            node.attributes()
+                .find(|attribute| attribute.name() == "descr")
+                .or_else(|| {
+                    node.attributes()
+                        .find(|attribute| attribute.name() == "title")
+                })
+                .map(|attribute| attribute.value().to_owned())
+        })
+        .filter(|value| !value.is_empty())
+}
+
 /// Reads a PPTX package into an IR document.
 pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
     let mut archive =
@@ -184,6 +256,7 @@ pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
     }
 
     let mut pages = Vec::new();
+    let mut resources: Vec<ResourceRef> = Vec::new();
     for path in &slide_paths {
         let slide_xml = match read_text_part(&mut archive, path) {
             Ok(x) => x,
@@ -191,12 +264,56 @@ pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
         };
         let slide_doc = XmlDocument::parse(&slide_xml)
             .map_err(|error| PptxError::Write(format!("{path}: {error}")))?;
+        let slide_rels = slide_relationships(&mut archive, path);
         let mut blocks = Vec::new();
         let mut reading_order = 0u32;
         for shape in slide_doc.descendants().filter(|node| {
-            node.is_element() && matches!(node.tag_name().name(), "sp" | "graphicFrame")
+            node.is_element() && matches!(node.tag_name().name(), "sp" | "graphicFrame" | "pic")
         }) {
             let fallback = Rect::new(40.0, 40.0 + reading_order as f64 * 20.0, 400.0, 18.0);
+            if shape.tag_name().name() == "pic" {
+                let Some(embed) = shape
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == "blip")
+                    .and_then(|blip| {
+                        blip.attributes()
+                            .find(|attribute| attribute.name() == "embed")
+                            .map(|attribute| attribute.value().to_owned())
+                    })
+                else {
+                    continue;
+                };
+                let Some(target) = slide_rels.get(&embed).cloned() else {
+                    continue;
+                };
+                if !target.starts_with("ppt/media/") {
+                    continue;
+                }
+                let resource = if let Some(existing) = resources.iter().find(|resource| {
+                    resource.kind == ResourceKind::Image && resource.name == target
+                }) {
+                    existing.clone()
+                } else {
+                    let resource = ResourceRef {
+                        kind: ResourceKind::Image,
+                        name: target,
+                    };
+                    resources.push(resource.clone());
+                    resource
+                };
+                let bbox = shape_bbox(shape).unwrap_or(fallback);
+                blocks.push(Block {
+                    bbox,
+                    kind: BlockKind::Image {
+                        resource: Some(resource),
+                        alt: picture_alt(shape),
+                    },
+                    lines: Vec::new(),
+                    reading_order,
+                });
+                reading_order += 1;
+                continue;
+            }
             if shape.tag_name().name() == "graphicFrame"
                 && append_table_blocks(shape, fallback, &mut blocks, &mut reading_order)
             {
@@ -245,7 +362,7 @@ pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
     }
     Ok(IrDocument {
         pages,
-        resources: Vec::new(),
+        resources,
         annotations: Vec::new(),
         source_format: SourceFormat::Pptx,
         losses: ConversionLoss::default(),

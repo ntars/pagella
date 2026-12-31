@@ -3,8 +3,8 @@
 #![forbid(unsafe_code)]
 
 use pagella_ir::{
-    Block, BlockKind, Color, Document as IrDocument, FormulaNode, FormulaSource, Glyph, Line, Page,
-    Point, Rect, ResourceKind, ResourceRef, Style,
+    Annotation, AnnotationKind, Block, BlockKind, Color, Document as IrDocument, FormulaNode,
+    FormulaSource, Glyph, Line, Page, Point, Rect, ResourceKind, ResourceRef, Style,
 };
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -186,11 +186,7 @@ impl DocxPackage {
                 .descendants()
                 .filter(|node| node.is_element() && node.tag_name().name() == "p")
             {
-                let text = paragraph
-                    .descendants()
-                    .filter(|node| node.is_element() && node.tag_name().name() == "t")
-                    .filter_map(|node| node.text())
-                    .collect::<String>();
+                let text = auxiliary_paragraph_text(paragraph);
                 if !text.is_empty() {
                     paragraphs.push((part.name.clone(), text));
                 }
@@ -198,6 +194,58 @@ impl DocxPackage {
         }
         paragraphs
     }
+}
+
+fn field_marker(instr: &str) -> Option<&'static str> {
+    let first = instr.split_whitespace().next()?.to_ascii_uppercase();
+    match first.as_str() {
+        "PAGE" => Some("{{PAGE}}"),
+        "NUMPAGES" => Some("{{NUMPAGES}}"),
+        _ => None,
+    }
+}
+
+fn auxiliary_paragraph_text(paragraph: roxmltree::Node<'_, '_>) -> String {
+    let mut out = String::new();
+    let mut skip_complex_result = false;
+    for node in paragraph.descendants().filter(|node| node.is_element()) {
+        let name = node.tag_name().name();
+        let inside_simple = node
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "fldSimple");
+        match name {
+            "fldSimple" => {
+                let instr = attr_value(node, "instr").unwrap_or_default();
+                if let Some(marker) = field_marker(&instr) {
+                    out.push_str(marker);
+                }
+            }
+            "instrText" => {
+                if let Some(text) = node.text()
+                    && field_marker(text).is_some()
+                {
+                    out.push_str(field_marker(text).unwrap_or(""));
+                    skip_complex_result = false;
+                }
+            }
+            "fldChar" => match attr_value(node, "fldCharType").as_deref() {
+                Some("separate") => skip_complex_result = true,
+                Some("end") => skip_complex_result = false,
+                _ => {}
+            },
+            "t" => {
+                if inside_simple || skip_complex_result {
+                    continue;
+                }
+                if let Some(text) = node.text() {
+                    out.push_str(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn read_part(
@@ -956,6 +1004,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         .ok_or(DocxError::MissingBody)?;
     let mut blocks = Vec::new();
     let mut resources = Vec::new();
+    let mut annotations: Vec<Annotation> = Vec::new();
     let mut warnings: Vec<DocxWarning> = Vec::new();
     let mut list_counters = HashMap::new();
     let mut cursor_y = 72.0;
@@ -1448,11 +1497,12 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
     // Auxiliary WordprocessingML parts (headers, footers, footnotes, endnotes,
     // comments) are appended in part order so their text is preserved in the
     // IR and reaches PDF/plain-text extraction.
-    for (_part_name, text) in package.auxiliary_paragraphs() {
+    for (part_name, text) in package.auxiliary_paragraphs() {
         let font_size = 12.0;
         let advance = font_size * 0.5;
         let width = (advance * text.chars().count() as f64).max(12.0);
         let bbox = Rect::new(72.0, cursor_y, width, font_size);
+        let block_index = blocks.len() as u32;
         blocks.push(Block {
             bbox,
             kind: BlockKind::Text(text.clone()),
@@ -1460,13 +1510,22 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 bbox,
                 baseline: cursor_y + font_size * 0.8,
                 glyphs: Vec::new(),
-                text,
+                text: text.clone(),
                 style: Style {
                     font_size,
                     ..Style::default()
                 },
             }],
-            reading_order: blocks.len() as u32,
+            reading_order: block_index,
+        });
+        annotations.push(Annotation {
+            page: 0,
+            kind: AnnotationKind::Other,
+            rect: bbox,
+            contents: text,
+            alt: Some(format!("docx-aux:{part_name}")),
+            block: Some(block_index),
+            resource: None,
         });
         cursor_y += font_size * 1.2;
     }
@@ -1480,7 +1539,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 reading_order,
             }],
             resources,
-            annotations: Vec::new(),
+            annotations,
             source_format: pagella_ir::source::SourceFormat::Docx,
             losses: pagella_ir::source::ConversionLoss::default(),
         },
@@ -2201,5 +2260,23 @@ mod tests {
             .join("\n");
         assert!(joined.contains("页眉 01"), "missing header text: {joined}");
         assert!(joined.contains("页脚 01"), "missing footer text: {joined}");
+        let header_marker = ir
+            .annotations
+            .iter()
+            .find(|annotation| {
+                annotation
+                    .alt
+                    .as_deref()
+                    .is_some_and(|alt| alt.contains("header1"))
+            })
+            .expect("header source marker annotation");
+        assert!(
+            header_marker
+                .alt
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("docx-aux:")
+        );
+        assert!(header_marker.block.is_some());
     }
 }

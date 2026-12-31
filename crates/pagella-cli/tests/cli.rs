@@ -4695,6 +4695,37 @@ fn convert_preserves_media_image_in_docx_and_pptx() {
         slide.contains("r:embed="),
         "slide missing image rel: {slide}"
     );
+    let pptx_bytes = std::fs::read(&out_pptx).expect("read out pptx bytes");
+    let ir = pagella_pptx::pptx_to_ir(&pptx_bytes).expect("pptx to ir");
+    let image = ir.pages[0]
+        .blocks
+        .iter()
+        .find(|block| matches!(block.kind, pagella_ir::BlockKind::Image { .. }))
+        .expect("pptx_to_ir must produce Image block");
+    match &image.kind {
+        pagella_ir::BlockKind::Image { resource, alt } => {
+            assert!(
+                resource
+                    .as_ref()
+                    .is_some_and(|resource| resource.name.starts_with("ppt/media/")),
+                "image resource: {resource:?}"
+            );
+            assert_eq!(alt.as_deref(), Some("Tiny"));
+        }
+        _ => unreachable!(),
+    }
+    assert!(
+        (image.bbox.width - 72.0).abs() <= 1.0 && (image.bbox.height - 36.0).abs() <= 1.0,
+        "image bbox: {:?}",
+        image.bbox
+    );
+    assert!(
+        ir.resources
+            .iter()
+            .any(|resource| resource.name.starts_with("ppt/media/")),
+        "pptx resources missing image: {:?}",
+        ir.resources
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4909,5 +4940,77 @@ fn convert_xlsx_merged_cells_to_docx_and_pptx() {
     assert!(slide.contains("gridSpan=\"2\""), "{slide}");
     assert!(slide.contains("gridSpan=\"3\""), "{slide}");
     assert!(slide.contains("rowSpan=\"2\""), "{slide}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_realistic_docx_round_trip_keeps_header_footer_parts() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let input = root.join("corpus/realistic/docx/real-01.docx");
+    let dir = std::env::temp_dir().join(format!("pagella-docx-aux-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let out_docx = dir.join("out.docx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_docx.to_str().expect("docx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_docx).expect("read docx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open docx");
+    use std::io::Read;
+    let mut header = String::new();
+    let mut footer = String::new();
+    let mut document = String::new();
+    archive
+        .by_name("word/header1.xml")
+        .expect("word/header1.xml")
+        .read_to_string(&mut header)
+        .expect("read header");
+    archive
+        .by_name("word/footer1.xml")
+        .expect("word/footer1.xml")
+        .read_to_string(&mut footer)
+        .expect("read footer");
+    archive
+        .by_name("word/document.xml")
+        .expect("word/document.xml")
+        .read_to_string(&mut document)
+        .expect("read document");
+    assert!(header.contains("页眉 01"), "{header}");
+    assert!(footer.contains("页脚 01"), "{footer}");
+    assert!(!document.contains("页眉 01"), "duplicate header in body");
+    assert!(!document.contains("页脚 01"), "duplicate footer in body");
+    let pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        out_docx.to_str().expect("docx"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    assert!(plain.contains("页眉01"), "header missing in pdf: {plain}");
+    assert!(plain.contains("页脚01"), "footer missing in pdf: {plain}");
     let _ = std::fs::remove_dir_all(&dir);
 }

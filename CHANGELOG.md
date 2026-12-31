@@ -48,6 +48,14 @@ Version rules for this repository:
 
 ### Fixed
 
+- DOCX/PPTX auxiliary structure and picture readback: DOCX auxiliary paragraphs
+  now carry optional `docx-aux:<part>` source markers in IR annotations;
+  `ir_to_docx_with_images` writes them back to `word/header*.xml`,
+  `footer*.xml`, `footnotes.xml`, `endnotes.xml`, and `comments.xml` with
+  relationships and `sectPr` references (body no longer duplicates helper text)
+  and preserves `{{PAGE}}`/`{{NUMPAGES}}` fields as `w:fldSimple`; `pptx_to_ir`
+  parses `p:pic` blips/relationships/media into `Image` blocks and document
+  resources (`ppt/media/*`) with bbox and alt text.
 - CLI/docs contract drift: `pagella interop --matrix` without `--json` now prints
   a human summary (`interop matrix: N sources, M cells, P pass, F fail`) instead
   of failing on a missing `metrics` field; `pagella convert` rejects unknown
