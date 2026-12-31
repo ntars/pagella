@@ -231,16 +231,50 @@ fn table_frame(
     }
     let cell_width = emu(width / columns as f64);
     let cell_height = emu(height / rows as f64);
+    let total = rows * columns;
+    let mut grid_spans = vec![1usize; total];
+    let mut row_spans_v = vec![1usize; total];
+    let mut hmerges = vec![false; total];
+    let mut vmerges = vec![false; total];
+    for (r0, c0, r1, c1) in pagella_ir::decode_table_merges(rows, columns, row_spans) {
+        grid_spans[r0 * columns + c0] = c1 - c0 + 1;
+        row_spans_v[r0 * columns + c0] = r1 - r0 + 1;
+        for r in r0..=r1 {
+            for c in c0..=c1 {
+                let index = r * columns + c;
+                if r == r0 && c == c0 {
+                    continue;
+                }
+                if c > c0 {
+                    hmerges[index] = true;
+                }
+                if r > r0 {
+                    vmerges[index] = true;
+                }
+            }
+        }
+    }
     let mut grid = String::new();
-    let mut cell_index = 0usize;
     for row in 0..rows {
         grid.push_str("<a:tr h=\"");
         grid.push_str(&cell_height.to_string());
         grid.push_str("\">");
         for column in 0..columns {
-            let continuation = row_spans.get(cell_index).copied().unwrap_or(1) == 0;
-            cell_index += 1;
-            let text = if continuation {
+            let index = row * columns + column;
+            let mut attrs = String::new();
+            if grid_spans[index] > 1 {
+                attrs.push_str(&format!(" gridSpan=\"{}\"", grid_spans[index]));
+            }
+            if row_spans_v[index] > 1 {
+                attrs.push_str(&format!(" rowSpan=\"{}\"", row_spans_v[index]));
+            }
+            if hmerges[index] {
+                attrs.push_str(" hMerge=\"1\"");
+            }
+            if vmerges[index] {
+                attrs.push_str(" vMerge=\"1\"");
+            }
+            let text = if hmerges[index] || vmerges[index] {
                 ""
             } else {
                 cells
@@ -249,7 +283,7 @@ fn table_frame(
                     .map_or("", String::as_str)
             };
             grid.push_str(&format!(
-                "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{}</a:txBody><a:tcPr w=\"{cell_width}\"/></a:tc>",
+                "<a:tc{attrs}><a:txBody><a:bodyPr/><a:lstStyle/>{}</a:txBody><a:tcPr w=\"{cell_width}\"/></a:tc>",
                 cell_paragraphs(text)
             ));
         }

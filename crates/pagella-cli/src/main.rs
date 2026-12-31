@@ -2952,7 +2952,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             "cebx", "sep", "xls", "caj", "kdh", "txt", "gb18030", "gbk", "json", "pdf",
         ];
         const OUTPUTS: &[&str] = &[
-            "pdf", "docx", "pptx", "epub", "ofd", "uof", "wps", "et", "dps",
+            "pdf", "docx", "xlsx", "pptx", "epub", "ofd", "uof", "wps", "et", "dps",
         ];
         if json {
             let payload = serde_json::json!({
@@ -2982,7 +2982,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         .unwrap_or_default();
     if !matches!(
         output_extension.as_str(),
-        "pdf" | "docx" | "pptx" | "epub" | "ofd" | "uof" | "wps" | "et" | "dps"
+        "pdf" | "docx" | "xlsx" | "pptx" | "epub" | "ofd" | "uof" | "wps" | "et" | "dps"
     ) {
         let label = if output_extension.is_empty() {
             "(none)"
@@ -2990,7 +2990,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             output_extension.as_str()
         };
         return Err(CliError::Usage(format!(
-            "unsupported convert output extension `{label}` (expected pdf, docx, pptx, epub, ofd, uof, wps, et, or dps)"
+            "unsupported convert output extension `{label}` (expected pdf, docx, xlsx, pptx, epub, ofd, uof, wps, et, or dps)"
         )));
     }
     let custom_font =
@@ -3115,6 +3115,17 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             )));
         }
     };
+    if Path::new(&output)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"))
+    {
+        let xlsx = pagella_xlsx::write::ir_to_xlsx(&ir)
+            .map_err(|error| CliError::Runtime(format!("XLSX writing failed: {error}")))?;
+        fs::write(&output, xlsx)
+            .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
+        return Ok(EXIT_SUCCESS);
+    }
     if Path::new(&output)
         .extension()
         .and_then(|extension| extension.to_str())

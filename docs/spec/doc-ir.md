@@ -8,6 +8,7 @@
 - `Document`：`pages`、`resources`、`annotations`、`source_format`、`losses`。
 - `Page`：`width`/`height`（pt，左上原点）、`blocks`、`reading_order`。
 - `Block`：`bbox`、`kind`（`Unknown` / `Text(String)` / `Image{resource,alt}` / `Formula(FormulaNode)` / `Table{rows,columns,row_spans,column_widths}`）、`lines`、`reading_order`。
+- Table `row_spans`：row-major 的 `rows*columns` 长度（per-cell）；`0` 表示合并续格，非续格 `>1` 表示纵向跨度，起始格右侧连续的 `0` 表示横向跨度；`pagella_ir::decode_table_merges(rows, columns, row_spans)` 解码为 `(start_row, start_col, end_row, end_col)` 合并区域。
 - `Line`：`bbox`、`baseline`、`glyphs`、`text`、`style`。
 - `Glyph`：`bbox`、`origin`、`character`、`advance`、`resource`。
 - `Style`：`font`、`font_size`、`color`、`tracking`、`horizontal_scale`、`line_height`、`text_align`、`text_indent`。
@@ -43,4 +44,4 @@ pub trait DocWriter {
 
 - 模型与合同全部自研，无第三方 IR schema 拷贝；坐标系（pt、左上原点、y 向下）与单位（twip/pt/mm）在 `docs/spec/units.md` 统一。
 - `pgir` 二进制骨架解码器与 `doc-ir` v1 文档模型并存；骨架解码器仅用于 fuzz 与老测试，不代表完整 v1 序列化。
-- `corpus/ir-interop/`：10 组 × 4 格式（docx/pdf/pptx/epub）自研语料，`scripts/verify_ir_interop.py` 40/40；`pagella convert --list [--json]` 输出输入/输出格式矩阵；`pagella interop --matrix` 5 格式 25 格全 pass；`bench --suite interop` 25 例。
+- `corpus/ir-interop/`：10 组 × 4 格式（docx/pdf/pptx/epub）自研语料，`scripts/verify_ir_interop.py` 40/40；`pagella convert --list [--json]` 输出输入/输出格式矩阵；`pagella interop --matrix` 5 格式 25 格全 pass，另有 `Format::Xlsx` 单格式 1 格值等价往返；`bench --suite interop` 25 例。

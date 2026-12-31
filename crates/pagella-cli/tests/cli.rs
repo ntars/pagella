@@ -4729,7 +4729,7 @@ fn convert_rejects_unknown_output_extension_without_writing_file() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let input = dir.join("in.txt");
     std::fs::write(&input, "hello\n").expect("write input");
-    let output = dir.join("out.xlsx");
+    let output = dir.join("out.bin");
     let result = pagella(&[
         "convert",
         input.to_str().expect("input"),
@@ -4764,5 +4764,150 @@ fn convert_rejects_unknown_output_extension_without_writing_file() {
         std::fs::read(&pdf).is_ok_and(|bytes| bytes.starts_with(b"%PDF-")),
         "uppercase .PDF must still produce a PDF"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_xlsx_to_xlsx_round_trip() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let input = root.join("corpus/realistic/xlsx/real-01.xlsx");
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-write-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let output = dir.join("rt.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        output.to_str().expect("output"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&output).expect("read output xlsx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open xlsx zip");
+    use std::io::Read;
+    let mut workbook = String::new();
+    archive
+        .by_name("xl/workbook.xml")
+        .expect("workbook.xml")
+        .read_to_string(&mut workbook)
+        .expect("read workbook");
+    assert!(
+        workbook.contains("明细") && workbook.contains("附表"),
+        "{workbook}"
+    );
+    let mut sheet1 = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .expect("sheet1")
+        .read_to_string(&mut sheet1)
+        .expect("read sheet1");
+    assert!(sheet1.contains("A001"), "{sheet1}");
+    assert!(sheet1.contains("<v>427</v>"), "{sheet1}");
+    assert!(sheet1.contains("mergeCell ref=\"A8:C8\""), "{sheet1}");
+    for part in [
+        "xl/styles.xml",
+        "xl/_rels/workbook.xml.rels",
+        "_rels/.rels",
+        "[Content_Types].xml",
+    ] {
+        assert!(archive.by_name(part).is_ok(), "missing part {part}");
+    }
+    let back_pdf = dir.join("rt.pdf");
+    let result = pagella(&[
+        "convert",
+        output.to_str().expect("output"),
+        "-o",
+        back_pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", back_pdf.to_str().expect("pdf")]);
+    assert!(stdout(&text).contains("A001"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_xlsx_merged_cells_to_docx_and_pptx() {
+    let sheet = r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Block</t></is></c><c r="B1"/><c r="C1" t="inlineStr"><is><t>Top</t></is></c></row><row r="2"><c r="A2"/><c r="B2"/><c r="C2" t="inlineStr"><is><t>Mid</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Wide</t></is></c><c r="B3"/><c r="C3"/></row></sheetData><mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="A3:C3"/></mergeCells></worksheet>"#;
+    let xlsx = zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+        ),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ]);
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-merge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("merged.xlsx");
+    std::fs::write(&input, xlsx).expect("write xlsx");
+    let docx = dir.join("merged.docx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        docx.to_str().expect("docx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&docx).expect("read docx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open docx");
+    let mut xml = String::new();
+    {
+        use std::io::Read;
+        archive
+            .by_name("word/document.xml")
+            .expect("document.xml")
+            .read_to_string(&mut xml)
+            .expect("read document.xml");
+    }
+    assert!(xml.contains("<w:gridSpan w:val=\"2\"/>"), "{xml}");
+    assert!(xml.contains("<w:gridSpan w:val=\"3\"/>"), "{xml}");
+    assert!(xml.contains("<w:vMerge w:val=\"restart\"/>"), "{xml}");
+    assert!(xml.contains("<w:vMerge/>"), "{xml}");
+    let pptx = dir.join("merged.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let mut slide = String::new();
+    {
+        use std::io::Read;
+        archive
+            .by_name("ppt/slides/slide1.xml")
+            .expect("slide1")
+            .read_to_string(&mut slide)
+            .expect("read slide");
+    }
+    assert!(slide.contains("gridSpan=\"2\""), "{slide}");
+    assert!(slide.contains("gridSpan=\"3\""), "{slide}");
+    assert!(slide.contains("rowSpan=\"2\""), "{slide}");
     let _ = std::fs::remove_dir_all(&dir);
 }

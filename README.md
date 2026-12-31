@@ -58,7 +58,7 @@ read (PDF/OFD/DOCX/EPUB/scans) → understand (OCR/layout/tables/formulas) → t
 ## Core Features
 
 - **CLI contract**: `pagella --help` and per-command help print usage; exit codes are `0` success, `1` runtime, `2` usage, `3` validation.
-- **Formats**: DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / ET / DPS / CAJ / KDH / CEB / CEBX / SEP / TXT read; PDF, DOCX, PPTX, EPUB, OFD, UOF, WPS write; PDF rasterization and diff (see `pagella convert --list`).
+- **Formats**: DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / ET / DPS / CAJ / KDH / CEB / CEBX / SEP / TXT read; PDF, DOCX, XLSX, PPTX, EPUB, OFD, UOF, WPS write; PDF rasterization and diff (see `pagella convert --list`).
 - **Chinese typesetting**: clreq kinsoku rules, punctuation compression, vertical columns, ruby annotation, GB/T 9704-2012 official-document layout (`typeset`).
 - **Security**: SM2/SM3/SM4 (pure Rust), GM CMS, PDF GM signing, OFD SM2 signing/verification, RFC 3161 time-stamp structures.
 - **Understanding**: layout analysis, OCR for text-layer PDFs, invoice / e-license field extraction.

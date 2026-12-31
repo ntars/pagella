@@ -189,7 +189,7 @@ fn write_ir(format: &Format, ir: &IrDocument) -> Result<Vec<u8>, Box<dyn std::er
         Format::Pptx => Ok(pagella_pptx::ir_to_pptx(ir)?),
         Format::Epub => Ok(pagella_epub::ir_to_epub(ir)?),
         Format::Ofd => Ok(pagella_ofd::ir_to_ofd(ir)?),
-        Format::Xlsx => Err("xlsx writer not implemented".into()),
+        Format::Xlsx => Ok(pagella_xlsx::write::ir_to_xlsx(ir)?),
         Format::Unknown(s) => Err(format!("write not implemented for format {s}").into()),
     }
 }
@@ -412,5 +412,23 @@ mod tests {
         };
         assert!(r.all_pass());
         assert_eq!(r.as_json()["schema"], "pagella-oracle/diff@1");
+    }
+
+    #[test]
+    fn xlsx_exchange_matrix_round_trip_passes() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../corpus/realistic/xlsx/real-01.xlsx"
+        ))
+        .expect("read realistic xlsx");
+        let report = run_matrix(&[(Format::Xlsx, bytes)]);
+        assert_eq!(report.rows.len(), 1);
+        let entry = &report.rows[0].targets[0];
+        assert!(entry.semantic_equal, "xlsx round trip must keep semantics");
+        assert!(
+            entry.ssim.unwrap_or(0.0) >= 0.999,
+            "xlsx round trip ssim: {:?}",
+            entry.ssim
+        );
     }
 }

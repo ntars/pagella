@@ -19,6 +19,14 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX writing: `pagella_xlsx::write::ir_to_xlsx` rebuilds a SpreadsheetML
+  package (workbook/styles/worksheets) from XLSX-style IR pages; `pagella
+  convert -o out.xlsx`, `convert --list`, and `interop` `Format::Xlsx` writer
+  are wired; values, inline text, merged ranges (per-cell `row_spans` via
+  `decode_table_merges`), and column widths round-trip. XLSX/DOCX/PPTX table
+  merge semantics now share the per-cell convention, so xlsx merges emit
+  `<w:gridSpan>`/`<w:vMerge>` and `<a:tc gridSpan/rowSpan>`; formula cells
+  write evaluated values (formula definitions are not stored in IR).
 - DOCX/PPTX fidelity: `docx_to_ir` appends header/footer/footnote/endnote/
   comment text as IR blocks (visible in PDF/text extraction); DOCX and PPTX
   writers embed supplied image resources (`word/media/*`, `ppt/media/*`,

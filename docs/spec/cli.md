@@ -92,4 +92,4 @@ pagella convert a.docx b.xlsx c.pptx -o outdir/ --jobs 4
 ## 9. 约定补充（第 51 轮）
 
 - `pagella interop --matrix` 非 `--json` 输出单行摘要 `interop matrix: N sources, M cells, P pass, F fail`（全部 pass 退出 0，否则退出 3）；`--json` 输出 `pagella-oracle/diff@1`（`kind=interop-matrix`）。
-- `pagella convert` 只接受已知输出扩展名：`pdf`、`docx`、`pptx`、`epub`、`ofd`、`uof`、`wps`、`et`、`dps`（大小写不敏感）；未知输出扩展名（如 `.xlsx`）按用法错误退出 2 且不创建文件。
+- `pagella convert` 只接受已知输出扩展名：`pdf`、`docx`、`xlsx`、`pptx`、`epub`、`ofd`、`uof`、`wps`、`et`、`dps`（大小写不敏感）；未知输出扩展名（如 `.bin`）按用法错误退出 2 且不创建文件。

@@ -57,7 +57,7 @@ read（PDF/OFD/DOCX/EPUB/扫描件）→ understand（OCR/版面/表格/公式�
 ## 核心功能
 
 - **CLI 契约**：`pagella --help` 与逐命令帮助打印用法；退出码 `0` 成功、`1` 运行时、`2` 用法、`3` 校验。
-- **格式**：DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / ET / DPS / CAJ / KDH / CEB / CEBX / SEP / TXT 读取；PDF / DOCX / PPTX / EPUB / OFD / UOF / WPS 写出；PDF 栅格化与对比（以 `pagella convert --list` 为准）。
+- **格式**：DOCX / XLSX / PPTX / XLS / DOC / PPT / EPUB / OFD / UOF / WPS / ET / DPS / CAJ / KDH / CEB / CEBX / SEP / TXT 读取；PDF / DOCX / XLSX / PPTX / EPUB / OFD / UOF / WPS 写出；PDF 栅格化与对比（以 `pagella convert --list` 为准）。
 - **中文排版**：clreq 禁则、标点挤压、竖排、ruby 注音、GB/T 9704-2012 公文版式（`typeset`）。
 - **密码安全**：SM2/SM3/SM4（纯 Rust）、GM CMS、PDF 国密签名、OFD 国密签章与验签、RFC 3161 时间戳结构。
 - **文档理解**：版面分析、文本层 PDF 的 OCR、电子发票 / 电子证照字段抽取。

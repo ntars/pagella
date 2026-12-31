@@ -111,28 +111,58 @@ fn table(
             format!("<w:gridCol w:w=\"{width}\"/>")
         })
         .collect();
+    let total = rows * columns;
+    let mut hspans = vec![1usize; total];
+    let mut restarts = vec![false; total];
+    let mut continuations = vec![false; total];
+    let mut omitted = vec![false; total];
+    for (r0, c0, r1, c1) in pagella_ir::decode_table_merges(rows, columns, row_spans) {
+        let h = c1 - c0 + 1;
+        let v = r1 - r0 + 1;
+        hspans[r0 * columns + c0] = h;
+        if v > 1 {
+            restarts[r0 * columns + c0] = true;
+        }
+        for r in r0 + 1..=r1 {
+            hspans[r * columns + c0] = h;
+            continuations[r * columns + c0] = true;
+        }
+        for r in r0..=r1 {
+            for c in c0 + 1..=c1 {
+                omitted[r * columns + c] = true;
+            }
+        }
+    }
     let mut body = String::new();
-    let mut cell_index = 0usize;
     for row in 0..rows {
         body.push_str("<w:tr>");
         for column in 0..columns {
-            let span = row_spans.get(cell_index).copied().unwrap_or(1);
-            let is_continuation = span == 0;
+            let index = row * columns + column;
+            if omitted[index] {
+                continue;
+            }
+            let hspan = hspans[index];
+            let width = (column..column + hspan)
+                .filter_map(|c| widths.get(c))
+                .map(|w| w.max(0.0))
+                .sum::<f64>();
+            let width = if width > 0.0 {
+                width.round() as u64
+            } else {
+                1440u64 * hspan as u64
+            };
             body.push_str("<w:tc><w:tcPr>");
-            if span > 1 {
+            if hspan > 1 {
+                body.push_str(&format!("<w:gridSpan w:val=\"{hspan}\"/>"));
+            }
+            if restarts[index] {
                 body.push_str("<w:vMerge w:val=\"restart\"/>");
-            } else if is_continuation {
+            } else if continuations[index] {
                 body.push_str("<w:vMerge/>");
             }
-            let width = widths
-                .get(column)
-                .copied()
-                .unwrap_or(1440.0)
-                .max(0.0)
-                .round() as u64;
             body.push_str(&format!("<w:tcW w:w=\"{width}\" w:type=\"dxa\"/>"));
             body.push_str("</w:tcPr>");
-            if !is_continuation {
+            if !continuations[index] {
                 let text = cells
                     .get(row)
                     .and_then(|row_cells| row_cells.get(column))
@@ -144,7 +174,6 @@ fn table(
                 }
             }
             body.push_str("</w:tc>");
-            cell_index += 1;
         }
         body.push_str("</w:tr>");
     }
@@ -511,7 +540,7 @@ mod tests {
         let doc = table_document(
             2,
             2,
-            vec![1, 1, 0, 1],
+            vec![2, 1, 0, 1],
             vec!["\u{7532}", "\u{4E59}", "\u{4E19}"],
         );
         let xml = ir_to_document_xml(&doc);

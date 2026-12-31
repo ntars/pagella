@@ -1198,13 +1198,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         let mut rows = 0usize;
         let mut columns = 0usize;
         let mut cell_texts = Vec::new();
-        let mut cell_row_spans = Vec::new();
+        let mut row_cells: Vec<Vec<(usize, bool)>> = Vec::new();
         for row in table
             .children()
             .filter(|node| node.is_element() && node.tag_name().name() == "tr")
         {
             rows += 1;
             let mut row_columns = 0usize;
+            let mut cells_info = Vec::new();
             for cell in row
                 .children()
                 .filter(|node| node.is_element() && node.tag_name().name() == "tc")
@@ -1216,16 +1217,10 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     .filter(|value| *value > 0)
                     .unwrap_or(1);
                 row_columns += span;
-                let row_span = child_element(cell, "tcPr")
+                let vertical_continuation = child_element(cell, "tcPr")
                     .and_then(|properties| child_element(properties, "vMerge"))
-                    .and_then(|merge| attr_value(merge, "val"))
-                    .map(|value| match value.as_str() {
-                        "continue" => 0,
-                        "restart" => 1,
-                        other => other.parse::<usize>().unwrap_or(1),
-                    })
-                    .unwrap_or(1);
-                cell_row_spans.push(row_span);
+                    .is_some_and(|merge| attr_value(merge, "val").as_deref() != Some("restart"));
+                cells_info.push((span, vertical_continuation));
                 let text = cell
                     .children()
                     .filter(|node| node.is_element() && node.tag_name().name() == "p")
@@ -1252,7 +1247,31 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     cell_texts.push(text);
                 }
             }
+            row_cells.push(cells_info);
             columns = columns.max(row_columns);
+        }
+        let mut row_spans = vec![1usize; rows * columns];
+        let mut vertical_starts: Vec<Option<usize>> = vec![None; columns];
+        for (row_index, cells) in row_cells.iter().enumerate() {
+            let mut col = 0usize;
+            for &(span, continuation) in cells {
+                let col_end = (col + span).min(columns);
+                for covered in col + 1..col_end {
+                    row_spans[row_index * columns + covered] = 0;
+                }
+                if col < columns {
+                    if continuation {
+                        if let Some(start_row) = vertical_starts[col] {
+                            let top = start_row * columns + col;
+                            row_spans[top] = row_spans[top].max(row_index - start_row + 1);
+                        }
+                        row_spans[row_index * columns + col] = 0;
+                    } else {
+                        vertical_starts[col] = Some(row_index);
+                    }
+                }
+                col += span;
+            }
         }
         let table_height = rows as f64 * 24.0;
         blocks.push(Block {
@@ -1269,7 +1288,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             kind: BlockKind::Table {
                 rows,
                 columns,
-                row_spans: cell_row_spans,
+                row_spans,
                 column_widths: column_widths.clone(),
             },
             lines: Vec::new(),
@@ -1817,7 +1836,7 @@ mod tests {
                 == BlockKind::Table {
                     rows: 2,
                     columns: 2,
-                    row_spans: vec![1, 1, 1],
+                    row_spans: vec![1, 0, 1, 1],
                     column_widths: vec![108.0, 216.0],
                 }
         }));
@@ -2034,7 +2053,7 @@ mod tests {
                 == BlockKind::Table {
                     rows: 2,
                     columns: 2,
-                    row_spans: vec![1, 1, 0, 1],
+                    row_spans: vec![2, 1, 0, 1],
                     column_widths: Vec::new(),
                 }
         }));

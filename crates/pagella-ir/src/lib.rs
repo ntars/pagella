@@ -464,6 +464,60 @@ pub fn encode_skeleton(doc: &Document) -> Vec<u8> {
     out
 }
 
+/// Decodes per-cell table `row_spans` into merged cell ranges
+/// `(start_row, start_col, end_row, end_col)`.
+///
+/// Convention: `row_spans` is row-major with `rows * columns` entries. A value
+/// of `0` marks a continuation cell (vertical and/or horizontal); a value
+/// `> 1` on a non-continuation cell gives its vertical span; contiguous
+/// continuation cells to the right of a start cell give its horizontal span.
+#[must_use]
+pub fn decode_table_merges(
+    rows: usize,
+    columns: usize,
+    row_spans: &[usize],
+) -> Vec<(usize, usize, usize, usize)> {
+    if rows == 0 || columns == 0 {
+        return Vec::new();
+    }
+    let mut taken = vec![false; rows * columns];
+    let mut merges = Vec::new();
+    for row in 0..rows {
+        for col in 0..columns {
+            let index = row * columns + col;
+            if taken[index] {
+                continue;
+            }
+            let span = row_spans.get(index).copied().unwrap_or(1);
+            if span == 0 {
+                continue;
+            }
+            let mut width = 1usize;
+            while col + width < columns {
+                let next = row * columns + col + width;
+                if taken[next] || row_spans.get(next).copied().unwrap_or(1) != 0 {
+                    break;
+                }
+                width += 1;
+            }
+            let height = span.max(1);
+            if height > 1 || width > 1 {
+                let end_row = (row + height - 1).min(rows - 1);
+                let end_col = (col + width - 1).min(columns - 1);
+                for r in row..=end_row {
+                    for c in col..=end_col {
+                        taken[r * columns + c] = true;
+                    }
+                }
+                merges.push((row, col, end_row, end_col));
+            } else {
+                taken[index] = true;
+            }
+        }
+    }
+    merges
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,6 +631,22 @@ mod tests {
                 source: FormulaSource::Omml,
                 raw: None,
             })
+        );
+    }
+
+    #[test]
+    fn decodes_per_cell_table_merges() {
+        assert_eq!(
+            decode_table_merges(3, 2, &[2, 0, 0, 0, 1, 1]),
+            vec![(0, 0, 1, 1)]
+        );
+        assert_eq!(
+            decode_table_merges(2, 3, &[1, 0, 0, 1, 1, 1]),
+            vec![(0, 0, 0, 2)]
+        );
+        assert_eq!(
+            decode_table_merges(2, 2, &[1, 1, 1, 1]),
+            Vec::<(usize, usize, usize, usize)>::new()
         );
     }
 }

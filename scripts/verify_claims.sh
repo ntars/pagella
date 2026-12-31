@@ -303,14 +303,23 @@ else
 fi
 CONV_TMP="$(mktemp -d)"
 printf 'hello\n' > "$CONV_TMP/in.txt"
-"$BIN" convert "$CONV_TMP/in.txt" -o "$CONV_TMP/out.xlsx" >/dev/null 2>"$CONV_TMP/err.log"
+"$BIN" convert "$CONV_TMP/in.txt" -o "$CONV_TMP/out.bin" >/dev/null 2>"$CONV_TMP/err.log"
 CONV_EXT_RC=$?
-if [[ "$CONV_EXT_RC" -ne 0 && ! -e "$CONV_TMP/out.xlsx" ]]; then
-    ok "convert rejects unknown output extension .xlsx (rc=$CONV_EXT_RC, no file)"
+if [[ "$CONV_EXT_RC" -ne 0 && ! -e "$CONV_TMP/out.bin" ]]; then
+    ok "convert rejects unknown output extension .bin (rc=$CONV_EXT_RC, no file)"
 else
-    fail "convert wrote unknown output extension .xlsx (rc=$CONV_EXT_RC)"
+    fail "convert wrote unknown output extension .bin (rc=$CONV_EXT_RC)"
 fi
 rm -rf "$CONV_TMP"
+XLSX_TMP="$(mktemp -d)"
+"$BIN" convert corpus/realistic/xlsx/real-01.xlsx -o "$XLSX_TMP/rt.xlsx" >/dev/null 2>"$XLSX_TMP/err.log"
+XLSX_RC=$?
+if [[ "$XLSX_RC" -eq 0 && -s "$XLSX_TMP/rt.xlsx" ]] && python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); names=z.namelist(); assert "xl/workbook.xml" in names and "xl/worksheets/sheet1.xml" in names and "xl/styles.xml" in names' "$XLSX_TMP/rt.xlsx" 2>/dev/null; then
+    ok "convert xlsx -o out.xlsx emits XLSX package"
+else
+    fail "convert xlsx -o out.xlsx failed (rc=$XLSX_RC): $(cat "$XLSX_TMP/err.log" 2>/dev/null)"
+fi
+rm -rf "$XLSX_TMP"
 DOC_TEST_COUNT=$(grep -oE '[0-9]+ tests' docs/testing.md | head -1 | grep -oE '[0-9]+')
 INDEX_TEST_COUNT=$(grep -oE '66 块 / [0-9]+ tests' docs/index.md | head -1 | sed -E 's/.*\/ ([0-9]+) tests/\1/')
 ACTUAL_TEST_COUNT=$(cargo test --workspace -- --list 2>/dev/null | grep -c ': test$' || true)

@@ -28,6 +28,8 @@ pub enum XlsxError {
     Xml(String),
     /// The workbook has no sheets.
     NoSheets,
+    /// A package part could not be written.
+    Write(String),
 }
 
 impl core::fmt::Display for XlsxError {
@@ -38,6 +40,7 @@ impl core::fmt::Display for XlsxError {
             Self::Encoding(error) => write!(f, "XLSX text part is not UTF-8: {error}"),
             Self::Xml(error) => write!(f, "XLSX XML error: {error}"),
             Self::NoSheets => f.write_str("XLSX workbook has no sheets"),
+            Self::Write(error) => write!(f, "XLSX write error: {error}"),
         }
     }
 }
@@ -570,15 +573,15 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             }
         }
 
-        // Parse merged cells for row/col spans.
-        let mut row_spans: Vec<usize> = vec![1; max_row];
+        // Parse merged cells into CEF-style ranges and a per-cell span grid
+        // (row-major rows*columns: 0 = continuation, >1 = vertical span of a
+        // restart cell, contiguous 0s to the right = horizontal span).
         let mut merged_ranges: Vec<(usize, usize, usize, usize)> = Vec::new();
         for merge in sheet_doc
             .descendants()
             .filter(|node| node.is_element() && node.tag_name().name() == "mergeCell")
         {
             let ref_text = merge.attribute("ref").unwrap_or("");
-            // Range like "A1:B2"; a single cell is also accepted.
             let mut parts = ref_text.split(':');
             let start_ref = parts.next().unwrap_or("");
             let end_ref = parts.next().unwrap_or(start_ref);
@@ -587,10 +590,22 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             {
                 let (start_col, end_col) = (start_col.min(end_col), start_col.max(end_col));
                 let (start_row, end_row) = (start_row.min(end_row), start_row.max(end_row));
+                max_row = max_row.max(end_row + 1);
+                max_col = max_col.max(end_col + 1);
                 merged_ranges.push((start_row, end_row, start_col, end_col));
-                for r in start_row..=end_row {
-                    if r < row_spans.len() {
-                        row_spans[r] = row_spans[r].max(end_row - start_row + 1);
+            }
+        }
+        let mut cell_spans = vec![1usize; max_row.saturating_mul(max_col)];
+        for &(r0, r1, c0, c1) in &merged_ranges {
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let index = r * max_col + c;
+                    if index < cell_spans.len() {
+                        cell_spans[index] = if r == r0 && c == c0 {
+                            (r1 - r0 + 1).max(1)
+                        } else {
+                            0
+                        };
                     }
                 }
             }
@@ -598,6 +613,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
 
         // Flatten grid into text table rows, clipped to the print area.
         let mut table_rows: Vec<Vec<String>> = Vec::new();
+        let mut row_origins: Vec<usize> = Vec::new();
         let (row_start, row_end, col_start, col_end) = print_areas.get(&sheet_index).map_or(
             (0, max_row.saturating_sub(1), 0, max_col.saturating_sub(1)),
             |range| {
@@ -618,8 +634,11 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                     row_cells.push(String::new());
                 }
             }
-            if row_cells.iter().any(|c| !c.is_empty()) || !table_rows.is_empty() {
+            if !row_cells.is_empty()
+                && (row_cells.iter().any(|c| !c.is_empty()) || !table_rows.is_empty())
+            {
                 table_rows.push(row_cells);
+                row_origins.push(r);
             }
         }
 
@@ -674,6 +693,16 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 reading_order,
             });
             reading_order += 1;
+            let columns = table_rows.first().map_or(0, |row| row.len());
+            let mut chunk_spans = Vec::with_capacity(chunk_rows.len() * columns);
+            for origin in row_origins
+                .get(start..end.min(row_origins.len()))
+                .unwrap_or(&[])
+            {
+                for c in col_start..col_start + columns {
+                    chunk_spans.push(cell_spans.get(origin * max_col + c).copied().unwrap_or(1));
+                }
+            }
             blocks.push(Block {
                 bbox: Rect::new(
                     72.0,
@@ -683,9 +712,8 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 ),
                 kind: BlockKind::Table {
                     rows: chunk_rows.len(),
-                    columns: table_rows.first().map_or(0, |r| r.len()),
-                    row_spans: row_spans[start.min(row_spans.len())..end.min(row_spans.len())]
-                        .to_vec(),
+                    columns,
+                    row_spans: chunk_spans,
                     column_widths: col_widths.values().cloned().collect(),
                 },
                 lines: Vec::new(),
@@ -726,6 +754,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
 }
 
 pub mod formula;
+pub mod write;
 
 #[cfg(test)]
 mod tests {
@@ -985,7 +1014,7 @@ mod pagination_and_format_tests {
                 _ => None,
             })
             .expect("table block");
-        assert_eq!(table, vec![2, 2, 1]);
+        assert_eq!(table, vec![2, 0, 0, 0, 1, 1]);
         let text: String = ir.pages[0]
             .blocks
             .iter()
