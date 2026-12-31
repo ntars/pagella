@@ -12,7 +12,7 @@
 - [示例工作流](../examples/workflows/README.md)：23 个可一键复跑的 CLI 用例（`python3 scripts/verify_examples.py`）
 - [文档站（静态）](./site/index.html)：最小静态页 + `search-index.json`
 - [CLI 参考](./api.md)：命令、选项、退出码与库 crate 边界。
-- [CLI 契约](./spec/cli.md)：26 命令表、退出码 0/1/2/3、JSON schema 清单、补全与 man。
+- [CLI 契约](./spec/cli.md)：27 命令表、退出码 0/1/2/3、JSON schema 清单、补全与 man。
 - [HTTP/MCP 接口契约](./spec/http-api.md)：`pagella serve` 端点、工具、鉴权、错误码、并发。
 - [架构](./architecture.md)：目标、边界、工作区划分。
 - [doc-ir 规格](./ir.md)：页面、块、行、字形、样式、阅读顺序、公式。

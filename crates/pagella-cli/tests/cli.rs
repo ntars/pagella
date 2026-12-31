@@ -4034,3 +4034,56 @@ fn typeset_gongwen_all_fifteen_templates_emit_pdf() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn forms_list_and_fill_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("pagella-cli-forms-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.pdf");
+    std::fs::write(&input, form_pdf_bytes()).expect("write input");
+    let input_s = input.to_str().expect("input");
+
+    // list --json
+    let list = pagella(&["forms", "list", input_s, "--json"]);
+    assert_eq!(
+        list.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let value: Value = serde_json::from_str(&stdout(&list)).expect("forms json");
+    assert_eq!(value["schema"], "pagella.forms/v1");
+    assert_eq!(value["fields"][0]["name"], "name");
+    assert_eq!(value["fields"][0]["type"], "Tx");
+
+    // list (plain text)
+    let plain = pagella(&["forms", "list", input_s]);
+    assert_eq!(plain.status.code(), Some(0));
+    assert!(stdout(&plain).contains("name"));
+
+    // fill and read back
+    let out = dir.join("out.pdf");
+    let out_s = out.to_str().expect("out");
+    let fill = pagella(&["forms", "fill", input_s, "--set", "name=Alice", "-o", out_s]);
+    assert_eq!(
+        fill.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&fill.stderr)
+    );
+    let filled = pagella(&["forms", "list", out_s, "--json"]);
+    let value: Value = serde_json::from_str(&stdout(&filled)).expect("filled json");
+    assert_eq!(value["fields"][0]["value"], "Alice");
+
+    // unknown field name -> runtime error
+    let bad = pagella(&["forms", "fill", input_s, "--set", "nope=1", "-o", out_s]);
+    assert_ne!(bad.status.code(), Some(0));
+
+    // usage errors
+    assert_eq!(pagella(&["forms"]).status.code(), Some(2));
+    assert_eq!(pagella(&["forms", "nope"]).status.code(), Some(2));
+    assert_eq!(pagella(&["forms", "list"]).status.code(), Some(2));
+    assert_eq!(pagella(&["forms", "fill", input_s]).status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}

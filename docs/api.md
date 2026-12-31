@@ -23,6 +23,7 @@ pagella --version | --help
 | `edit` | M2 | Working | Apply structured edits to a PDF |
 | `sign` | M2 | Working (RSA + `--gm`) | PAdES / GM PDF signature |
 | `tag` | M2 | Working | PDF/UA structure tree and accessibility entries |
+| `forms` | M2 | Working | List or fill AcroForm fields (`list` / `fill --set name=value`) |
 | `validate` | M2 | Working | Validate against `basic|pdfa|pdfua|signature|gm|gongwen|ofd11` |
 | `merge` / `split` | M2 | Working | Merge or split PDFs |
 | `models` | M5 | Working | Manage local OCR/layout model weights |

@@ -3121,6 +3121,162 @@ fn run_tag(args: &[String]) -> Result<u8, CliError> {
     Ok(EXIT_SUCCESS)
 }
 
+fn run_forms(args: &[String]) -> Result<u8, CliError> {
+    let Some(action) = args.first() else {
+        return Err(CliError::Usage(
+            "`forms` requires an action: `list` or `fill`".to_owned(),
+        ));
+    };
+    match action.as_str() {
+        "list" => {
+            let mut input: Option<String> = None;
+            let mut json = false;
+            let mut password: Option<String> = None;
+            let mut index = 1usize;
+            while index < args.len() {
+                let arg = args[index].as_str();
+                match arg {
+                    "--json" => {
+                        json = true;
+                        index += 1;
+                    }
+                    "--password" => {
+                        password = Some(option_value(args, index, arg)?);
+                        index += 2;
+                    }
+                    other if other.starts_with("--password=") => {
+                        password = Some(other["--password=".len()..].to_owned());
+                        index += 1;
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(CliError::Usage(format!(
+                            "unexpected option `{other}` for `forms list`"
+                        )));
+                    }
+                    other => {
+                        if input.is_some() {
+                            return Err(CliError::Usage(format!(
+                                "unexpected argument `{other}` for `forms list`"
+                            )));
+                        }
+                        input = Some(other.to_owned());
+                        index += 1;
+                    }
+                }
+            }
+            let input = input
+                .ok_or_else(|| CliError::Usage("`forms list` requires an input PDF".to_owned()))?;
+            let data =
+                fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+            let document = pagella_pdf::Document::open_with_password(data, password.as_deref())
+                .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+            let fields = pagella_write::read_form_fields(&document)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            if json {
+                let payload = serde_json::json!({
+                    "schema": "pagella.forms/v1",
+                    "fields": fields
+                        .iter()
+                        .map(|field| serde_json::json!({
+                            "name": field.name,
+                            "type": field.field_type,
+                            "value": field.value,
+                        }))
+                        .collect::<Vec<_>>(),
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string(&payload)
+                        .map_err(|error| CliError::Runtime(error.to_string()))?
+                );
+            } else {
+                for field in &fields {
+                    println!("{}\t{}\t{}", field.name, field.field_type, field.value);
+                }
+            }
+            Ok(EXIT_SUCCESS)
+        }
+        "fill" => {
+            let mut input: Option<String> = None;
+            let mut output: Option<String> = None;
+            let mut values: Vec<(String, String)> = Vec::new();
+            let mut index = 1usize;
+            while index < args.len() {
+                let arg = args[index].as_str();
+                match arg {
+                    "--set" => {
+                        let pair = option_value(args, index, arg)?;
+                        let Some((name, value)) = pair.split_once('=') else {
+                            return Err(CliError::Usage("`--set` expects name=value".to_owned()));
+                        };
+                        values.push((name.to_owned(), value.to_owned()));
+                        index += 2;
+                    }
+                    other if other.starts_with("--set=") => {
+                        let pair = &other["--set=".len()..];
+                        let Some((name, value)) = pair.split_once('=') else {
+                            return Err(CliError::Usage("`--set` expects name=value".to_owned()));
+                        };
+                        values.push((name.to_owned(), value.to_owned()));
+                        index += 1;
+                    }
+                    "-o" | "--output" => {
+                        output = Some(option_value(args, index, arg)?);
+                        index += 2;
+                    }
+                    other if other.starts_with("--output=") => {
+                        output = Some(other["--output=".len()..].to_owned());
+                        index += 1;
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(CliError::Usage(format!(
+                            "unexpected option `{other}` for `forms fill`"
+                        )));
+                    }
+                    other => {
+                        if input.is_some() {
+                            return Err(CliError::Usage(format!(
+                                "unexpected argument `{other}` for `forms fill`"
+                            )));
+                        }
+                        input = Some(other.to_owned());
+                        index += 1;
+                    }
+                }
+            }
+            let input = input
+                .ok_or_else(|| CliError::Usage("`forms fill` requires an input PDF".to_owned()))?;
+            let output = output.ok_or_else(|| {
+                CliError::Usage("`forms fill` requires `-o <out.pdf>`".to_owned())
+            })?;
+            if values.is_empty() {
+                return Err(CliError::Usage(
+                    "`forms fill` requires at least one `--set name=value`".to_owned(),
+                ));
+            }
+            let data =
+                fs::read(&input).map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+            let document = pagella_pdf::Document::open(data)
+                .map_err(|error| CliError::Runtime(format!("{input}: {error}")))?;
+            let (updates, _) = pagella_write::fill_form(&document, &values)
+                .map_err(|error| CliError::Runtime(error.to_string()))?;
+            let saved = pagella_write::incremental_save(
+                &document,
+                &updates,
+                &pagella_pdf::object::Dict::new(),
+            )
+            .map_err(|error| CliError::Runtime(error.to_string()))?;
+            fs::write(&output, &saved)
+                .map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+            println!("wrote {output} ({} bytes)", saved.len());
+            Ok(EXIT_SUCCESS)
+        }
+        other => Err(CliError::Usage(format!(
+            "unknown `forms` action `{other}` (expected `list` or `fill`)"
+        ))),
+    }
+}
+
 fn run_sbom(args: &[String]) -> Result<u8, CliError> {
     let mut lock = PathBuf::from("Cargo.lock");
     let mut output: Option<PathBuf> = None;
@@ -4325,6 +4481,9 @@ fn run(args: &[String]) -> Result<u8, CliError> {
             }
             if name == "tag" {
                 return run_tag(rest);
+            }
+            if name == "forms" {
+                return run_forms(rest);
             }
             if name == "validate" {
                 return run_validate(rest);

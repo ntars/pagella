@@ -19,7 +19,7 @@
 | 2 | usage | 用法错误（未知选项、缺参数、非法值、不支持的格式） |
 | 3 | validation | `validate` 判定不通过 |
 
-## 3. 命令表（26）
+## 3. 命令表（27）
 
 | 命令 | 用途 | 关键选项 | `--json` schema |
 | --- | --- | --- | --- |
@@ -33,6 +33,7 @@
 | `edit` | PDF 结构化编辑 | `--ops <json>` `-o` `--password` `--reflow` | — |
 | `sign` | PAdES/国密签名 | `--cert` `--key` `--digest` `--pss` `--gm` `--ecdsa` `--timestamp` `-o` | — |
 | `tag` | PDF/UA 结构树 | `-o` `--lang` `--line-tolerance` | — |
+| `forms` | AcroForm 字段 | `list [--json]` / `fill --set <name>=<value> -o <pdf>` | `pagella.forms/v1` |
 | `validate` | 合规校验 | `--profile <pdfa\|pdfua\|pdfx\|signature\|gm\|gongwen\|ofd11>` `--json` | `pagella.validate/v1` |
 | `merge` | 合并 PDF | `-o <pdf>` `--password` | — |
 | `split` | 拆分 PDF | `--pages 1-3,5` `-o <dir>` `--password` | — |
@@ -53,7 +54,7 @@
 ## 4. 已知 JSON schema 名称
 
 `pagella.info/v1`、`pagella.text/v1`、`pagella.diff/v1`、`pagella.convert-matrix/v1`、`pagella.validate/v1`、
-`pagella.ocr/v1`、`pagella.reverse/v1`、`pagella.bench/v1`、`pagella.ofd-sign/v1`、`pagella.tsa/v1`、
+`pagella.ocr/v1`、`pagella.reverse/v1`、`pagella.bench/v1`、`pagella.ofd-sign/v1`、`pagella.tsa/v1`、`pagella.forms/v1`、
 `pagella.compliance/v1`、`pagella-oracle/report@1`、`pagella-oracle/diff@1`。
 
 ## 5. 帮助与补全

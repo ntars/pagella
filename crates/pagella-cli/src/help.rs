@@ -210,6 +210,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         ],
     },
     CommandSpec {
+        name: "forms",
+        usage: "pagella forms list <in.pdf> [--json] [--password <pw>] | pagella forms fill <in.pdf> --set <name>=<value>... -o <out.pdf>",
+        summary: "List or fill AcroForm fields (Tx/Btn/Ch).",
+        milestone: "M2",
+        options: &[
+            ("list", "List terminal fields (name, type, value)."),
+            ("fill", "Fill fields by name and write a new PDF."),
+            ("--set <name>=<value>", "Field value to set (repeatable)."),
+            ("-o, --output <file>", "Output PDF for `fill`."),
+            ("--json", "Emit a pagella.forms/v1 JSON report for `list`."),
+            ("--password <pw>", "Password for encrypted PDFs."),
+        ],
+    },
+    CommandSpec {
         name: "validate",
         usage: "pagella validate <in.pdf|in.ofd> --profile <pdfa|pdfua|signature|gm|gongwen|pdfx|ofd11> [--json] [--password <pw>]",
         summary: "Validate a document against a conformance profile.",
