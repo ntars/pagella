@@ -32,7 +32,7 @@ echo "fuzz_1h: target=$TARGET duration=${DURATION}s -> $LOG"
 # Run once with max_total_time equal to the requested duration.
 cargo +nightly fuzz run "$TARGET" \
   "$CORPUS" \
-  -- -max_total_time=$DURATION -runs=0 -artifact_prefix=$ARTIFACT_DIR/crash_ \
+  -- -max_total_time=$DURATION -artifact_prefix=$ARTIFACT_DIR/crash_ \
   > "$LOG" 2>&1 || {
   echo "fuzz run exited non-zero; see $LOG"
 }
