@@ -68,6 +68,7 @@ make verify-claims
 ```
 
 - `bash scripts/test_install.sh`：`install.sh` 的安装流 / `--verify` / SHA256SUMS 篡改 / 缺失条目 / 未知选项断言（R-01，file:// mock release）。
+- `bash scripts/workflows_cn.sh`：11 条中文端到端工作流（U6）。CLI 输出先落文件再 `grep -q`（避免 `set -o pipefail` 下 `grep -q` 提前退出造成 SIGPIPE 141 的间歇失败）。
 
 ## Fuzz targets (W-19)
 
