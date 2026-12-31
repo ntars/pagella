@@ -83,6 +83,13 @@ make verify-claims
 `nightly-fuzz.yml` 矩阵覆盖全部 10 个 target（各 1h）。本地 `cargo +nightly check --manifest-path fuzz/Cargo.toml` 通过；`cargo fuzz list` 10 行。
 1h 持续运行记录见下文 `write_ops` 的 2026-12-27 记录；其余 target 待 nightly 跑后补充。
 
+## 真实复杂语料（MB-01）
+
+- 生成：`python3 scripts/gen_realistic_corpus.py` → `corpus/realistic/`（60 份：docx/xlsx/pptx/pdf/ofd 各 12；docx 含页眉页脚+表格，xlsx 含多表+冻结窗格+合并单元格+公式，pdf 双栏）。
+- 校验：`python3 scripts/verify_realistic_corpus.py` → **60/60 cases ok**（sha256 匹配、convert 成功、页数 ≥1）。
+- golden：`corpus/realistic/golden.json`（schema `pagella.realistic-golden/v1`）。
+- 待做：`oracle run --suite realistic` / `bench --suite realistic` 接入（需在 `crates/oracle` 与 `crates/pagella-bench` 注册）。
+
 ## 规模与长稳（MB-03）
 
 - `make scale` / `python3 scripts/bench_gate.py --scale --json`（2026-12-31，debug 构建）：

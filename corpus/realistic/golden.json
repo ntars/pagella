@@ -1,0 +1,185 @@
+{
+  "schema": "pagella.realistic-golden/v1",
+  "cases": {
+    "docx/real-01.docx": {
+      "sha256": "205d986990b2d920cf4cf40013d8727111f6f7547a8084e5ddc40d96ed79502f"
+    },
+    "xlsx/real-01.xlsx": {
+      "sha256": "5123b17699a352ae1e8e734018f6e61b5627d726deee69fdd0ead52831b79311"
+    },
+    "pptx/real-01.pptx": {
+      "sha256": "8d3391ea3c20c4ed6bab2b632750120395391c46b069166dce829a54a879f722"
+    },
+    "pdf/real-01.pdf": {
+      "sha256": "e74f3f69006f89dc8bef4646099ae5d168f38da75247d7a8cb71479452753959"
+    },
+    "docx/real-02.docx": {
+      "sha256": "f7be7e2a59694bd9969256fa1145b13f6cebe00270a175c4e5dbcf9265e87477"
+    },
+    "xlsx/real-02.xlsx": {
+      "sha256": "18f3bace4e0fe645f1e3f704ca7719c091936e79d36679affa434dbf04c1073f"
+    },
+    "pptx/real-02.pptx": {
+      "sha256": "273f9cc7b31f161ff864ee6c46ad398eb4ca539ecf40af2246c1afd7d35506bc"
+    },
+    "pdf/real-02.pdf": {
+      "sha256": "10aa168b53240f196c63ff0a1b947f69c63ed3b47e6d7a393332ab289977e83e"
+    },
+    "docx/real-03.docx": {
+      "sha256": "5e87780380b6567b21be8209b0f7bf50d1d0f54db9555ce0a8b9fee584bf6660"
+    },
+    "xlsx/real-03.xlsx": {
+      "sha256": "0378f0bc24de169161a984bd693b2c336c856c4adf7943b8d7200f2c0365da10"
+    },
+    "pptx/real-03.pptx": {
+      "sha256": "1ef13baf0a454ebd8554428d2c9975d5e051ee718f518b6eaf17fafaaccde4e0"
+    },
+    "pdf/real-03.pdf": {
+      "sha256": "3d56639e2618f3286a5e40805f6e64b61ddb559e5f42dfd08e912a5a81bd724a"
+    },
+    "docx/real-04.docx": {
+      "sha256": "884e20f69f9a9c0c5b03218021303ddb6da3a47987af3dcb2a8e2c57baef836a"
+    },
+    "xlsx/real-04.xlsx": {
+      "sha256": "e4c1cc26a33034da2ad648a6ecb1996fc4b161f4cb35b5d444b54c49b06f4147"
+    },
+    "pptx/real-04.pptx": {
+      "sha256": "368764ef583e820335ef73197bc8a9e6d3fc7035f15c1f2c7e7ad3fb754dddf0"
+    },
+    "pdf/real-04.pdf": {
+      "sha256": "30b80075b3350e2369eae5bbabfe059851c53e75842f662175db39eea9e138a5"
+    },
+    "docx/real-05.docx": {
+      "sha256": "a9287b49d20770dadebece4f67fefd6e9994031da0d76a5bcfab3ec5d543af67"
+    },
+    "xlsx/real-05.xlsx": {
+      "sha256": "6183304f51f5541b83d12402681666c0ad87bd45978b1468688932a7eebe06b5"
+    },
+    "pptx/real-05.pptx": {
+      "sha256": "87f00685af53635d2d8fe00d5aa6bc223e543b1a898ef21709420e164452e256"
+    },
+    "pdf/real-05.pdf": {
+      "sha256": "f76024718368e7478f38a5b85d697877f948c10965df4d8d7b68384c6a5a3e49"
+    },
+    "docx/real-06.docx": {
+      "sha256": "d311a2c09a186982ba62c8e31175f479cc6a38580d4ab610575c4af0bf0b9da4"
+    },
+    "xlsx/real-06.xlsx": {
+      "sha256": "b74d0a216499e4318b917307b86d3cb1316d036e4bfedfa4116e766beba3615a"
+    },
+    "pptx/real-06.pptx": {
+      "sha256": "36b535859d67164eb0561dd1091cb0b66c2627e23349711126110c5bde690b60"
+    },
+    "pdf/real-06.pdf": {
+      "sha256": "aadff5290868a9072ab906c4da134ac47c72fba0a14e623b4c86f4acf40c0f45"
+    },
+    "docx/real-07.docx": {
+      "sha256": "a49a5f700208f552a7ea993147deebe736a74dfb19353e175b1bb06f67e056fa"
+    },
+    "xlsx/real-07.xlsx": {
+      "sha256": "297cb223e719222ac7b46bee7927b602bd5cea304569b7e2c1a61eefbd861789"
+    },
+    "pptx/real-07.pptx": {
+      "sha256": "eb7dcc3871b1aa5d33efcc81003e54d60a015aa87a3d1870aec2112124bf3f7c"
+    },
+    "pdf/real-07.pdf": {
+      "sha256": "d8fa36b3635234033b0502cfc74b00c4e2269432f6ed6270c4960149bd534681"
+    },
+    "docx/real-08.docx": {
+      "sha256": "e40a98c4ff070c842916fc2ab5609f36bd733ac28a9356504b845e5ad7bf8e81"
+    },
+    "xlsx/real-08.xlsx": {
+      "sha256": "946b07a75250718d32e013acd84fd68c28ff60889317594a4be9deb1408e06cf"
+    },
+    "pptx/real-08.pptx": {
+      "sha256": "8a0401461dc7d3c021344872e355ebe877ed15893fe75b657f2f7bc22dfc5750"
+    },
+    "pdf/real-08.pdf": {
+      "sha256": "fdbafb0676f90127ffc74b30b815ea3518e3da2c78c7d26c4ebc63613a671607"
+    },
+    "docx/real-09.docx": {
+      "sha256": "ee683cf35abc7770f26bf92a9cb62eea50290d1a16c12785084ebf5fa29d7cfc"
+    },
+    "xlsx/real-09.xlsx": {
+      "sha256": "d9a547f414a9061b78a976154c6d7cdb85b5cab7563944b2c4fd6c505f01d540"
+    },
+    "pptx/real-09.pptx": {
+      "sha256": "52863771635e3193da39ddd73515c762e4eea2e580597797bee4bacd5c174dd2"
+    },
+    "pdf/real-09.pdf": {
+      "sha256": "2e22587ae4b786760f51d82c48d42a88a046fafcbd6701bdf56df365badac34d"
+    },
+    "docx/real-10.docx": {
+      "sha256": "60269341fabafa516129ba0be2591676ae0407da56a00cdaa4a3a2ad29909927"
+    },
+    "xlsx/real-10.xlsx": {
+      "sha256": "744410a230b162258f0ee392432b181398c6858243df21d04b10cf1f29405785"
+    },
+    "pptx/real-10.pptx": {
+      "sha256": "ca622975c4094007a5d1e496bfce430bebca3a79794fae1dbcb79fa6914a4f78"
+    },
+    "pdf/real-10.pdf": {
+      "sha256": "16a6fcafbba07814ac7145c213db6aa960d9b716b7adf4c0fde7e1f2f89d17d5"
+    },
+    "docx/real-11.docx": {
+      "sha256": "966202d57bd0b80f8913f0b9a9cf8fdfc1393e477e0eeeb674085ff14afc57af"
+    },
+    "xlsx/real-11.xlsx": {
+      "sha256": "7653c05c02f7eafb302cbe5abc7440258b16fef36e234404a1a795dcfe1a990a"
+    },
+    "pptx/real-11.pptx": {
+      "sha256": "4a7a073c58ab3ab252140f1ae39f3dbfb4ee7106673fe831bf3e4b572928cdbd"
+    },
+    "pdf/real-11.pdf": {
+      "sha256": "a28c21e75ad8ce7647edf7975fece4050c319fc2170c379e958af1798e6e6abf"
+    },
+    "docx/real-12.docx": {
+      "sha256": "34b354a7d3867ebdc50857486194833885f02b341baff17155d6d13c2534ee8a"
+    },
+    "xlsx/real-12.xlsx": {
+      "sha256": "fdf354974810c20ad5da1b7d4104f264d5ba8e490a48b3b791982376616f6374"
+    },
+    "pptx/real-12.pptx": {
+      "sha256": "8c87903da8f6e610517a9e2df7056d03d037f6977bad0faed102de82105cebc7"
+    },
+    "pdf/real-12.pdf": {
+      "sha256": "f909cc33fcffb2c32f9717640a545c910c31e78a7f22a9a6daec2273053f39cc"
+    },
+    "ofd/real-01.ofd": {
+      "sha256": "f1a46ed2ac55e3e5440f92f8b2d01014f933614cd504cd123bf96d9f4106872b"
+    },
+    "ofd/real-02.ofd": {
+      "sha256": "9b861656bdfaab2afa4b4cb9a4e181030685a79c40659a782fc5531180e3a473"
+    },
+    "ofd/real-03.ofd": {
+      "sha256": "20025961750ea238ccc1387cc5489bde681f868a06d74fae32c09b23e522eb8f"
+    },
+    "ofd/real-04.ofd": {
+      "sha256": "f64a79c6893af16a83069609118e2cec9275324964cb4fe7c8be48916945ccb0"
+    },
+    "ofd/real-05.ofd": {
+      "sha256": "17661eec0c23f308db48588876d7463c2b33804c0407b4d2961f74df4ae61811"
+    },
+    "ofd/real-06.ofd": {
+      "sha256": "0af09c817cc023c37a7a0990dd78bf6930e2b12d48d58d35fe17e41fae6c692f"
+    },
+    "ofd/real-07.ofd": {
+      "sha256": "ced976246bd46502bfbc4c87b1801d10e196df359c6aab45f2ba71078851b08d"
+    },
+    "ofd/real-08.ofd": {
+      "sha256": "bf2f9ef4f20a9d3fbf99f7132b1ca65704ba97931a453d2e9950459543463d80"
+    },
+    "ofd/real-09.ofd": {
+      "sha256": "fc01149ea87aaf7ae2bb2d2e9b940385e98912b71a713013fac9f7d9e3a7b6d0"
+    },
+    "ofd/real-10.ofd": {
+      "sha256": "748db4de7cc28c33fc7a7e00379f8c0583a5dc75e8d1a1b04006bf9834cbc132"
+    },
+    "ofd/real-11.ofd": {
+      "sha256": "bd54263ce2a37af34d4ec64e84c0caa5ad629a15598f9ec0803a966266474c93"
+    },
+    "ofd/real-12.ofd": {
+      "sha256": "3fed0ab436d059348df613d99693db14eeb0ce7a0a9f95b4b72960337f9a3613"
+    }
+  }
+}
