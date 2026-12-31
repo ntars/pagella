@@ -2032,6 +2032,8 @@ fn oracle_office_suite_reads_corpus_artifacts() {
     );
 }
 
+// verify_corpus.sh is a POSIX shell script; exercised on Unix CI.
+#[cfg(unix)]
 #[test]
 fn corpus_verification_script_checks_manifest() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2055,6 +2057,9 @@ fn corpus_verification_script_checks_manifest() {
     assert!(stdout_text.contains("ok smoke-pptx"));
 }
 
+// The oracle adapter runs an executable script directly; use a POSIX
+// executable script on Unix (Windows has no shebang execution).
+#[cfg(unix)]
 #[test]
 fn oracle_office_suite_can_use_external_script() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
