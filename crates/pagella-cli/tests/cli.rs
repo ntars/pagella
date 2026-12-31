@@ -5018,3 +5018,131 @@ fn convert_realistic_docx_round_trip_keeps_header_footer_parts() {
     assert!(plain.contains("页脚01"), "footer missing in pdf: {plain}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
+    use std::io::{Read, Write as _};
+    let dir = std::env::temp_dir().join(format!("pagella-docx-refs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.docx");
+    let source = {
+        let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
+        let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/></w:sectPr></w:body></w:document>"#;
+        let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+        let header = |text: &str| {
+            format!(
+                r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#
+            )
+        };
+        let footer = |text: &str| {
+            format!(
+                r#"<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:ftr>"#
+            )
+        };
+        let footnotes = r#"<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Footnote body</w:t></w:r></w:p></w:footnote></w:footnotes>"#;
+        let comments = r#"<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="2" w:author="Alice" w:date="2026-01-02T03:04:05Z" w:initials="A"><w:p><w:r><w:t>Comment body</w:t></w:r></w:p></w:comment></w:comments>"#;
+        let parts = [
+            ("[Content_Types].xml", content_types.to_owned()),
+            ("_rels/.rels", root_rels.to_owned()),
+            ("word/document.xml", document.to_owned()),
+            ("word/_rels/document.xml.rels", rels.to_owned()),
+            ("word/header1.xml", header("Default Header")),
+            ("word/header2.xml", header("First Header")),
+            ("word/footer1.xml", footer("Default Footer")),
+            ("word/footer2.xml", footer("First Footer")),
+            ("word/footnotes.xml", footnotes.to_owned()),
+            ("word/comments.xml", comments.to_owned()),
+        ];
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, content) in parts {
+                zip.start_file(name, options).expect("part");
+                zip.write_all(content.as_bytes()).expect("write part");
+            }
+        }
+        buf
+    };
+    std::fs::write(&input, source).expect("write input docx");
+    let out_docx = dir.join("out.docx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_docx.to_str().expect("docx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_docx).expect("read out docx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open docx");
+    let mut document = String::new();
+    archive
+        .by_name("word/document.xml")
+        .expect("document")
+        .read_to_string(&mut document)
+        .expect("read document");
+    assert!(
+        document.contains("<w:footnoteReference w:id=\"1\"/>"),
+        "{document}"
+    );
+    assert!(
+        document.contains("<w:commentReference w:id=\"2\"/>"),
+        "{document}"
+    );
+    assert!(
+        document.contains("<w:headerReference w:type=\"default\""),
+        "{document}"
+    );
+    assert!(
+        document.contains("<w:headerReference w:type=\"first\""),
+        "{document}"
+    );
+    assert_eq!(document.matches("<w:sectPr>").count(), 2, "{document}");
+    let mut comments = String::new();
+    archive
+        .by_name("word/comments.xml")
+        .expect("comments")
+        .read_to_string(&mut comments)
+        .expect("read comments");
+    assert!(comments.contains("w:author=\"Alice\""), "{comments}");
+    let pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        out_docx.to_str().expect("docx"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    for needle in [
+        "Footnotebody",
+        "Commentbody",
+        "DefaultHeader",
+        "FirstHeader",
+        "DefaultFooter",
+        "FirstFooter",
+    ] {
+        assert!(
+            plain.contains(needle),
+            "missing {needle} in pdf text: {plain}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

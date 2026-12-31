@@ -20,6 +20,7 @@
 - `LossRecord` / `ConversionLoss`：每次转换中丢失或近似的语义（如 `images_omitted`、`font_subset`）按 `kind`/`path`/`message` 记录，使 `pagella interop --matrix` 的语义等价判定可审计。
 - XLSX 元数据标记（可选，向后兼容）：`Annotation { kind: Other, alt: Some("xlsx-meta:<sheet>"), page: Some(first_page), contents: json }` 保存 `xl/styles.xml` 数字格式、公式文本/缓存值、冻结窗格 `<pane>` 属性、行高与显式 `<rowBreaks>`；无标记的旧 IR 仍按纯值写出。
 - DOCX 辅助部件来源标记（可选，向后兼容）：`Annotation { kind: Other, alt: Some("docx-aux:<part>"), block: Some(block_index), contents: text }` 指向页内 `Text` 块；writer 按 `<part>` 回写 `word/header*.xml`/`footer*.xml`/`footnotes.xml`/`endnotes.xml`/`comments.xml` 及 rels/`sectPr` 引用，无标记的旧 IR 仍按正文输出。辅助文本中的 `{{PAGE}}`/`{{NUMPAGES}}` 占位标记读写为 `w:fldSimple` PAGE/NUMPAGES 域。
+- DOCX 引用与多节元数据（可选，向后兼容）：正文段落中的 `{{FN:<id>}}`/`{{EN:<id>}}`/`{{CM:<id>}}` 占位标记读写为 `w:footnoteReference`/`w:endnoteReference`/`w:commentReference`；`Annotation { alt: "docx-aux-info:<part>", block: Some(block_index), contents: json }` 保存脚注/尾注/批注的 `id`/`author`/`date`/`initials`；`Annotation { alt: "docx-sections", contents: json }` 保存各节 `break_after_block` 与按源顺序的 `headers`/`footers` `[w:type, part]` 引用，writer 据此写出段落级 `w:sectPr` 与正文末尾最终 `w:sectPr`，无该标记的旧 IR 仍按单节 fallback 写出。
 
 ## 读写合同
 

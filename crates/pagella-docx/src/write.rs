@@ -6,7 +6,7 @@ use std::io::{Cursor, Write};
 use pagella_ir::source::LossRecord;
 use pagella_ir::{Block, BlockKind, Document as IrDocument};
 
-use crate::DocxError;
+use crate::{DocxAuxInfo, DocxError, DocxSection, parse_sections_json};
 
 fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -25,11 +25,48 @@ fn escape_xml(text: &str) -> String {
 
 const BORDERS: &str = "<w:tblBorders><w:top w:val=\"single\" w:sz=\"4\"/><w:left w:val=\"single\" w:sz=\"4\"/><w:bottom w:val=\"single\" w:sz=\"4\"/><w:right w:val=\"single\" w:sz=\"4\"/><w:insideH w:val=\"single\" w:sz=\"4\"/><w:insideV w:val=\"single\" w:sz=\"4\"/></w:tblBorders>";
 
-fn paragraph(text: &str) -> String {
-    format!(
-        "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
-        escape_xml(text)
-    )
+#[derive(Clone, Default)]
+struct AuxParagraph {
+    text: String,
+    info: Option<DocxAuxInfo>,
+}
+
+fn body_paragraph(text: &str) -> String {
+    let mut out = String::from("<w:p>");
+    let mut rest = text;
+    loop {
+        let mut next: Option<(usize, &str, &str)> = None;
+        for (prefix, kind) in [("{{FN:", "fn"), ("{{EN:", "en"), ("{{CM:", "cm")] {
+            if let Some(pos) = rest.find(prefix)
+                && next.is_none_or(|(best, _, _)| pos < best)
+            {
+                next = Some((pos, prefix, kind));
+            }
+        }
+        let Some((pos, prefix, kind)) = next else {
+            out.push_str(&run_text(rest));
+            break;
+        };
+        out.push_str(&run_text(&rest[..pos]));
+        let after = &rest[pos + prefix.len()..];
+        if let Some(end) = after.find("}}")
+            && end > 0
+        {
+            let id = &after[..end];
+            let reference = match kind {
+                "fn" => format!("<w:footnoteReference w:id=\"{}\"/>", escape_xml(id)),
+                "en" => format!("<w:endnoteReference w:id=\"{}\"/>", escape_xml(id)),
+                _ => format!("<w:commentReference w:id=\"{}\"/>", escape_xml(id)),
+            };
+            out.push_str(&format!("<w:r>{reference}</w:r>"));
+            rest = &after[end + 2..];
+            continue;
+        }
+        out.push_str(&run_text(prefix));
+        rest = &rest[pos + prefix.len()..];
+    }
+    out.push_str("</w:p>");
+    out
 }
 
 /// Collects cell texts for a table from the consecutive `Text` blocks that
@@ -170,7 +207,7 @@ fn table(
                 if text.is_empty() {
                     body.push_str("<w:p/>");
                 } else {
-                    body.push_str(&paragraph(text));
+                    body.push_str(&body_paragraph(text));
                 }
             }
             body.push_str("</w:tc>");
@@ -190,9 +227,10 @@ pub fn ir_to_document_xml(document: &IrDocument) -> String {
         document,
         &HashMap::new(),
         &HashMap::new(),
+        &HashMap::new(),
         &mut aux,
         &[],
-        &[],
+        &HashMap::new(),
     )
 }
 
@@ -209,12 +247,49 @@ fn document_xml(
     document: &IrDocument,
     image_rids: &HashMap<String, String>,
     aux_markers: &HashMap<(usize, usize), String>,
-    aux_paragraphs: &mut BTreeMap<String, Vec<String>>,
-    header_refs: &[(String, &'static str)],
-    footer_refs: &[(String, &'static str)],
+    aux_infos: &HashMap<(usize, usize), DocxAuxInfo>,
+    aux_paragraphs: &mut BTreeMap<String, Vec<AuxParagraph>>,
+    sections: &[DocxSection],
+    aux_rids: &HashMap<String, String>,
 ) -> String {
+    let section_xml = |section: &DocxSection| -> String {
+        let mut references = String::new();
+        for (kind, part) in &section.headers {
+            if let Some(rid) = aux_rids.get(part) {
+                references.push_str(&format!(
+                    "<w:headerReference w:type=\"{}\" r:id=\"{rid}\"/>",
+                    escape_xml(kind)
+                ));
+            }
+        }
+        for (kind, part) in &section.footers {
+            if let Some(rid) = aux_rids.get(part) {
+                references.push_str(&format!(
+                    "<w:footerReference w:type=\"{}\" r:id=\"{rid}\"/>",
+                    escape_xml(kind)
+                ));
+            }
+        }
+        format!("<w:sectPr>{references}<w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>")
+    };
     let mut body = String::new();
     let mut image_id = 1usize;
+    let mut emitted_blocks = 0usize;
+    let mut next_break = 0usize;
+    let emit_breaks = |body: &mut String, next_break: &mut usize, emitted: usize| {
+        while *next_break + 1 < sections.len() {
+            let Some(at) = sections[*next_break].break_after_block else {
+                break;
+            };
+            if at > emitted {
+                break;
+            }
+            let sect = section_xml(&sections[*next_break]);
+            body.push_str(&format!("<w:p><w:pPr>{sect}</w:pPr></w:p>"));
+            *next_break += 1;
+        }
+    };
+    emit_breaks(&mut body, &mut next_break, 0);
     for (page_index, page) in document.pages.iter().enumerate() {
         let blocks = &page.blocks;
         let mut index = 0usize;
@@ -226,15 +301,19 @@ fn document_xml(
                 aux_paragraphs
                     .entry(part.clone())
                     .or_default()
-                    .push(text.clone());
+                    .push(AuxParagraph {
+                        text: text.clone(),
+                        info: aux_infos.get(&(page_index, index)).cloned(),
+                    });
                 index += 1;
                 continue;
             }
             match &block.kind {
                 BlockKind::Text(text) => {
                     if !text.is_empty() {
-                        body.push_str(&paragraph(text));
+                        body.push_str(&body_paragraph(text));
                     }
+                    emitted_blocks += 1;
                     index += 1;
                 }
                 BlockKind::Table {
@@ -261,13 +340,16 @@ fn document_xml(
                             row_spans,
                         );
                         body.push_str(&table(*rows, *columns, row_spans, column_widths, &cells));
+                        emitted_blocks += 1 + consumed;
                         index += 1 + consumed;
                     } else {
+                        emitted_blocks += 1;
                         index += 1;
                     }
                 }
                 BlockKind::Formula(node) => {
-                    body.push_str(&paragraph(&format!("${}$", node.text)));
+                    body.push_str(&body_paragraph(&format!("${}$", node.text)));
+                    emitted_blocks += 1;
                     index += 1;
                 }
                 BlockKind::Image { resource, alt } => {
@@ -277,30 +359,31 @@ fn document_xml(
                         body.push_str(&image_drawing(rid, image_id, alt.as_deref(), &block.bbox));
                         image_id += 1;
                     }
+                    emitted_blocks += 1;
                     index += 1;
                 }
                 BlockKind::Unknown => {
+                    emitted_blocks += 1;
                     index += 1;
                 }
             }
+            emit_breaks(&mut body, &mut next_break, emitted_blocks);
         }
     }
+    while next_break + 1 < sections.len() {
+        let sect = section_xml(&sections[next_break]);
+        body.push_str(&format!("<w:p><w:pPr>{sect}</w:pPr></w:p>"));
+        next_break += 1;
+    }
     if body.is_empty() {
-        body.push_str(&paragraph(""));
+        body.push_str(&body_paragraph(""));
     }
-    let mut references = String::new();
-    for (rid, kind) in header_refs {
-        references.push_str(&format!(
-            "<w:headerReference w:type=\"{kind}\" r:id=\"{rid}\"/>"
-        ));
-    }
-    for (rid, kind) in footer_refs {
-        references.push_str(&format!(
-            "<w:footerReference w:type=\"{kind}\" r:id=\"{rid}\"/>"
-        ));
-    }
+    let final_section = sections
+        .last()
+        .map(section_xml)
+        .unwrap_or_else(|| "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr>".to_owned());
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>{body}<w:sectPr>{references}<w:pgSz w:w=\"11906\" w:h=\"16838\"/></w:sectPr></w:body></w:document>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><w:body>{body}{final_section}</w:body></w:document>"
     )
 }
 
@@ -366,51 +449,96 @@ fn aux_content_type(part: &str) -> &'static str {
     }
 }
 
-fn aux_part_xml(part: &str, paragraphs: &[String]) -> String {
-    let body: String = paragraphs
-        .iter()
-        .map(|text| field_paragraph(text))
-        .collect();
+fn grouped_aux_paragraphs(paragraphs: &[AuxParagraph]) -> Vec<(String, Vec<&AuxParagraph>)> {
+    let mut groups: Vec<(Option<String>, Vec<&AuxParagraph>)> = Vec::new();
+    for paragraph in paragraphs {
+        let id = paragraph
+            .info
+            .as_ref()
+            .and_then(|info| info.id.clone())
+            .filter(|id| !id.is_empty());
+        if let Some(id) = id {
+            if let Some(last) = groups.last_mut()
+                && last.0.as_deref() == Some(id.as_str())
+            {
+                last.1.push(paragraph);
+            } else {
+                groups.push((Some(id), vec![paragraph]));
+            }
+        } else {
+            groups.push((None, vec![paragraph]));
+        }
+    }
+    groups
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, items))| (id.unwrap_or_else(|| (index + 1).to_string()), items))
+        .collect()
+}
+
+fn aux_part_xml(part: &str, paragraphs: &[AuxParagraph]) -> String {
     let header = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
     let ns = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-    if part.starts_with("word/header") {
-        format!("{header}<w:hdr {ns}>{body}</w:hdr>")
-    } else if part.starts_with("word/footer") {
-        format!("{header}<w:ftr {ns}>{body}</w:ftr>")
-    } else if part.ends_with("footnotes.xml") {
-        let mut out = format!("{header}<w:footnotes {ns}>");
-        for (index, text) in paragraphs.iter().enumerate() {
+    if part.starts_with("word/header") || part.starts_with("word/footer") {
+        let body: String = paragraphs
+            .iter()
+            .map(|paragraph| field_paragraph(&paragraph.text))
+            .collect();
+        if part.starts_with("word/header") {
+            format!("{header}<w:hdr {ns}>{body}</w:hdr>")
+        } else {
+            format!("{header}<w:ftr {ns}>{body}</w:ftr>")
+        }
+    } else if part.ends_with("footnotes.xml") || part.ends_with("endnotes.xml") {
+        let (wrapper, tag) = if part.ends_with("footnotes.xml") {
+            ("footnotes", "footnote")
+        } else {
+            ("endnotes", "endnote")
+        };
+        let mut out = format!("{header}<w:{wrapper} {ns}>");
+        for (id, items) in grouped_aux_paragraphs(paragraphs) {
+            let body: String = items
+                .iter()
+                .map(|paragraph| field_paragraph(&paragraph.text))
+                .collect();
             out.push_str(&format!(
-                "<w:footnote w:id=\"{}\">{}</w:footnote>",
-                index + 1,
-                field_paragraph(text)
+                "<w:{tag} w:id=\"{}\">{body}</w:{tag}>",
+                escape_xml(&id)
             ));
         }
-        out.push_str("</w:footnotes>");
-        out
-    } else if part.ends_with("endnotes.xml") {
-        let mut out = format!("{header}<w:endnotes {ns}>");
-        for (index, text) in paragraphs.iter().enumerate() {
-            out.push_str(&format!(
-                "<w:endnote w:id=\"{}\">{}</w:endnote>",
-                index + 1,
-                field_paragraph(text)
-            ));
-        }
-        out.push_str("</w:endnotes>");
+        out.push_str(&format!("</w:{wrapper}>"));
         out
     } else if part.ends_with("comments.xml") {
         let mut out = format!("{header}<w:comments {ns}>");
-        for (index, text) in paragraphs.iter().enumerate() {
-            out.push_str(&format!(
-                "<w:comment w:id=\"{}\" w:author=\"pagella\">{}</w:comment>",
-                index + 1,
-                field_paragraph(text)
-            ));
+        for (id, items) in grouped_aux_paragraphs(paragraphs) {
+            let info = items.first().and_then(|paragraph| paragraph.info.as_ref());
+            let author = info
+                .and_then(|info| info.author.clone())
+                .unwrap_or_else(|| "pagella".to_owned());
+            let mut attrs = format!(
+                " w:id=\"{}\" w:author=\"{}\"",
+                escape_xml(&id),
+                escape_xml(&author)
+            );
+            if let Some(date) = info.and_then(|info| info.date.clone()) {
+                attrs.push_str(&format!(" w:date=\"{}\"", escape_xml(&date)));
+            }
+            if let Some(initials) = info.and_then(|info| info.initials.clone()) {
+                attrs.push_str(&format!(" w:initials=\"{}\"", escape_xml(&initials)));
+            }
+            let body: String = items
+                .iter()
+                .map(|paragraph| field_paragraph(&paragraph.text))
+                .collect();
+            out.push_str(&format!("<w:comment{attrs}>{body}</w:comment>"));
         }
         out.push_str("</w:comments>");
         out
     } else {
+        let body: String = paragraphs
+            .iter()
+            .map(|paragraph| field_paragraph(&paragraph.text))
+            .collect();
         format!("{header}<w:body {ns}>{body}</w:body>")
     }
 }
@@ -504,8 +632,16 @@ pub fn ir_to_docx_with_images(
         }
     }
     let mut aux_markers: HashMap<(usize, usize), String> = HashMap::new();
+    let mut aux_infos: HashMap<(usize, usize), DocxAuxInfo> = HashMap::new();
     let mut aux_parts: BTreeSet<String> = BTreeSet::new();
+    let mut sections: Option<Vec<DocxSection>> = None;
     for annotation in &document.annotations {
+        if annotation.alt.as_deref() == Some("docx-sections")
+            && sections.is_none()
+            && let Some(parsed) = parse_sections_json(&annotation.contents)
+        {
+            sections = Some(parsed);
+        }
         if let Some(part) = annotation
             .alt
             .as_deref()
@@ -514,6 +650,23 @@ pub fn ir_to_docx_with_images(
         {
             aux_markers.insert((annotation.page, block as usize), part.to_owned());
             aux_parts.insert(part.to_owned());
+        }
+        if let Some(part) = annotation
+            .alt
+            .as_deref()
+            .and_then(|alt| alt.strip_prefix("docx-aux-info:"))
+            && let Some(block) = annotation.block
+            && let Some(info) = DocxAuxInfo::from_json(&annotation.contents)
+        {
+            aux_infos.insert((annotation.page, block as usize), info);
+            aux_parts.insert(part.to_owned());
+        }
+    }
+    if let Some(sections) = &sections {
+        for section in sections {
+            for (_, part) in section.headers.iter().chain(section.footers.iter()) {
+                aux_parts.insert(part.clone());
+            }
         }
     }
     let mut aux_plan: BTreeMap<String, AuxPlan> = BTreeMap::new();
@@ -551,28 +704,39 @@ pub fn ir_to_docx_with_images(
         };
         aux_plan.insert(part, plan);
     }
-    let types = ["default", "first", "even"];
-    let mut header_refs: Vec<(String, &'static str)> = Vec::new();
-    let mut footer_refs: Vec<(String, &'static str)> = Vec::new();
-    for (part, plan) in &aux_plan {
-        let list = if part.starts_with("word/header") {
-            &mut header_refs
-        } else if part.starts_with("word/footer") {
-            &mut footer_refs
-        } else {
-            continue;
-        };
-        let kind = types[list.len() % types.len()];
-        list.push((plan.rid.clone(), kind));
-    }
-    let mut aux_paragraphs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let aux_rids: HashMap<String, String> = aux_plan
+        .iter()
+        .map(|(part, plan)| (part.clone(), plan.rid.clone()))
+        .collect();
+    let effective_sections: Vec<DocxSection> = match sections {
+        Some(sections) if !sections.is_empty() => sections,
+        _ => {
+            let types = ["default", "first", "even"];
+            let mut headers = Vec::new();
+            let mut footers = Vec::new();
+            for part in aux_plan.keys() {
+                if part.starts_with("word/header") {
+                    headers.push((types[headers.len() % types.len()].to_owned(), part.clone()));
+                } else if part.starts_with("word/footer") {
+                    footers.push((types[footers.len() % types.len()].to_owned(), part.clone()));
+                }
+            }
+            vec![DocxSection {
+                break_after_block: None,
+                headers,
+                footers,
+            }]
+        }
+    };
+    let mut aux_paragraphs: BTreeMap<String, Vec<AuxParagraph>> = BTreeMap::new();
     let doc_xml = document_xml(
         document,
         &image_rids,
         &aux_markers,
+        &aux_infos,
         &mut aux_paragraphs,
-        &header_refs,
-        &footer_refs,
+        &effective_sections,
+        &aux_rids,
     );
     let mut cursor = Cursor::new(Vec::new());
     {
@@ -1148,7 +1312,34 @@ mod tests {
             zip.finish().expect("finish");
         }
         let ir = crate::docx_to_ir(&wrapped).expect("read aux docx");
-        assert_eq!(ir.annotations.len(), 5, "{:?}", ir.annotations);
+        assert_eq!(
+            ir.annotations
+                .iter()
+                .filter(|annotation| {
+                    annotation
+                        .alt
+                        .as_deref()
+                        .is_some_and(|alt| alt.starts_with("docx-aux:"))
+                })
+                .count(),
+            5,
+            "{:?}",
+            ir.annotations
+        );
+        assert_eq!(
+            ir.annotations
+                .iter()
+                .filter(|annotation| {
+                    annotation
+                        .alt
+                        .as_deref()
+                        .is_some_and(|alt| alt.starts_with("docx-aux-info:"))
+                })
+                .count(),
+            3,
+            "{:?}",
+            ir.annotations
+        );
         let written = ir_to_docx(&ir).expect("write aux docx");
         let mut archive = zip::ZipArchive::new(Cursor::new(written)).expect("open docx");
         use std::io::Read;
@@ -1174,5 +1365,98 @@ mod tests {
                 .expect("read part");
             assert!(xml.contains(needle), "{part}: {xml}");
         }
+    }
+
+    #[test]
+    fn round_trips_footnote_comment_references_sections_and_types() {
+        use std::io::Read;
+        let source = crate::crafted_aux_docx();
+        let ir = crate::docx_to_ir(&source).expect("read crafted docx");
+        let written = ir_to_docx(&ir).expect("write docx");
+        let written_clone = written.clone();
+        let mut archive = zip::ZipArchive::new(Cursor::new(written)).expect("open docx");
+        let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        for part in [
+            "word/header1.xml",
+            "word/header2.xml",
+            "word/footer1.xml",
+            "word/footer2.xml",
+            "word/footnotes.xml",
+            "word/comments.xml",
+        ] {
+            assert!(
+                names.iter().any(|name| name == part),
+                "missing {part}: {names:?}"
+            );
+        }
+        let mut document = String::new();
+        archive
+            .by_name("word/document.xml")
+            .expect("document")
+            .read_to_string(&mut document)
+            .expect("read document");
+        assert!(
+            document.contains("<w:footnoteReference w:id=\"1\"/>"),
+            "{document}"
+        );
+        assert!(
+            document.contains("<w:commentReference w:id=\"2\"/>"),
+            "{document}"
+        );
+        assert!(
+            document.contains("<w:headerReference w:type=\"default\""),
+            "{document}"
+        );
+        assert!(
+            document.contains("<w:headerReference w:type=\"first\""),
+            "{document}"
+        );
+        assert!(
+            document.contains("<w:footerReference w:type=\"default\""),
+            "{document}"
+        );
+        assert!(
+            document.contains("<w:footerReference w:type=\"first\""),
+            "{document}"
+        );
+        assert_eq!(document.matches("<w:sectPr>").count(), 2, "{document}");
+        let mut footnotes = String::new();
+        archive
+            .by_name("word/footnotes.xml")
+            .expect("footnotes")
+            .read_to_string(&mut footnotes)
+            .expect("read footnotes");
+        assert!(footnotes.contains("<w:footnote w:id=\"1\">"), "{footnotes}");
+        assert!(footnotes.contains("Footnote body"), "{footnotes}");
+        let mut comments = String::new();
+        archive
+            .by_name("word/comments.xml")
+            .expect("comments")
+            .read_to_string(&mut comments)
+            .expect("read comments");
+        assert!(comments.contains("<w:comment w:id=\"2\" w:author=\"Alice\" w:date=\"2026-01-02T03:04:05Z\" w:initials=\"A\">"), "{comments}");
+        assert!(comments.contains("Comment body"), "{comments}");
+        let back_bytes = {
+            let mut bytes = Vec::new();
+            archive
+                .by_name("word/header2.xml")
+                .expect("header2")
+                .read_to_end(&mut bytes)
+                .expect("read header2");
+            bytes
+        };
+        assert!(String::from_utf8_lossy(&back_bytes).contains("First Header"));
+        let back = crate::docx_to_ir(&written_clone).expect("read written docx");
+        assert_eq!(ir.pages, back.pages);
+        assert_eq!(
+            ir.annotations
+                .iter()
+                .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
+                .collect::<Vec<_>>(),
+            back.annotations
+                .iter()
+                .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
+                .collect::<Vec<_>>()
+        );
     }
 }

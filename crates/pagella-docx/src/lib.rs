@@ -6,7 +6,7 @@ use pagella_ir::{
     Annotation, AnnotationKind, Block, BlockKind, Color, Document as IrDocument, FormulaNode,
     FormulaSource, Glyph, Line, Page, Point, Rect, ResourceKind, ResourceRef, Style,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 pub mod write;
@@ -170,17 +170,18 @@ impl DocxPackage {
     /// Extracts paragraph text from headers, footers, footnotes, endnotes, and comments.
     #[must_use]
     pub fn auxiliary_paragraphs(&self) -> Vec<(String, String)> {
+        self.auxiliary_paragraphs_with_meta()
+            .into_iter()
+            .map(|paragraph| (paragraph.part, paragraph.text))
+            .collect()
+    }
+
+    /// Extracts auxiliary paragraphs together with footnote/comment metadata.
+    pub(crate) fn auxiliary_paragraphs_with_meta(&self) -> Vec<AuxParagraph> {
         let mut paragraphs = Vec::new();
-        let parts = self
-            .headers
-            .iter()
-            .chain(self.footers.iter())
-            .chain(self.footnotes.iter())
-            .chain(self.endnotes.iter())
-            .chain(self.comments.iter());
-        for part in parts {
+        let mut parse_paragraphs = |part: &DocxPart, info: Option<DocxAuxInfo>| {
             let Ok(xml) = roxmltree::Document::parse(&part.xml) else {
-                continue;
+                return;
             };
             for paragraph in xml
                 .descendants()
@@ -188,12 +189,91 @@ impl DocxPackage {
             {
                 let text = auxiliary_paragraph_text(paragraph);
                 if !text.is_empty() {
-                    paragraphs.push((part.name.clone(), text));
+                    paragraphs.push(AuxParagraph {
+                        part: part.name.clone(),
+                        text,
+                        info: info.clone(),
+                    });
+                }
+            }
+        };
+        for part in &self.headers {
+            parse_paragraphs(part, None);
+        }
+        for part in &self.footers {
+            parse_paragraphs(part, None);
+        }
+        for (part, container_tag) in [
+            (self.footnotes.as_ref(), "footnote"),
+            (self.endnotes.as_ref(), "endnote"),
+            (self.comments.as_ref(), "comment"),
+        ] {
+            let Some(part) = part else {
+                continue;
+            };
+            let Ok(xml) = roxmltree::Document::parse(&part.xml) else {
+                continue;
+            };
+            for container in xml
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == container_tag)
+            {
+                let info = DocxAuxInfo {
+                    id: attr_value(container, "id"),
+                    author: attr_value(container, "author"),
+                    date: attr_value(container, "date"),
+                    initials: attr_value(container, "initials"),
+                };
+                let info = (!info.is_empty()).then_some(info);
+                for paragraph in container
+                    .descendants()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "p")
+                {
+                    let text = auxiliary_paragraph_text(paragraph);
+                    if !text.is_empty() {
+                        paragraphs.push(AuxParagraph {
+                            part: part.name.clone(),
+                            text,
+                            info: info.clone(),
+                        });
+                    }
                 }
             }
         }
         paragraphs
     }
+}
+
+fn run_text_with_references(run: roxmltree::Node<'_, '_>) -> String {
+    let mut out = String::new();
+    for descendant in run.descendants().filter(|node| {
+        node.is_element() && is_wordprocessingml(*node) && !is_inside_textbox(*node, run)
+    }) {
+        match descendant.tag_name().name() {
+            "t" => {
+                if let Some(text) = descendant.text() {
+                    out.push_str(text);
+                }
+            }
+            "footnoteReference" => {
+                if let Some(id) = attr_value(descendant, "id") {
+                    out.push_str(&format!("{{{{FN:{id}}}}}"));
+                }
+            }
+            "endnoteReference" => {
+                if let Some(id) = attr_value(descendant, "id") {
+                    out.push_str(&format!("{{{{EN:{id}}}}}"));
+                }
+            }
+            "commentReference" => {
+                if let Some(id) = attr_value(descendant, "id") {
+                    out.push_str(&format!("{{{{CM:{id}}}}}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn field_marker(instr: &str) -> Option<&'static str> {
@@ -1008,11 +1088,22 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
     let mut warnings: Vec<DocxWarning> = Vec::new();
     let mut list_counters = HashMap::new();
     let mut cursor_y = 72.0;
+    let existing_aux_parts: HashSet<String> = package
+        .headers
+        .iter()
+        .chain(package.footers.iter())
+        .map(|part| part.name.clone())
+        .collect();
+    let mut raw_sections: Vec<(Option<usize>, roxmltree::Node<'_, '_>)> = Vec::new();
     for node in body.children() {
         if !node.is_element() {
             continue;
         }
         let body_tag = node.tag_name().name();
+        if body_tag == "sectPr" {
+            raw_sections.push((None, node));
+            continue;
+        }
         if !matches!(body_tag, "p" | "tbl" | "sectPr") {
             let warning = DocxWarning::UnknownBodyElement(body_tag.to_owned());
             if !warnings.contains(&warning) {
@@ -1089,16 +1180,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     && !is_inside_textbox(*descendant, node)
             })
             .filter_map(|run| {
-                let run_text = run
-                    .descendants()
-                    .filter(|descendant| {
-                        descendant.is_element()
-                            && descendant.tag_name().name() == "t"
-                            && is_wordprocessingml(*descendant)
-                            && !is_inside_textbox(*descendant, run)
-                    })
-                    .filter_map(|text_node| text_node.text())
-                    .collect::<String>();
+                let run_text = run_text_with_references(run);
                 if run_text.is_empty() {
                     return None;
                 }
@@ -1123,6 +1205,11 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 .collect::<String>();
             if fallback_text.is_empty() {
                 if math_items.is_empty() {
+                    if let Some(sect_pr) = child_element(node, "pPr")
+                        .and_then(|properties| child_element(properties, "sectPr"))
+                    {
+                        raw_sections.push((Some(blocks.len()), sect_pr));
+                    }
                     continue;
                 }
             } else {
@@ -1227,6 +1314,58 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             });
             cursor_y += 20.0;
         }
+        if let Some(sect_pr) =
+            child_element(node, "pPr").and_then(|properties| child_element(properties, "sectPr"))
+        {
+            raw_sections.push((Some(blocks.len()), sect_pr));
+        }
+    }
+    let sections: Vec<DocxSection> = raw_sections
+        .into_iter()
+        .map(|(break_after_block, sect_pr)| {
+            let mut headers = Vec::new();
+            let mut footers = Vec::new();
+            for child in sect_pr.children().filter(|node| node.is_element()) {
+                let kind = child.tag_name().name();
+                if kind != "headerReference" && kind != "footerReference" {
+                    continue;
+                }
+                let ref_type = attr_value(child, "type").unwrap_or_else(|| "default".to_owned());
+                let Some(rid) = attr_value(child, "id") else {
+                    continue;
+                };
+                let Some(target) = relationships.get(&rid).cloned() else {
+                    continue;
+                };
+                if !existing_aux_parts.contains(&target) {
+                    continue;
+                }
+                if kind == "headerReference" {
+                    headers.push((ref_type, target));
+                } else {
+                    footers.push((ref_type, target));
+                }
+            }
+            DocxSection {
+                break_after_block,
+                headers,
+                footers,
+            }
+        })
+        .collect();
+    let has_section_refs = sections
+        .iter()
+        .any(|section| !section.headers.is_empty() || !section.footers.is_empty());
+    if !sections.is_empty() && (has_section_refs || sections.len() > 1) {
+        annotations.push(Annotation {
+            page: 0,
+            kind: AnnotationKind::Other,
+            rect: Rect::default(),
+            contents: sections_to_json(&sections),
+            alt: Some("docx-sections".to_owned()),
+            block: None,
+            resource: None,
+        });
     }
     for table in body
         .descendants()
@@ -1497,7 +1636,9 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
     // Auxiliary WordprocessingML parts (headers, footers, footnotes, endnotes,
     // comments) are appended in part order so their text is preserved in the
     // IR and reaches PDF/plain-text extraction.
-    for (part_name, text) in package.auxiliary_paragraphs() {
+    for auxiliary in package.auxiliary_paragraphs_with_meta() {
+        let part_name = auxiliary.part;
+        let text = auxiliary.text;
         let font_size = 12.0;
         let advance = font_size * 0.5;
         let width = (advance * text.chars().count() as f64).max(12.0);
@@ -1527,6 +1668,17 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             block: Some(block_index),
             resource: None,
         });
+        if let Some(info) = auxiliary.info {
+            annotations.push(Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: bbox,
+                contents: info.to_json(),
+                alt: Some(format!("docx-aux-info:{part_name}")),
+                block: Some(block_index),
+                resource: None,
+            });
+        }
         cursor_y += font_size * 1.2;
     }
     let reading_order = (0..blocks.len() as u32).collect();
@@ -1545,6 +1697,191 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         },
         warnings,
     ))
+}
+
+/// Metadata attached to an auxiliary paragraph (footnote/endnote/comment).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DocxAuxInfo {
+    pub(crate) id: Option<String>,
+    pub(crate) author: Option<String>,
+    pub(crate) date: Option<String>,
+    pub(crate) initials: Option<String>,
+}
+
+impl DocxAuxInfo {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.id.is_none() && self.author.is_none() && self.date.is_none() && self.initials.is_none()
+    }
+
+    pub(crate) fn to_json(&self) -> String {
+        let mut object = serde_json::Map::new();
+        if let Some(id) = &self.id {
+            object.insert("id".to_owned(), serde_json::Value::String(id.clone()));
+        }
+        if let Some(author) = &self.author {
+            object.insert(
+                "author".to_owned(),
+                serde_json::Value::String(author.clone()),
+            );
+        }
+        if let Some(date) = &self.date {
+            object.insert("date".to_owned(), serde_json::Value::String(date.clone()));
+        }
+        if let Some(initials) = &self.initials {
+            object.insert(
+                "initials".to_owned(),
+                serde_json::Value::String(initials.clone()),
+            );
+        }
+        serde_json::Value::Object(object).to_string()
+    }
+
+    pub(crate) fn from_json(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let object = value.as_object()?;
+        let field = |name: &str| {
+            object
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        Some(Self {
+            id: field("id"),
+            author: field("author"),
+            date: field("date"),
+            initials: field("initials"),
+        })
+    }
+}
+
+/// One WordprocessingML section definition (headers/footers and break site).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DocxSection {
+    /// Number of body blocks emitted before this section break.
+    pub(crate) break_after_block: Option<usize>,
+    /// `(w:type, part path)` header references in source order.
+    pub(crate) headers: Vec<(String, String)>,
+    /// `(w:type, part path)` footer references in source order.
+    pub(crate) footers: Vec<(String, String)>,
+}
+
+pub(crate) fn sections_to_json(sections: &[DocxSection]) -> String {
+    let values: Vec<serde_json::Value> = sections
+        .iter()
+        .map(|section| {
+            let mut object = serde_json::Map::new();
+            if let Some(break_after) = section.break_after_block {
+                object.insert(
+                    "break_after_block".to_owned(),
+                    serde_json::Value::from(break_after),
+                );
+            }
+            object.insert(
+                "headers".to_owned(),
+                serde_json::Value::Array(
+                    section
+                        .headers
+                        .iter()
+                        .map(|(kind, part)| serde_json::json!([kind, part]))
+                        .collect(),
+                ),
+            );
+            object.insert(
+                "footers".to_owned(),
+                serde_json::Value::Array(
+                    section
+                        .footers
+                        .iter()
+                        .map(|(kind, part)| serde_json::json!([kind, part]))
+                        .collect(),
+                ),
+            );
+            serde_json::Value::Object(object)
+        })
+        .collect();
+    serde_json::Value::Array(values).to_string()
+}
+
+pub(crate) fn parse_sections_json(text: &str) -> Option<Vec<DocxSection>> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let entries = value.as_array()?;
+    let mut sections = Vec::new();
+    for entry in entries {
+        let object = entry.as_object()?;
+        let mut section = DocxSection {
+            break_after_block: object
+                .get("break_after_block")
+                .and_then(serde_json::Value::as_u64)
+                .map(|value| value as usize),
+            headers: Vec::new(),
+            footers: Vec::new(),
+        };
+        for (key, target) in [
+            ("headers", &mut section.headers),
+            ("footers", &mut section.footers),
+        ] {
+            if let Some(items) = object.get(key).and_then(serde_json::Value::as_array) {
+                for item in items {
+                    let pair = item.as_array()?;
+                    let kind = pair.first()?.as_str()?.to_owned();
+                    let part = pair.get(1)?.as_str()?.to_owned();
+                    target.push((kind, part));
+                }
+            }
+        }
+        sections.push(section);
+    }
+    Some(sections)
+}
+
+pub(crate) struct AuxParagraph {
+    pub(crate) part: String,
+    pub(crate) text: String,
+    pub(crate) info: Option<DocxAuxInfo>,
+}
+
+#[cfg(test)]
+pub(crate) fn crafted_aux_docx() -> Vec<u8> {
+    use std::io::Write as _;
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/></w:sectPr></w:body></w:document>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+    let header = |text: &str| {
+        format!(
+            r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#
+        )
+    };
+    let footer = |text: &str| {
+        format!(
+            r#"<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:ftr>"#
+        )
+    };
+    let footnotes = r#"<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Footnote body</w:t></w:r></w:p></w:footnote></w:footnotes>"#;
+    let comments = r#"<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="2" w:author="Alice" w:date="2026-01-02T03:04:05Z" w:initials="A"><w:p><w:r><w:t>Comment body</w:t></w:r></w:p></w:comment></w:comments>"#;
+    let parts = [
+        ("[Content_Types].xml", content_types.to_owned()),
+        ("_rels/.rels", root_rels.to_owned()),
+        ("word/document.xml", document.to_owned()),
+        ("word/_rels/document.xml.rels", rels.to_owned()),
+        ("word/header1.xml", header("Default Header")),
+        ("word/header2.xml", header("First Header")),
+        ("word/footer1.xml", footer("Default Footer")),
+        ("word/footer2.xml", footer("First Footer")),
+        ("word/footnotes.xml", footnotes.to_owned()),
+        ("word/comments.xml", comments.to_owned()),
+    ];
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in parts {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(content.as_bytes()).unwrap();
+        }
+    }
+    buf
 }
 
 #[cfg(test)]
@@ -2278,5 +2615,86 @@ mod tests {
                 .starts_with("docx-aux:")
         );
         assert!(header_marker.block.is_some());
+    }
+
+    #[test]
+    fn extracts_reference_anchors_aux_info_and_sections() {
+        let bytes = crafted_aux_docx();
+        let ir = docx_to_ir(&bytes).expect("crafted docx");
+        let body_text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            body_text.contains("{{FN:1}}"),
+            "footnote anchor: {body_text}"
+        );
+        assert!(
+            body_text.contains("{{CM:2}}"),
+            "comment anchor: {body_text}"
+        );
+        let sections = ir
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
+            .expect("sections metadata annotation");
+        assert!(
+            sections.contents.contains("word/header1.xml"),
+            "{}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains("word/header2.xml"),
+            "{}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains("\"first\""),
+            "{}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains("\"default\""),
+            "{}",
+            sections.contents
+        );
+        let comment_info = ir
+            .annotations
+            .iter()
+            .find(|annotation| {
+                annotation.alt.as_deref().is_some_and(|alt| {
+                    alt.starts_with("docx-aux-info:") && alt.ends_with("comments.xml")
+                })
+            })
+            .expect("comment info annotation");
+        assert!(
+            comment_info.contents.contains("Alice"),
+            "{}",
+            comment_info.contents
+        );
+        assert!(
+            comment_info.contents.contains("2026-01-02T03:04:05Z"),
+            "{}",
+            comment_info.contents
+        );
+        let footnote_info = ir
+            .annotations
+            .iter()
+            .find(|annotation| {
+                annotation.alt.as_deref().is_some_and(|alt| {
+                    alt.starts_with("docx-aux-info:") && alt.ends_with("footnotes.xml")
+                })
+            })
+            .expect("footnote info annotation");
+        assert!(
+            footnote_info.contents.contains("\"id\":\"1\""),
+            "{}",
+            footnote_info.contents
+        );
     }
 }

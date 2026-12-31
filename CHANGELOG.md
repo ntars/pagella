@@ -55,6 +55,16 @@ Version rules for this repository:
 
 ### Fixed
 
+- DOCX references and multi-section structure: `docx_to_ir` now emits
+  `{{FN:id}}`/`{{EN:id}}`/`{{CM:id}}` placeholders for footnote/endnote/comment
+  references, stores footnote/comment id/author/date/initials in
+  `docx-aux-info:<part>` annotations, and records section break positions plus
+  original `[w:type, part]` header/footer references in a `docx-sections`
+  annotation. `ir_to_docx_with_images` writes the reference runs back in place,
+  emits paragraph-level `w:sectPr` for earlier sections and the final body
+  `w:sectPr` with preserved `w:type` references, and groups footnote/comment
+  paragraphs by id with author/date/initials attributes; old IR without these
+  annotations keeps the previous single-section fallback.
 - Large-file memory: `pagella text` streams spans to stdout instead of
   retaining all spans, PDF stream decoding takes ownership for unfiltered
   streams, PDF layout lines no longer allocate per-character glyph boxes, and
