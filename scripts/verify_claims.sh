@@ -259,7 +259,7 @@ fi
 
 # 16. C ABI / Python binding files (MB-06).
 MISSING_CAPI=""
-for f in include/pagella.h crates/pagella-capi/Cargo.toml crates/pagella-capi/src/lib.rs python/pagella/__init__.py examples/embed/capi_smoke.c scripts/capi_smoke.sh go/pagella/pagella.go node/pagella.c node/index.js scripts/go_smoke.sh scripts/node_smoke.sh; do
+for f in include/pagella.h crates/pagella-capi/Cargo.toml crates/pagella-capi/src/lib.rs python/pagella/__init__.py examples/embed/capi_smoke.c scripts/capi_smoke.sh go/pagella/pagella.go node/pagella.c node/index.js scripts/go_smoke.sh scripts/node_smoke.sh scripts/wasm_npm_smoke.sh examples/wasm/pkg/package.json; do
     [[ -f "$f" ]] || MISSING_CAPI="$MISSING_CAPI $f"
 done
 if [[ -n "$MISSING_CAPI" ]]; then

@@ -17,6 +17,7 @@ cat > examples/wasm/pkg/package.json << 'PKG'
   "license": "MIT",
   "main": "pagella_wasm.js",
   "types": "pagella_wasm.d.ts",
+  "type": "module",
   "files": ["pagella_wasm.js", "pagella_wasm_bg.wasm", "pagella_wasm.d.ts", "pagella_wasm_bg.wasm.d.ts"]
 }
 PKG
