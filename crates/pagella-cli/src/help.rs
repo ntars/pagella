@@ -12,6 +12,8 @@ pub struct CommandSpec {
     pub milestone: &'static str,
     /// Option documentation lines: `(flag, description)`.
     pub options: &'static [(&'static str, &'static str)],
+    /// At least two real usage examples.
+    pub examples: &'static [&'static str],
 }
 
 /// Every subcommand in the target CLI surface.
@@ -39,6 +41,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             ("--password <pw>", "Password for encrypted PDFs."),
         ],
+        examples: &[
+            "pagella render input.pdf -o pages/ --dpi 150",
+            "pagella render input.pdf -o page-1/ --page 1 --format jpeg --quality 85",
+        ],
     },
     CommandSpec {
         name: "info",
@@ -48,6 +54,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         options: &[
             ("--json", "Emit a pagella.info/v1 JSON report."),
             ("--password <pw>", "Password for encrypted PDFs."),
+        ],
+        examples: &[
+            "pagella info input.pdf --json",
+            "pagella info input.pdf --password secret",
         ],
     },
     CommandSpec {
@@ -62,6 +72,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Emit pagella.text/v1 JSON with spans and coordinates.",
             ),
             ("--password <pw>", "Password for encrypted PDFs."),
+        ],
+        examples: &[
+            "pagella text input.pdf --json",
+            "pagella text input.pdf --page 2 --json",
         ],
     },
     CommandSpec {
@@ -99,6 +113,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Fail with exit code 3 when SSIM is below <x>.",
             ),
         ],
+        examples: &[
+            "pagella diff a.png b.png --json",
+            "pagella diff a.png b.png --regions --heatmap --mask diff.png",
+        ],
     },
     CommandSpec {
         name: "convert",
@@ -113,6 +131,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Print the supported input/output format matrix.",
             ),
         ],
+        examples: &[
+            "pagella convert input.docx -o out.pdf",
+            "pagella convert in.pdf -o out.docx",
+        ],
     },
     CommandSpec {
         name: "math",
@@ -125,6 +147,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--math <mode>",
                 "Formula input syntax: latex (default) or omml.",
             ),
+        ],
+        examples: &[
+            "pagella math \"\\frac{a}{b}\" -o formula.pdf --math latex",
+            "pagella math \"<mrow>...</mrow>\" -o formula.pdf --math omml",
         ],
     },
     CommandSpec {
@@ -148,6 +174,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Write a pagella.ocr/v1 JSON document instead of Markdown.",
             ),
         ],
+        examples: &[
+            "pagella ocr scan.png -o out.md",
+            "pagella ocr scan.png -o out.json --json --coordinates",
+        ],
     },
     CommandSpec {
         name: "edit",
@@ -165,6 +195,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--reflow <mode>",
                 "Replacement handling: off (default), error, shrink, or wrap (multi-line reflow).",
             ),
+        ],
+        examples: &[
+            "pagella edit in.pdf --ops ops.json -o out.pdf",
+            "pagella edit in.pdf --ops ops.json -o out.pdf --reflow shrink",
         ],
     },
     CommandSpec {
@@ -194,6 +228,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "CMS digest algorithm: sha256 or sha512 (default sha256).",
             ),
         ],
+        examples: &[
+            "pagella sign in.pdf --cert cert.pem --key key.pem -o signed.pdf",
+            "pagella sign in.pdf --cert cert.pem --key key.pem --timestamp ts.der -o signed.pdf",
+        ],
     },
     CommandSpec {
         name: "tag",
@@ -207,6 +245,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--line-tolerance <pt>",
                 "Y tolerance for grouping text lines (default 4).",
             ),
+        ],
+        examples: &[
+            "pagella tag in.pdf -o tagged.pdf --lang zh-CN",
+            "pagella tag in.pdf -o tagged.pdf --line-tolerance 4",
         ],
     },
     CommandSpec {
@@ -222,6 +264,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--json", "Emit a pagella.forms/v1 JSON report for `list`."),
             ("--password <pw>", "Password for encrypted PDFs."),
         ],
+        examples: &[
+            "pagella forms list in.pdf --json",
+            "pagella forms fill in.pdf --set name=Alice -o out.pdf",
+        ],
     },
     CommandSpec {
         name: "validate",
@@ -233,6 +279,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--json", "Emit a pagella.validate/v1 JSON report."),
             ("--password <pw>", "Password for encrypted PDFs."),
         ],
+        examples: &[
+            "pagella validate in.pdf --profile pdfa --json",
+            "pagella validate in.pdf --profile pdfua",
+        ],
     },
     CommandSpec {
         name: "merge",
@@ -242,6 +292,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         options: &[
             ("-o, --output <file>", "Output file."),
             ("--password <pw>", "Password for encrypted inputs."),
+        ],
+        examples: &[
+            "pagella merge a.pdf b.pdf -o merged.pdf",
+            "pagella merge a.pdf b.pdf c.pdf -o merged.pdf",
         ],
     },
     CommandSpec {
@@ -253,6 +307,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--pages <range>", "Page range, e.g. 1-3,5."),
             ("-o, --output <dir>", "Output directory."),
             ("--password <pw>", "Password for encrypted PDFs."),
+        ],
+        examples: &[
+            "pagella split in.pdf --pages 1-3 -o parts/",
+            "pagella split in.pdf --pages 1,5,10 -o parts/",
         ],
     },
     CommandSpec {
@@ -270,6 +328,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--cache-dir <dir>", "Local model cache directory."),
             ("--source <path>", "Override local model source path."),
         ],
+        examples: &[
+            "pagella models pull layout-zh",
+            "pagella models verify layout-zh",
+        ],
     },
     CommandSpec {
         name: "bench",
@@ -281,6 +343,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ("--json", "Emit one-line JSON on stdout."),
             ("--pretty", "Emit pretty-printed JSON on stdout."),
             ("--list", "List registered suites."),
+        ],
+        examples: &[
+            "pagella bench --suite smoke --json",
+            "pagella bench --suite scale --json",
         ],
     },
     CommandSpec {
@@ -307,6 +373,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Corpus manifest for verify (default corpus/oracle/manifest.json).",
             ),
         ],
+        examples: &[
+            "pagella oracle list",
+            "pagella oracle run --suite cn --json",
+        ],
     },
     CommandSpec {
         name: "sbom",
@@ -320,6 +390,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Write JSON to file instead of stdout.",
             ),
         ],
+        examples: &["pagella sbom -o bom.json", "pagella sbom --lock Cargo.lock"],
     },
     CommandSpec {
         name: "typeset",
@@ -329,6 +400,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         options: &[
             ("--template <id>", "Template id under templates/gongwen/."),
             ("-o, --output <file>", "Output PDF file."),
+        ],
+        examples: &[
+            "pagella typeset --template gongwen-notice notice.md -o notice.pdf",
+            "pagella typeset --template gongwen-reply reply.md -o reply.pdf",
         ],
     },
     CommandSpec {
@@ -340,6 +415,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             "inspect <file>",
             "Emit pagella.reverse/v1 JSON for a PDF or OFD.",
         )],
+        examples: &[
+            "pagella reverse inspect in.pdf",
+            "pagella reverse inspect in.ofd",
+        ],
     },
     CommandSpec {
         name: "license",
@@ -352,6 +431,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Extract license fields from an OFD or XML license.",
             ),
             ("--json", "Emit pagella.license/v1 JSON."),
+        ],
+        examples: &[
+            "pagella license extract license.xml --json",
+            "pagella license extract license.xml",
         ],
     },
     CommandSpec {
@@ -366,6 +449,10 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             ("--json", "Emit pagella.invoice/v1 JSON."),
         ],
+        examples: &[
+            "pagella invoice extract invoice.xml --json",
+            "pagella invoice extract invoice.png",
+        ],
     },
     CommandSpec {
         name: "interop",
@@ -378,6 +465,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Run the exchange matrix and emit report@1 JSON.",
             ),
             ("--json", "Emit JSON on stdout."),
+        ],
+        examples: &[
+            "pagella interop --matrix --json",
+            "pagella interop --matrix",
         ],
     },
     CommandSpec {
@@ -405,6 +496,7 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Parse an RFC 3161 request or response as JSON.",
             ),
         ],
+        examples: &["pagella gm sm3 file.bin", "pagella gm sm2-keygen"],
     },
     CommandSpec {
         name: "ofd",
@@ -421,6 +513,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Add an SM2 signature entry (or a cross-page seam seal with --seam) to an OFD package.",
             ),
         ],
+        examples: &[
+            "pagella ofd verify-sign signed.ofd",
+            "pagella ofd sign in.ofd -o signed.ofd --secret <hex>",
+        ],
     },
     CommandSpec {
         name: "serve",
@@ -433,6 +529,10 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "--token <token>",
                 "Require Authorization: Bearer <token> on requests.",
             ),
+        ],
+        examples: &[
+            "pagella serve --port 8710",
+            "pagella serve --port 8710 --token secret",
         ],
     },
 ];
@@ -489,6 +589,13 @@ pub fn command_help(command: &CommandSpec) -> String {
             let _ = writeln!(out, "    {:<24} {}", flag, description);
         }
     }
+    if !command.examples.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "EXAMPLES:");
+        for example in command.examples {
+            let _ = writeln!(out, "    {example}");
+        }
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "STATUS:");
     let _ = writeln!(
@@ -524,6 +631,19 @@ mod tests {
         let spec = find_command("info").expect("info spec");
         let help = command_help(spec);
         assert!(help.contains("info"));
+        assert!(help.contains("EXAMPLES:"));
+        assert!(help.contains("pagella info input.pdf --json"));
         assert!(find_command("nope").is_none());
+    }
+
+    #[test]
+    fn every_command_has_at_least_two_examples() {
+        for spec in COMMANDS {
+            assert!(
+                spec.examples.len() >= 2,
+                "command `{}` has fewer than 2 examples",
+                spec.name
+            );
+        }
     }
 }

@@ -74,7 +74,12 @@
 - `code` = `E` + 退出码（`E1` runtime、`E2` usage、`E3` validation）；
 - 非 `--json` 时仍走 stderr 文本（usage 错误附带顶层帮助）。
 
-## 7. 当前缺口（MB-04 剩余）
+## 7. 帮助与示例
+
+每个命令的 `pagella help <cmd>` 都带 `EXAMPLES:` 段（≥2 条真实用法，随 `help.rs` 的 `CommandSpec.examples` 维护；
+`help::tests::every_command_has_at_least_two_examples` 断言）。
+
+## 8. 当前缺口（MB-04 剩余）
 
 - `convert` 批处理（多输入 + `-o <dir>` + `--jobs N`）未实现；
-- `--help` 每命令 ≥2 真实示例尚未全部补齐。
+- 其它：见 `docs/spec/cli.md` 顶部的命令表与各命令 `--help`。
