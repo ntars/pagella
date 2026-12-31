@@ -34,8 +34,10 @@ scripts/verify_corpus.sh
 
 ## Oracle 脚本与灵敏度门禁
 
-- `pagella-oracle::ScriptAdapter` 接任意输出统一 JSON（含 `case_id` 与有序 `metrics`）的脚本；
-  `pagella oracle run --suite office --script <path>` 可用于任何外部产物的接入。
+- `pagella-oracle::ScriptAdapter` 接任意输出统一 JSON（含有序 `metrics`）的脚本；
+  `pagella oracle run --suite <name> --cases <dir> --adapter <script> --golden <dir> [--json]`
+  可对任意外部内核跑整套用例与 golden 比对（toy 示例见 `examples/toy-kernel/`）；
+  旧的 `pagella oracle run --suite office --script <path>` 保留兼容。
 - 灵敏度门禁：`scripts/oracle_sensitivity.py`（U7），对 docx/xlsx/pptx 各字段做单点变异，
   要求每个变异都被 `oracle diff` 检出；`scripts/pagella_goal_gate.sh` 已接入。
 - 自研基准：`scripts/verify_selfhosted_corpus.py` 对 20/20 份自研 docx 做真值回归。
@@ -66,7 +68,7 @@ impl OracleAdapter for MyAdapter {
 
 ## 套件列表（U3/U4）
 
-`pagella oracle list` 现输出：`smoke`、`office`、`cn`、`reverse`。
+`pagella oracle list` 现输出：`smoke`、`office`、`cn`、`reverse`、`realistic`。
 
 - `cn`：K-07/K-01…K-05/编码/clreq 自研语料计数度量（7 用例：caj/invoice/license/ocr/x06/encoding/clreq），
   数据来自 `corpus/oracle/cn-*.json` 与 `corpus/cn/suite/<case>/actual.json`（`scripts/gen_oracle_cn_artifacts.py` 生成）。

@@ -39,7 +39,7 @@
 | `split` | 拆分 PDF | `--pages 1-3,5` `-o <dir>` `--password` | — |
 | `models` | 本地模型权重 | `pull/verify/inspect <name>` `--manifest` `--cache-dir` `--source` | — |
 | `bench` | 基准 | `--suite <name>` `--list` `--json` | `pagella.bench/v1` |
-| `oracle` | 判据套件 | `list` `run --suite` `verify --case` `--json` | `pagella-oracle/report@1` |
+| `oracle` | 判据套件 | `list` `run --suite` `--cases <dir>` `--adapter <script>` `--golden <dir>` `verify --case` `--json` | `pagella-oracle/report@1` |
 | `sbom` | CycloneDX SBOM | `--lock` `-o` | CycloneDX JSON |
 | `typeset` | 公文排版 | `--template <id>` `<in.md>` `-o <pdf>` | — |
 | `reverse` | 逆向检视 | `inspect <file>` | `pagella.reverse/v1` |

@@ -4376,3 +4376,186 @@ fn convert_preserves_table_cell_text_in_docx_and_pptx() {
     assert!(!slide.contains("\t"), "xlsx row tab leaked into pptx");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn oracle_external_adapter_suite_cli_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("workspace")
+        .parent()
+        .expect("root");
+    let cases = root.join("examples/toy-kernel/cases");
+    let adapter = root.join("examples/toy-kernel/toykv.py");
+    let golden = root.join("examples/toy-kernel/golden");
+    let run_external = |json: bool, golden: &std::path::Path| -> Output {
+        let mut args = vec![
+            "oracle",
+            "run",
+            "--suite",
+            "toy",
+            "--cases",
+            cases.to_str().expect("cases"),
+            "--adapter",
+            adapter.to_str().expect("adapter"),
+            "--golden",
+            golden.to_str().expect("golden"),
+        ];
+        if json {
+            args.push("--json");
+        }
+        pagella(&args)
+    };
+
+    let result = run_external(true, &golden);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reports: Value = serde_json::from_str(stdout(&result).trim()).expect("external reports");
+    let reports = reports.as_array().expect("report array");
+    assert_eq!(reports.len(), 3);
+    for (index, case_id) in ["case01", "case02", "case03"].iter().enumerate() {
+        let report = &reports[index];
+        assert_eq!(report["schema"], "pagella-oracle/report@1");
+        assert_eq!(report["suite"], "toy");
+        assert_eq!(report["case_id"], *case_id);
+        assert_eq!(report["verdict"], "pass");
+        assert!(
+            report["oracle"]["build"]
+                .as_str()
+                .is_some_and(|build| build.starts_with("script:")),
+            "{report}"
+        );
+        assert!(
+            report["sha256"]
+                .as_str()
+                .is_some_and(|sha| sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit())),
+            "{report}"
+        );
+        for metric in ["row_count", "key_count", "value_length"] {
+            assert_eq!(report["metrics"][metric], 0.0, "{report}");
+        }
+    }
+    let plain = run_external(false, &golden);
+    assert_eq!(plain.status.code(), Some(0));
+    let plain_text = stdout(&plain);
+    let lines: Vec<&str> = plain_text.lines().collect();
+    assert_eq!(lines.len(), 3, "plain output: {lines:?}");
+    assert!(lines.iter().all(|line| line.ends_with("pass toy")));
+
+    // Golden divergence of 1.0 must fail with validation exit code 3.
+    let dir = std::env::temp_dir().join(format!("pagella-external-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let bad_golden = dir.join("golden");
+    std::fs::create_dir_all(&bad_golden).expect("golden dir");
+    for name in ["case01.json", "case02.json", "case03.json"] {
+        let value = if name == "case02.json" {
+            r#"{"metrics":{"key_count":3.0,"row_count":4.0,"value_length":20.0}}"#
+        } else {
+            r#"{"metrics":{"key_count":3.0,"row_count":3.0,"value_length":20.0}}"#
+        };
+        std::fs::write(bad_golden.join(name), value).expect("golden");
+    }
+    let mismatch = run_external(true, &bad_golden);
+    assert_eq!(
+        mismatch.status.code(),
+        Some(3),
+        "stderr: {}",
+        String::from_utf8_lossy(&mismatch.stderr)
+    );
+    let reports: Value = serde_json::from_str(stdout(&mismatch).trim()).expect("mismatch reports");
+    let reports = reports.as_array().expect("report array");
+    assert_eq!(reports.len(), 3);
+    let failing = reports
+        .iter()
+        .find(|report| report["case_id"] == "case02")
+        .expect("case02");
+    assert_eq!(failing["verdict"], "fail");
+    assert_eq!(failing["metrics"]["row_count"], 1.0);
+    assert!(
+        reports
+            .iter()
+            .filter(|report| report["case_id"] != "case02")
+            .all(|report| report["verdict"] == "pass")
+    );
+
+    // Adapter output missing metrics or with a non-number must error (exit 1).
+    let write_adapter = |name: &str, body: &str| -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).expect("adapter");
+        let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).expect("chmod");
+        path
+    };
+    let no_metrics = write_adapter(
+        "no_metrics.sh",
+        "#!/bin/sh\nprintf '%s\\n' '{\"case_id\":\"case01\"}'\n",
+    );
+    let bad_number = write_adapter(
+        "bad_number.sh",
+        "#!/bin/sh\nprintf '%s\\n' '{\"metrics\":{\"row_count\":\"many\"}}'\n",
+    );
+    for bad in [&no_metrics, &bad_number] {
+        let result = pagella(&[
+            "oracle",
+            "run",
+            "--suite",
+            "toy",
+            "--cases",
+            cases.to_str().expect("cases"),
+            "--adapter",
+            bad.to_str().expect("adapter"),
+            "--golden",
+            golden.to_str().expect("golden"),
+            "--json",
+        ]);
+        assert_eq!(result.status.code(), Some(1), "adapter {}", bad.display());
+        let combined = format!(
+            "{}{}",
+            stdout(&result),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(
+            combined.contains("metrics") || combined.contains("invalid artifact"),
+            "unexpected error: {combined}"
+        );
+    }
+
+    // --cases/--adapter without --golden is a usage error.
+    let usage = pagella(&[
+        "oracle",
+        "run",
+        "--suite",
+        "toy",
+        "--cases",
+        cases.to_str().expect("cases"),
+        "--adapter",
+        adapter.to_str().expect("adapter"),
+    ]);
+    assert_eq!(usage.status.code(), Some(2));
+
+    // Empty cases directory must fail rather than pass vacuously.
+    let empty_cases = dir.join("empty-cases");
+    std::fs::create_dir_all(&empty_cases).expect("empty cases");
+    let empty = pagella(&[
+        "oracle",
+        "run",
+        "--suite",
+        "toy",
+        "--cases",
+        empty_cases.to_str().expect("empty"),
+        "--adapter",
+        adapter.to_str().expect("adapter"),
+        "--golden",
+        golden.to_str().expect("golden"),
+        "--json",
+    ]);
+    assert_eq!(empty.status.code(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -129,5 +129,96 @@ else
     FAILED=$((FAILED+1))
 fi
 
+# 6. CLI external script suite: toy kernel through `oracle run --cases ...`.
+echo "--- CLI external adapter suite (toy kernel) ---"
+CLI_REPORTS="$TMPDIR/cli_reports.json"
+if "$BIN" oracle run --suite toy \
+    --cases examples/toy-kernel/cases \
+    --adapter examples/toy-kernel/toykv.py \
+    --golden examples/toy-kernel/golden --json > "$CLI_REPORTS" 2>"$TMPDIR/cli_err.log"; then
+    if python3 - "$CLI_REPORTS" <<'PY'
+import json, sys
+reports = json.load(open(sys.argv[1], encoding="utf-8"))
+assert isinstance(reports, list) and len(reports) == 3, reports
+for report in reports:
+    assert report["schema"] == "pagella-oracle/report@1", report
+    assert report["suite"] == "toy", report
+    assert report["verdict"] == "pass", report
+    assert report["oracle"]["build"].startswith("script:"), report
+    assert len(report["sha256"]) == 64, report
+    assert report["metrics"] and all(value == 0.0 for value in report["metrics"].values()), report
+print(f"PASS: CLI external suite: {len(reports)} toy reports pass")
+PY
+    then
+        :
+    else
+        echo "FAIL: CLI external suite report contract invalid"
+        FAILED=$((FAILED+1))
+    fi
+else
+    echo "FAIL: CLI external suite exited non-zero: $(cat "$TMPDIR/cli_err.log" 2>/dev/null)"
+    FAILED=$((FAILED+1))
+fi
+
+# 7. Red probe: golden divergence of 1.0 must fail with exit code 3.
+echo "--- Red probe: CLI external golden divergence ---"
+mkdir -p "$TMPDIR/bad-golden"
+cp examples/toy-kernel/golden/*.json "$TMPDIR/bad-golden/"
+python3 - "$TMPDIR/bad-golden/case02.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path, encoding="utf-8"))
+data["metrics"]["row_count"] = data["metrics"]["row_count"] + 1.0
+open(path, "w", encoding="utf-8").write(json.dumps(data))
+PY
+set +e
+"$BIN" oracle run --suite toy \
+    --cases examples/toy-kernel/cases \
+    --adapter examples/toy-kernel/toykv.py \
+    --golden "$TMPDIR/bad-golden" --json > "$TMPDIR/bad.json" 2>"$TMPDIR/bad.err"
+BAD_RC=$?
+set -e
+if [[ "$BAD_RC" -eq 3 ]] && python3 - "$TMPDIR/bad.json" <<'PY'
+import json, sys
+reports = json.load(open(sys.argv[1], encoding="utf-8"))
+failing = [r for r in reports if r["verdict"] != "pass"]
+assert len(failing) == 1 and failing[0]["case_id"] == "case02", reports
+assert failing[0]["metrics"]["row_count"] == 1.0, failing
+print("PASS: golden divergence fails with exit 3 and delta 1.0")
+PY
+then
+    :
+else
+    echo "FAIL: golden divergence red probe did not fail with exit 3 (rc=$BAD_RC)"
+    FAILED=$((FAILED+1))
+fi
+
+# 8. Red probe: adapter missing metrics or non-numeric metric must be rejected (exit 1).
+echo "--- Red probe: CLI external adapter invalid metrics ---"
+cat > "$TMPDIR/no_metrics.sh" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"case_id":"case01"}'
+SH
+cat > "$TMPDIR/bad_number.sh" <<'SH'
+#!/bin/sh
+printf '%s\n' '{"metrics":{"row_count":"many"}}'
+SH
+chmod +x "$TMPDIR/no_metrics.sh" "$TMPDIR/bad_number.sh"
+for bad in "$TMPDIR/no_metrics.sh" "$TMPDIR/bad_number.sh"; do
+    set +e
+    "$BIN" oracle run --suite toy \
+        --cases examples/toy-kernel/cases \
+        --adapter "$bad" \
+        --golden examples/toy-kernel/golden --json >/dev/null 2>"$TMPDIR/bad_adapter.err"
+    ADAPTER_RC=$?
+    set -e
+    if [[ "$ADAPTER_RC" -eq 1 ]]; then
+        echo "PASS: $(basename "$bad") rejected with exit 1"
+    else
+        echo "FAIL: $(basename "$bad") should exit 1, got $ADAPTER_RC"
+        FAILED=$((FAILED+1))
+    fi
+done
+
 echo "=== Summary: $FAILED failure(s) ==="
 exit $FAILED

@@ -50,6 +50,20 @@ impl OracleAdapter for ToyAdapter {
 }
 ```
 
+## 外部脚本套件 CLI（`oracle run --cases --adapter --golden`）
+
+不写 Rust 也可接入：
+
+```sh
+pagella oracle run --suite <name> --cases <dir> --adapter <script> --golden <dir> [--json]
+```
+
+- 遍历 `--cases` 下的文件/子目录（按名排序；空目录报错），以用例路径调用 `--adapter` 脚本；
+- 脚本 stdout 返回 `{"metrics":{name:number,...}}`（缺失/空/非数字 → 运行时错误退出 1）；
+- 与 `--golden/<case_id>.json` 的 `metrics` 做绝对差，任一 > `1e-6` 判 fail，CLI 退出码 3；
+- 报告字段 `oracle.build = script:<path>`，`sha256` 为用例内容哈希（目录按排序后的相对路径+内容）；
+- 无/缺选项（usage）退出 2；全部 pass 退出 0。toy 示例：`examples/toy-kernel/{cases,golden}` + `toykv.py`。
+
 ## 灵敏度门禁
 
 `scripts/oracle_sensitivity.py` 对 docx/xlsx/pptx 各字段做单点变异，要求全部被检出

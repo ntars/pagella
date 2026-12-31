@@ -17,6 +17,15 @@ Version rules for this repository:
 
 ## [Unreleased]
 
+### Added
+
+- Oracle K7 external adoption: `pagella oracle run --suite <name> --cases <dir>
+  --adapter <script> --golden <dir> [--json]` runs any external kernel script
+  over a directory of cases, compares its `{"metrics":{...}}` JSON with golden
+  artifacts and emits `pagella-oracle/report@1` reports (exit 0 pass / 3 fail /
+  1 invalid adapter output or missing artifact). Toy kernel goldens live in
+  `examples/toy-kernel/golden/`.
+
 ### Fixed
 
 - DOCX/PPTX writing: table cells are populated from the text blocks that

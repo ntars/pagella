@@ -117,48 +117,194 @@ impl OracleAdapter for ScriptAdapter {
                 self.program.display()
             )));
         }
-        if case.is_dir() {
+        if case.exists() {
             Ok(())
         } else {
             Err(OracleError::MissingField(format!(
-                "case directory {}",
+                "case path {}",
                 case.display()
             )))
         }
     }
     fn run(&self, case: &Path) -> Result<Artifact, OracleError> {
-        let output = Command::new(&self.program)
-            .arg(case)
-            .output()
-            .map_err(|error| OracleError::InvalidArtifact(error.to_string()))?;
-        if !output.status.success() {
-            return Err(OracleError::InvalidArtifact(format!(
-                "oracle script exited with {:?}",
-                output.status.code()
-            )));
-        }
-        let text = String::from_utf8(output.stdout)
-            .map_err(|error| OracleError::InvalidArtifact(error.to_string()))?;
-        let value: Value = serde_json::from_str(text.trim())
-            .map_err(|error| OracleError::InvalidArtifact(error.to_string()))?;
-        let metrics = value
-            .get("metrics")
-            .and_then(Value::as_object)
-            .ok_or_else(|| OracleError::InvalidArtifact("metrics object".to_owned()))?;
-        let mut values = BTreeMap::new();
-        for (name, value) in metrics {
-            let number = value
-                .as_f64()
-                .ok_or_else(|| OracleError::InvalidArtifact(format!("metric {name}")))?;
-            values.insert(name.clone(), number);
-        }
-        Ok(Artifact {
-            metrics: Metrics { values },
-        })
+        run_script(&self.program, case)
     }
     fn diff(&self, golden: &Artifact, actual: &Artifact) -> Result<Metrics, OracleError> {
         JsonArtifactAdapter::new(self.id, "").diff(golden, actual)
     }
+}
+
+/// Parses a metrics artifact JSON object `{"metrics": {name: number, ...}}`.
+fn parse_metrics_artifact(value: &Value) -> Result<Artifact, OracleError> {
+    let metrics = value
+        .get("metrics")
+        .and_then(Value::as_object)
+        .ok_or_else(|| OracleError::InvalidArtifact("missing `metrics` object".to_owned()))?;
+    if metrics.is_empty() {
+        return Err(OracleError::InvalidArtifact(
+            "`metrics` object is empty".to_owned(),
+        ));
+    }
+    let mut values = BTreeMap::new();
+    for (name, value) in metrics {
+        let number = value.as_f64().ok_or_else(|| {
+            OracleError::InvalidArtifact(format!("metric `{name}` is not a number"))
+        })?;
+        if !number.is_finite() {
+            return Err(OracleError::InvalidArtifact(format!(
+                "metric `{name}` is not finite"
+            )));
+        }
+        values.insert(name.clone(), number);
+    }
+    Ok(Artifact {
+        metrics: Metrics { values },
+    })
+}
+
+/// Runs an external adapter script with one case path and parses its JSON
+/// metrics from stdout.
+fn run_script(program: &Path, case: &Path) -> Result<Artifact, OracleError> {
+    let output = Command::new(program)
+        .arg(case)
+        .output()
+        .map_err(|error| OracleError::InvalidArtifact(error.to_string()))?;
+    if !output.status.success() {
+        return Err(OracleError::InvalidArtifact(format!(
+            "oracle script exited with {:?}",
+            output.status.code()
+        )));
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|error| OracleError::InvalidArtifact(error.to_string()))?;
+    let value: Value = serde_json::from_str(text.trim())
+        .map_err(|error| OracleError::InvalidArtifact(error.to_string()))?;
+    parse_metrics_artifact(&value)
+}
+
+/// Hashes one case file or directory tree deterministically for report@1.
+fn case_sha256(path: &Path) -> Result<String, OracleError> {
+    let mut hasher = sha2::Sha256::new();
+    hash_case_path(&mut hasher, path, path)?;
+    use sha2::Digest;
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn hash_case_path(hasher: &mut sha2::Sha256, root: &Path, path: &Path) -> Result<(), OracleError> {
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| OracleError::MissingField(format!("case {}: {error}", path.display())))?;
+    if metadata.is_dir() {
+        let mut children: Vec<PathBuf> = std::fs::read_dir(path)
+            .map_err(|error| {
+                OracleError::InvalidArtifact(format!("case directory {}: {error}", path.display()))
+            })?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect();
+        children.sort();
+        for child in children {
+            let relative = child.strip_prefix(root).unwrap_or(&child);
+            hasher.update(relative.to_string_lossy().as_bytes());
+            hasher.update([0u8]);
+            hash_case_path(hasher, root, &child)?;
+        }
+    } else {
+        let bytes = std::fs::read(path).map_err(|error| {
+            OracleError::MissingField(format!("case {}: {error}", path.display()))
+        })?;
+        hasher.update(&bytes);
+    }
+    Ok(())
+}
+
+/// Runs an external script adapter over every case in `cases_dir` and compares
+/// the produced metrics against `<golden_dir>/<case_id>.json`.
+pub fn run_external_suite(
+    suite: &str,
+    cases_dir: &Path,
+    adapter_script: &Path,
+    golden_dir: &Path,
+) -> Result<Vec<Report>, OracleError> {
+    if !cases_dir.is_dir() {
+        return Err(OracleError::MissingField(format!(
+            "cases directory {}",
+            cases_dir.display()
+        )));
+    }
+    if !golden_dir.is_dir() {
+        return Err(OracleError::MissingField(format!(
+            "golden directory {}",
+            golden_dir.display()
+        )));
+    }
+    if !adapter_script.is_file() {
+        return Err(OracleError::MissingField(format!(
+            "adapter script {}",
+            adapter_script.display()
+        )));
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(cases_dir)
+        .map_err(|error| {
+            OracleError::MissingField(format!("cases directory {}: {error}", cases_dir.display()))
+        })?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| !name.starts_with('.'))
+        })
+        .collect();
+    entries.sort();
+    if entries.is_empty() {
+        return Err(OracleError::InvalidArtifact(format!(
+            "no cases found in {}",
+            cases_dir.display()
+        )));
+    }
+    let oracle = OracleInfo {
+        app: "pagella-oracle".to_owned(),
+        version: "1".to_owned(),
+        build: format!("script:{}", adapter_script.display()),
+    };
+    let differ = JsonArtifactAdapter::new("external", "");
+    let mut reports = Vec::with_capacity(entries.len());
+    for case in entries {
+        let case_id = if case.is_dir() {
+            case.file_name()
+        } else {
+            case.file_stem()
+        }
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            OracleError::InvalidArtifact(format!("non-UTF-8 case path {}", case.display()))
+        })?;
+        let actual = run_script(adapter_script, &case)?;
+        let golden = read_artifact(&golden_dir.join(format!("{case_id}.json")))?;
+        let metrics = differ.diff(&golden, &actual)?;
+        let sha256 = case_sha256(&case)?;
+        let passed = metrics
+            .values
+            .values()
+            .all(|value| value.is_finite() && *value <= 1e-6);
+        reports.push(Report {
+            schema: REPORT_SCHEMA,
+            suite: suite.to_owned(),
+            case_id,
+            sha256,
+            oracle: oracle.clone(),
+            metrics,
+            verdict: if passed {
+                "pass".to_owned()
+            } else {
+                "fail".to_owned()
+            },
+            tolerance: 1e-6,
+        });
+    }
+    Ok(reports)
 }
 
 /// Office adapters migrated into the oracle layer.
@@ -376,4 +522,99 @@ pub fn realistic_adapters() -> Vec<JsonArtifactAdapter> {
 /// Runs the realistic-corpus suite over a corpus root.
 pub fn run_realistic_suite(root: &Path) -> Result<Vec<Report>, OracleError> {
     run_artifact_suite(root, "realistic", realistic_adapters())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).expect("write script");
+        let mut permissions = std::fs::metadata(path).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(path, permissions).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_script_suite_compares_golden_artifacts() {
+        let dir =
+            std::env::temp_dir().join(format!("pagella-external-suite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cases = dir.join("cases");
+        let golden = dir.join("golden");
+        std::fs::create_dir_all(&cases).expect("cases");
+        std::fs::create_dir_all(&golden).expect("golden");
+        std::fs::write(cases.join("case01.toykv"), "a=1\n").expect("case");
+        std::fs::write(
+            golden.join("case01.json"),
+            r#"{"metrics":{"rows":2.0,"checksum":1.0}}"#,
+        )
+        .expect("golden");
+        let script = dir.join("adapter.sh");
+        write_script(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' '{\"metrics\":{\"rows\":2,\"checksum\":1.0}}'\n",
+        );
+        let reports = run_external_suite("toy", &cases, &script, &golden).expect("reports");
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].suite, "toy");
+        assert_eq!(reports[0].case_id, "case01");
+        assert_eq!(reports[0].verdict, "pass");
+        assert_eq!(reports[0].tolerance, 1e-6);
+        let expected_sha: String = sha2::Sha256::digest(b"a=1\n")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(reports[0].sha256, expected_sha);
+        assert_eq!(
+            reports[0].oracle.build,
+            format!("script:{}", script.display())
+        );
+        assert_eq!(reports[0].metrics.values["rows"], 0.0);
+
+        std::fs::write(
+            golden.join("case01.json"),
+            r#"{"metrics":{"rows":3.0,"checksum":1.0}}"#,
+        )
+        .expect("golden");
+        let reports = run_external_suite("toy", &cases, &script, &golden).expect("reports");
+        assert_eq!(reports[0].verdict, "fail");
+        assert_eq!(reports[0].metrics.values["rows"], 1.0);
+
+        write_script(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' '{\"case_id\":\"case01\"}'\n",
+        );
+        assert!(matches!(
+            run_external_suite("toy", &cases, &script, &golden),
+            Err(OracleError::InvalidArtifact(_))
+        ));
+        write_script(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' '{\"metrics\":{\"rows\":\"many\"}}'\n",
+        );
+        assert!(matches!(
+            run_external_suite("toy", &cases, &script, &golden),
+            Err(OracleError::InvalidArtifact(_))
+        ));
+        write_script(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n' '{\"metrics\":{\"rows\":2,\"checksum\":1.0}}'\n",
+        );
+        std::fs::remove_file(golden.join("case01.json")).expect("remove golden");
+        assert!(matches!(
+            run_external_suite("toy", &cases, &script, &golden),
+            Err(OracleError::MissingField(_))
+        ));
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).expect("empty");
+        assert!(matches!(
+            run_external_suite("toy", &empty, &script, &golden),
+            Err(OracleError::InvalidArtifact(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

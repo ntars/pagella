@@ -4404,6 +4404,8 @@ fn run_oracle(args: &[String]) -> Result<u8, CliError> {
     let mut kind: Option<String> = None;
     let mut golden: Option<PathBuf> = None;
     let mut actual: Option<PathBuf> = None;
+    let mut cases: Option<PathBuf> = None;
+    let mut adapter: Option<PathBuf> = None;
     let mut index = 1usize;
     while index < args.len() {
         match args[index].as_str() {
@@ -4413,6 +4415,14 @@ fn run_oracle(args: &[String]) -> Result<u8, CliError> {
             }
             "--suite" => {
                 suite = Some(option_value(args, index, "--suite")?);
+                index += 2;
+            }
+            "--cases" => {
+                cases = Some(PathBuf::from(option_value(args, index, "--cases")?));
+                index += 2;
+            }
+            "--adapter" => {
+                adapter = Some(PathBuf::from(option_value(args, index, "--adapter")?));
                 index += 2;
             }
             "--case" => {
@@ -4496,7 +4506,32 @@ fn run_oracle(args: &[String]) -> Result<u8, CliError> {
             let suite = suite.ok_or_else(|| {
                 CliError::Usage("`oracle run` requires `--suite <name>`".to_owned())
             })?;
-            let reports = if let Some(script) = &script {
+            let external_mode = cases.is_some() || adapter.is_some();
+            let reports = if external_mode {
+                if script.is_some() {
+                    return Err(CliError::Usage(
+                        "use either `--script` (office) or `--cases/--adapter/--golden`".to_owned(),
+                    ));
+                }
+                let cases = cases.ok_or_else(|| {
+                    CliError::Usage(
+                        "`oracle run` with `--adapter` requires `--cases <dir>`".to_owned(),
+                    )
+                })?;
+                let adapter = adapter.ok_or_else(|| {
+                    CliError::Usage(
+                        "`oracle run` with `--cases` requires `--adapter <script>`".to_owned(),
+                    )
+                })?;
+                let golden = golden.ok_or_else(|| {
+                    CliError::Usage(
+                        "`oracle run` with `--cases/--adapter` requires `--golden <dir>`"
+                            .to_owned(),
+                    )
+                })?;
+                pagella_oracle::adapters::run_external_suite(&suite, &cases, &adapter, &golden)
+                    .map_err(|error| CliError::Runtime(error.to_string()))?
+            } else if let Some(script) = &script {
                 if suite != "office" {
                     return Err(CliError::Usage(
                         "`--script` is only valid for the office suite".to_owned(),
@@ -4505,6 +4540,11 @@ fn run_oracle(args: &[String]) -> Result<u8, CliError> {
                 pagella_oracle::adapters::run_office_suite_with_script(&corpus, script)
                     .map_err(|error| CliError::Runtime(error.to_string()))?
             } else {
+                if golden.is_some() {
+                    return Err(CliError::Usage(
+                        "`oracle run --golden` requires `--cases` and `--adapter`".to_owned(),
+                    ));
+                }
                 pagella_oracle::run_suite_with_root(&suite, &corpus)
                     .map_err(|error| CliError::Usage(error.to_string()))?
             };

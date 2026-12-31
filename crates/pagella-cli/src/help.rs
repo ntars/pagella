@@ -355,7 +355,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "oracle",
-        usage: "pagella oracle list | pagella oracle run --suite <name> --json | pagella oracle verify --case <sha> [--manifest <file>]",
+        usage: "pagella oracle list | pagella oracle run --suite <name> [--json] | pagella oracle run --suite <name> --cases <dir> --adapter <script> --golden <dir> [--json] | pagella oracle verify --case <sha> [--manifest <file>]",
         summary: "Run format-equivalence oracle adapters and verify corpus manifests.",
         milestone: "M0",
         options: &[
@@ -369,7 +369,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "diff --kind <docx|xlsx|pptx>",
                 "Compare two structured artifacts.",
             ),
-            ("--golden <file>", "Golden artifact for diff."),
+            (
+                "--cases <dir>",
+                "Directory of external case files/directories (with --adapter and --golden).",
+            ),
+            (
+                "--adapter <script>",
+                "External script: receives a case path and prints {\"metrics\":{...}} JSON.",
+            ),
+            (
+                "--golden <file|dir>",
+                "Golden artifact for diff, or golden directory for external suites.",
+            ),
             ("--actual <file>", "Actual artifact for diff."),
             ("--json", "Emit JSON on stdout."),
             (
@@ -380,6 +391,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         examples: &[
             "pagella oracle list",
             "pagella oracle run --suite cn --json",
+            "pagella oracle run --suite toy --cases examples/toy-kernel/cases --adapter examples/toy-kernel/toykv.py --golden examples/toy-kernel/golden --json",
         ],
     },
     CommandSpec {

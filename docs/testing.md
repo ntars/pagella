@@ -2,7 +2,7 @@
 
 ## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**66 个 `test result: ok` 块，897 tests，0 失败**（2026-12-31 第 47 轮实测）。
+`cargo test --workspace`：**66 个 `test result: ok` 块，899 tests，0 失败**（2026-12-31 第 48 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
@@ -80,6 +80,7 @@ make verify-claims
 - `python3 scripts/gen_site_index.py`：从 docs markdown 生成 `docs/site/search-index.json`（当前 64 条）。
 - `bash scripts/sign_artifacts.sh <dir>` / `bash scripts/verify_artifacts.sh <dir> <pubkey>`：SHA256SUMS 的 openssl 签名与验签（MB-07）。
 - `bash scripts/workflows_cn.sh`：11 条中文端到端工作流（U6）。CLI 输出先落文件再 `grep -q`（避免 `set -o pipefail` 下 `grep -q` 提前退出造成 SIGPIPE 141 的间歇失败）。
+- `bash scripts/verify_oracle_kit.sh`：K7 外部接入门禁（U7）。2026-12-31 第 48 轮实测：toy 内核 3 例经 `pagella oracle run --suite toy --cases examples/toy-kernel/cases --adapter examples/toy-kernel/toykv.py --golden examples/toy-kernel/golden --json` 3/3 pass；红探针 golden 偏差 1.0 → fail 且退出码 3；适配器缺 `metrics`/非数字 → 退出码 1（`=== Summary: 0 failure(s) ===`）。
 
 ## Fuzz targets (W-19)
 
