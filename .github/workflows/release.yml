@@ -106,6 +106,16 @@ jobs:
           cp artifacts/sbom/sbom.cdx.json dist/sbom.cdx.json
           find artifacts -type f -name '*.sha256' -exec cat {} \; | sort -k2 > dist/SHA256SUMS
           ls -la dist
+      - name: Sign SHA256SUMS (optional, only when signing secret is configured)
+        if: ${{ secrets.PAGELLA_SIGNING_KEY != '' }}
+        env:
+          SIGNING_KEY: ${{ secrets.PAGELLA_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/pagella_signing_key"
+          chmod 600 "$RUNNER_TEMP/pagella_signing_key"
+          PAGELLA_SIGNING_KEY="$RUNNER_TEMP/pagella_signing_key" bash scripts/sign_artifacts.sh dist
+          rm -f "$RUNNER_TEMP/pagella_signing_key"
       - uses: softprops/action-gh-release@v2
         with:
           body_path: RELEASE_NOTES.md
