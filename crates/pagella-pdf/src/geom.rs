@@ -2145,3 +2145,92 @@ mod geom_helper_tests {
         assert!(shading.color_at(0.5).is_none());
     }
 }
+
+#[cfg(test)]
+mod geom_path_icc_tests {
+    use super::*;
+
+    fn build_icc(entries: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let mut data = vec![0u8; 128];
+        let count = entries.len() as u32;
+        data.extend_from_slice(&count.to_be_bytes());
+        let mut offset = (132 + entries.len() * 12) as u32;
+        let mut table = Vec::new();
+        for (sig, payload) in entries {
+            table.extend_from_slice(sig);
+            table.extend_from_slice(&offset.to_be_bytes());
+            table.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            offset += payload.len() as u32;
+        }
+        data.extend_from_slice(&table);
+        for (_, payload) in entries {
+            data.extend_from_slice(payload);
+        }
+        data
+    }
+
+    #[test]
+    fn path_move_line_curve_close() {
+        let mut path = Path::new();
+        assert!(path.is_empty());
+        path.move_to(0.0, 0.0);
+        path.line_to(10.0, 0.0);
+        path.line_to(10.0, 10.0);
+        path.close();
+        assert!(!path.is_empty());
+    }
+
+    #[test]
+    fn path_line_to_without_subpath_starts_one() {
+        let mut path = Path::new();
+        path.line_to(5.0, 5.0);
+        assert!(!path.is_empty());
+    }
+
+    #[test]
+    fn icc_be_u32_and_u16() {
+        assert_eq!(icc_be_u32(&[0x12, 0x34, 0x56, 0x78]), Some(0x12345678));
+        assert_eq!(icc_be_u32(&[0x12, 0x34]), None);
+        assert_eq!(icc_be_u16(&[0x12, 0x34]), Some(0x1234));
+        assert_eq!(icc_be_u16(&[0x12]), None);
+    }
+
+    #[test]
+    fn icc_tag_finds_xyz() {
+        let mut payload = b"XYZ ".to_vec();
+        payload.extend_from_slice(&[0u8; 4]);
+        for _ in 0..3 {
+            payload.extend_from_slice(&0i32.to_be_bytes());
+        }
+        let data = build_icc(&[(b"XYZ ".to_owned(), payload)]);
+        let tag = icc_tag(&data, b"XYZ ").expect("tag");
+        assert_eq!(&tag[..4], b"XYZ ");
+        let values = icc_xyz(&data, b"XYZ ").expect("xyz");
+        assert_eq!(values, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn icc_gamma_mode0() {
+        let mut payload = b"curv".to_vec();
+        payload.extend_from_slice(&[0u8; 4]);
+        payload.extend_from_slice(&0u32.to_be_bytes());
+        let data = build_icc(&[(b"curv".to_owned(), payload)]);
+        assert_eq!(icc_gamma(&data, b"curv"), Some(1.0));
+    }
+
+    #[test]
+    fn icc_gamma_mode1() {
+        let mut payload = b"curv".to_vec();
+        payload.extend_from_slice(&[0u8; 4]);
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        payload.extend_from_slice(&283u16.to_be_bytes());
+        let data = build_icc(&[(b"curv".to_owned(), payload)]);
+        assert_eq!(icc_gamma(&data, b"curv"), Some(283.0 / 256.0));
+    }
+
+    #[test]
+    fn icc_tag_missing_signature() {
+        let data = vec![0u8; 128];
+        assert!(icc_tag(&data, b"XYZ ").is_none());
+    }
+}
