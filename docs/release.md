@@ -32,8 +32,8 @@ Before tagging, all of the following must hold:
 ## 4. Tag and Release
 
 ```bash
-git tag -a 1.0.0-rc.1 -m "prerelease: 1.0.0-rc.1"
-git push origin 1.0.0-rc.1
+git tag -a 1.0.0 -m "prerelease: 1.0.0"
+git push origin 1.0.0
 ```
 
 - Tags matching `[0-9]*.[0-9]*.[0-9]*` trigger `.github/workflows/release.yml`, which extracts release notes with `scripts/release-notes.sh` and builds release artifacts.
@@ -51,7 +51,7 @@ git push origin 1.0.0-rc.1
 - git tag exists, is annotated (`git cat-file -t` = `tag`), and its commit is
   reachable from `origin/main` (skipped with `--dry-run`).
 
-Local dry-run: `make release-check VERSION=1.0.0-rc.1`.
+Local dry-run: `make release-check VERSION=1.0.0`.
 
 ## 5. Post-Release Verification
 

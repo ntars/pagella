@@ -19,7 +19,7 @@
 
 ## 当前状态
 
-`1.0.0-rc.1`（未发布，Updated: 2026-12-27）。核心能力可用：PDF/OFD/DOCX/XLSX/PPTX/EPUB/XLS/DOC/PPT/UOF/WPS 读取与转换，PDF 渲染/写入/签章/PDF-UA 标注，公文版式与 clreq 排版，国密 SM2/SM3/SM4，电子发票/证照字段抽取；扫描件 OCR、CAJ/KDH、CEB/CEBX/SEP 与 CFF 子集仍在补齐。
+`1.0.0`（未发布，Updated: 2026-12-27）。核心能力可用：PDF/OFD/DOCX/XLSX/PPTX/EPUB/XLS/DOC/PPT/UOF/WPS 读取与转换，PDF 渲染/写入/签章/PDF-UA 标注，公文版式与 clreq 排版，国密 SM2/SM3/SM4，电子发票/证照字段抽取；扫描件 OCR、CAJ/KDH、CEB/CEBX/SEP 与 CFF 子集仍在补齐。
 质量门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（57 块 / 461 tests）、`make check-wasm`、`scripts/cleanroom_check.sh`、`scripts/pagella_goal_gate.sh`、`scripts/verify_claims.sh`。
 
 ## 原则

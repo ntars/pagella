@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-docx"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -585,7 +585,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-epub"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -607,18 +607,18 @@ dependencies = [
 
 [[package]]
 name = "pagella-gm"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.2.17",
 ]
 
 [[package]]
 name = "pagella-ir"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 
 [[package]]
 name = "pagella-ofd"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-gm",
  "pagella-ir",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-pdf"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "aes",
  "cbc",
@@ -646,11 +646,11 @@ dependencies = [
 
 [[package]]
 name = "pagella-tsa"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 
 [[package]]
 name = "pagella-typeset"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-write"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "p256",
  "pagella-gm",

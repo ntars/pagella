@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-bench"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-docx",
  "pagella-epub",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-caj"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "serde_json",
@@ -676,11 +676,11 @@ dependencies = [
 
 [[package]]
 name = "pagella-cfb"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 
 [[package]]
 name = "pagella-cli"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "jpeg-decoder",
  "p256",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-doc"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-cfb",
  "pagella-ir",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-docx"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -733,11 +733,11 @@ dependencies = [
 
 [[package]]
 name = "pagella-encoding"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 
 [[package]]
 name = "pagella-epub"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -746,14 +746,14 @@ dependencies = [
 
 [[package]]
 name = "pagella-gm"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.2.17",
 ]
 
 [[package]]
 name = "pagella-interop"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-docx",
  "pagella-epub",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-invoice"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "pagella-ofd",
@@ -779,14 +779,14 @@ dependencies = [
 
 [[package]]
 name = "pagella-ir"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "pagella-license"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "pagella-ofd",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-ofd"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-gm",
  "pagella-ir",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-oracle"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-pdf"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "aes",
  "cbc",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-ppt"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-cfb",
  "pagella-ir",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-pptx"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-render"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "jpeg-decoder",
  "miniz_oxide",
@@ -859,11 +859,11 @@ dependencies = [
 
 [[package]]
 name = "pagella-tsa"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 
 [[package]]
 name = "pagella-typeset"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-understand"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "sha2 0.10.9",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-wasm"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.4.4",
  "pagella-ir",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-wps"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "miniz_oxide",
  "pagella-cfb",
@@ -904,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-write"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "miniz_oxide",
  "p256",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-xls"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-cfb",
  "pagella-ir",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "pagella-xlsx"
-version = "1.0.0-rc.1"
+version = "1.0.0"
 dependencies = [
  "pagella-ir",
  "roxmltree",

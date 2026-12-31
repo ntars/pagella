@@ -17,6 +17,19 @@ Version rules for this repository:
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-31
+
+Pagella 1.0.0：无界面的 Office 文件内核 + K7 判据套件。统一 docx / xlsx / pptx / ofd / pdf / epub 与旧版 Office、WPS、CAJ 的语义（`doc-ir` v1）与度量排版，中文原生（clreq、公文版式、国密签章），可解析可逆向；对外提供可复跑的等价判据（`pagella-oracle/report@1`）。
+
+主要能力：
+
+- 格式读写：DOCX / XLSX / PPTX / EPUB / OFD / PDF / XLS / DOC / PPT / WPS / CAJ 读取与转换，DOCX / XLSX / PPTX / OFD / EPUB / PDF 写入。
+- PDF：解析、渲染（栅格化、diff）、写入/编辑、AcroForm 表单、PAdES/国密签章、校验（PDF/A、PDF/UA、PDF/X）。
+- 排版：clreq 中文排版（禁则、挤压、竖排、ruby）、公文版式模板、CJK 字体度量与回退、OMML/LaTeX 公式。
+- 国密与签章：SM2 / SM3 / SM4、CMS、OFD 签章与验签、RFC 3161 时间戳。
+- 文档理解：OCR（版式、表格、公式）、发票/证照字段抽取。
+- 判据与工程：`doc-ir` v1、交换矩阵、oracle 报告/差异、bench、单二进制 CLI（26 命令）、`serve` HTTP/JSON + MCP、WASM 导出。
+
 ### Added
 
 #### CLI 与核心

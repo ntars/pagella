@@ -3,7 +3,7 @@
 #
 # Usage: curl -fsSL https://github.com/ntars/pagella/releases/latest/download/install.sh | sh
 # Environment overrides:
-#   PAGELLA_VERSION=1.0.0-rc.1   release tag to install
+#   PAGELLA_VERSION=1.0.0   release tag to install
 #   PAGELLA_INSTALL_DIR=/usr/local/bin  target directory (must be writable)
 set -eu
 
