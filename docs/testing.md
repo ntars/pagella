@@ -143,3 +143,5 @@ make verify-claims
 - 1h 运行：`cd fuzz && RUSTUP_TOOLCHAIN=nightly cargo fuzz run write_ops -- -max_total_time=3600`，2026-12-27 23:21–2026-12-28 00:21 完成：**44,960,596 runs，0 crash**（cov 292 / ft 491，corp 75/2780b，exit 0，artifacts 空）。
 
 - `bash scripts/fuzz_1h.sh <target>`：MB-07 1h fuzz 记录脚本（`FUZZ_DURATION=3600`），输出到 `fuzz/artifacts/<target>.log`；10 个 target（pdf_lexer / pdf_page_tree / pdf_content / ir / ofd_package / docx_package / epub_package / write_ops / epub_rewrite / oracle_report_json）。
+- **`pdf_lexer` 1h 运行（2026-12-31 18:25–19:25）**：`FUZZ_DURATION=3600 bash scripts/fuzz_1h.sh pdf_lexer` → **58,842,032 runs，0 crash**（cov 392 / ft 2626 / corp 1260，exit 0，artifacts 空）。
+- 注：`fuzz_1h.sh` 早期版本带 `-runs=0`（libFuzzer 仅验证语料，约 3s 结束），已删除该参数使 `-max_total_time` 生效。
