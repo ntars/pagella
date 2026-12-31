@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Pagella 文档站（静态）</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+input { width: 100%; padding: .5rem; font-size: 1rem; }
+li { margin: .4rem 0; }
+.muted { color: #666; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>Pagella 文档站</h1>
+<p class="muted">最小静态站 + 搜索索引（search-index.json）。完整文档见 <a href="../index.md">docs/index.md</a>。</p>
+<input id="q" placeholder="搜索文档（标题/摘要）…" />
+<ul id="list"></ul>
+<script>
+async function load() {
+  const res = await fetch('search-index.json');
+  const data = await res.json();
+  const entries = data.entries || [];
+  const list = document.getElementById('list');
+  const q = document.getElementById('q');
+  function render() {
+    const needle = q.value.trim().toLowerCase();
+    list.innerHTML = '';
+    entries
+      .filter(e => !needle || (e.title + ' ' + e.summary).toLowerCase().includes(needle))
+      .forEach(e => {
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = '../' + e.path;
+        a.textContent = e.title;
+        li.appendChild(a);
+        const s = document.createElement('div');
+        s.className = 'muted';
+        s.textContent = e.summary;
+        li.appendChild(s);
+        list.appendChild(li);
+      });
+  }
+  q.addEventListener('input', render);
+  render();
+}
+load();
+</script>
+</body>
+</html>

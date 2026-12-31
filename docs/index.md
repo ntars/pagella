@@ -6,6 +6,11 @@
 
 - [快速开始](./quickstart.md)：构建、渲染、编辑、验证、基准。
 - [安装指南](./install.md)：Linux / macOS / Windows / Docker / 离线包 / 信创 / 版本管理。
+- [任务手册](./manual/00-install.md)：00 安装与首跑 · 01 格式转换 · 02 比对与判据 · 03 OCR · 04 公文排版 · 05 签章与国密 · 06 逆向与权限 · 07 批量与服务 · 08 嵌入 · 09 排错与错误码
+- [FAQ](./faq.md)：25 问（安装/使用/开发/贡献）
+- [迁移指南](./migration/word-wps-libreoffice.md)：Word/WPS/LibreOffice → Pagella 20 条命令映射
+- [示例工作流](../examples/workflows/README.md)：23 个可一键复跑的 CLI 用例（`python3 scripts/verify_examples.py`）
+- [文档站（静态）](./site/index.html)：最小静态页 + `search-index.json`
 - [CLI 参考](./api.md)：命令、选项、退出码与库 crate 边界。
 - [架构](./architecture.md)：目标、边界、工作区划分。
 - [doc-ir 规格](./ir.md)：页面、块、行、字形、样式、阅读顺序、公式。

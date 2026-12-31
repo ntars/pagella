@@ -1,0 +1,325 @@
+{
+  "schema": "pagella.docs-index/v1",
+  "entries": [
+    {
+      "title": "1.0.0 验收记录",
+      "path": "acceptance.md",
+      "summary": "实测（2026-12-31）："
+    },
+    {
+      "title": "Pagella API Reference",
+      "path": "api.md",
+      "summary": "Status: release `1.0.0` (Updated: 2026-12-31). The CLI contract below is stable; library APIs may still change until the next freeze. See [architecture.md](./ar"
+    },
+    {
+      "title": "Pagella Architecture",
+      "path": "architecture.md",
+      "summary": "One repository, one document IR, one binary, MIT-licensed, no Python, no"
+    },
+    {
+      "title": "兼容性矩阵与变更记录",
+      "path": "compatibility.md",
+      "summary": "- 目前无已弃用（deprecated）项、无移除项。"
+    },
+    {
+      "title": "竞品与基准复盘",
+      "path": "competitive.md",
+      "summary": "质量门禁：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、"
+    },
+    {
+      "title": "语料治理",
+      "path": "corpus-governance.md",
+      "summary": "- **唯一验收标准**：自研语料 `corpus/selfhosted/manifest.json`（`pagella.corpus/v1`）+ 自研真值 `corpus/oracle/<sha256>.json` + 自研字体 `assets/fonts/PagellaSelfhosted.ttf`。"
+    },
+    {
+      "title": "自研语料与真值体系",
+      "path": "corpus-selfhosted.md",
+      "summary": "本项目的语料、字体与真值均自研生成，不依赖任何境外 Office 套件、境外文档语料或下载权重。目标是自主可控，满足国产化Alternative要求。"
+    },
+    {
+      "title": "常见问题（FAQ）",
+      "path": "faq.md",
+      "summary": "**Q1. 需要什么环境？**"
+    },
+    {
+      "title": "治理（Governance）",
+      "path": "governance.md",
+      "summary": "本项目是 MIT 许可的单仓库 Rust 工作区（27 crates）。治理以「可复核的证据」为准："
+    },
+    {
+      "title": "Pagella 文档站",
+      "path": "index.md",
+      "summary": "单二进制、MIT 许可、无 Python、无云的中文优先文档引擎：读取 → 理解 → 排版 → 写入 → 栅格化。"
+    },
+    {
+      "title": "安装指南（Install）",
+      "path": "install.md",
+      "summary": "Pagella 是单二进制文件，无运行时依赖、无网络调用、无 Python 依赖。"
+    },
+    {
+      "title": "Document IR v1 freeze review",
+      "path": "ir-v1-freeze.md",
+      "summary": "Status: **frozen — `IR_SCHEMA_VERSION = 1`** (2026-12-26). The in-tree schema"
+    },
+    {
+      "title": "Pagella document IR",
+      "path": "ir.md",
+      "summary": "Status: **frozen v1** (`IR_SCHEMA_VERSION = 1`, `pagella-ir`; Updated: 2026-12-27)."
+    },
+    {
+      "title": "LTS 与支持政策",
+      "path": "lts.md",
+      "summary": "- **1.0.x** 从 1.0.0 起提供 **至少 24 个月** 安全补丁（至 2028-12-31），期间不出不兼容变更。"
+    },
+    {
+      "title": "Pagella Naming Specification",
+      "path": "naming.md",
+      "summary": "The name was adopted on 2026-12-18 after collision checks. Alternatives retained if `pagella` ever has to be renamed: `paginula`, `pagellina`."
+    },
+    {
+      "title": "Oracle 报告格式",
+      "path": "oracle-report.md",
+      "summary": "`pagella-oracle` 只消费“源文件 + 参考产物”，输出 `pagella-oracle/report@1` 报告；不读写被测格式，不访问网络。"
+    },
+    {
+      "title": "Oracle 判据灵敏度门禁（M-02）",
+      "path": "oracle-sensitivity.md",
+      "summary": "`scripts/oracle_sensitivity.py` 对 docx/xlsx/pptx 三类自研 golden 产物做最小变异，"
+    },
+    {
+      "title": "Oracle 真值机口径",
+      "path": "oracle.md",
+      "summary": "`pagella-oracle` 是独立的通用判据层：它只吃“源文件 + 参考产物”，吐"
+    },
+    {
+      "title": "信创与平台矩阵（K-06）",
+      "path": "platforms.md",
+      "summary": "验证日期：2026-12-31（`bash scripts/check_platforms.sh` / `make platforms` 自动复跑；K-06 补齐 musl 静态构建与 loongarch 交叉 check）。所有命令在仓库根执行；`uname -m` 为构建机架构。"
+    },
+    {
+      "title": "出处与资产登记（Provenance）",
+      "path": "provenance.md",
+      "summary": "本文档登记 Pagella 全项目的代码、算法、语料、字体、标准引用与格式逆向观察的来源。所有资产均为自研，无第三方 GPL/AGPL 源码或二进制。"
+    },
+    {
+      "title": "快速开始",
+      "path": "quickstart.md",
+      "summary": "需要 Rust 1.85+（见 `rust-toolchain.toml`）。"
+    },
+    {
+      "title": "发布流程（Release Process）",
+      "path": "release-process.md",
+      "summary": "- `main` 受保护；功能在分支上开发后开 PR。"
+    },
+    {
+      "title": "Pagella Release Process",
+      "path": "release.md",
+      "summary": "- The single source of truth is `workspace.package.version` in `Cargo.toml`."
+    },
+    {
+      "title": "可复现构建（Reproducible Builds）",
+      "path": "reproducible.md",
+      "summary": "`bash scripts/reproducible.sh`："
+    },
+    {
+      "title": "逆向格式解析方法与边界",
+      "path": "reverse-formats.md",
+      "summary": "1. **侦察**：魔数/容器头、目录树、文本层/字体/图像，以合法自研样本 black-box 观察。"
+    },
+    {
+      "title": "遥测与联网声明",
+      "path": "telemetry.md",
+      "summary": "- **无遥测**：产品不收集、不上报任何使用数据、崩溃数据或设备信息。"
+    },
+    {
+      "title": "测试与覆盖率（W-21）",
+      "path": "testing.md",
+      "summary": "`cargo test --workspace`：**64 个 `test result: ok` 块，882 tests，0 失败**（2026-12-31 实测）。"
+    },
+    {
+      "title": "威胁模型（Threat Model）",
+      "path": "threat-model.md",
+      "summary": "信任边界：**所有输入文档不可信**（畸形、恶意、压缩炸弹、路径穿越）；`serve` 仅监听回环地址；依赖来自 crates.io（`deny.toml` 白名单）。"
+    },
+    {
+      "title": "CJK 字体度量验证",
+      "path": "typeset-metrics.md",
+      "summary": "`crates/pagella-typeset/tests/fixtures/noto-sans-cjk-sc-subset.otf` 是从"
+    },
+    {
+      "title": "版本与兼容承诺",
+      "path": "versioning.md",
+      "summary": "- 单一真源：`Cargo.toml` 的 `workspace.package.version`；README / CHANGELOG / tag / 产物必须一致（`scripts/verify_claims.sh` 断言）。"
+    },
+    {
+      "title": "00 安装与首跑",
+      "path": "manual/00-install.md",
+      "summary": "见 `docs/install.md`（Linux / macOS / Windows / Docker / 离线包 / 信创）。快速路径："
+    },
+    {
+      "title": "01 格式转换（convert / merge / split）",
+      "path": "manual/01-convert.md",
+      "summary": "pagella convert in.docx -o out.pdf              # 任意支持格式 → PDF / DOCX / PPTX / EPUB / OFD / UOF / WPS"
+    },
+    {
+      "title": "02 比对与判据（diff / oracle / interop / bench）",
+      "path": "manual/02-diff-oracle.md",
+      "summary": "pagella render a.pdf -o a/ --dpi 150"
+    },
+    {
+      "title": "03 OCR 与版面 / 票据 / 证照",
+      "path": "manual/03-ocr.md",
+      "summary": "pagella ocr scan.png -o scan.md"
+    },
+    {
+      "title": "04 公文排版（typeset / 模板）",
+      "path": "manual/04-gongwen.md",
+      "summary": "遵循 GB/T 9704-2012：版心、页边距、字体字号、标题层级、成文日期等。"
+    },
+    {
+      "title": "05 签章与国密（sign / gm / ofd / tag）",
+      "path": "manual/05-sign-gm.md",
+      "summary": "pagella sign in.pdf --cert cert.pem --key key.pem -o signed.pdf"
+    },
+    {
+      "title": "06 逆向与权限（reverse，合法边界）",
+      "path": "manual/06-reverse.md",
+      "summary": "- 只做**结构解析**与**用户自持口令下的解密**；"
+    },
+    {
+      "title": "07 批量与服务（serve）",
+      "path": "manual/07-batch-serve.md",
+      "summary": "for f in docs/*.pdf; do pagella text \"$f\" --json > \"out/$(basename \"$f\").json\"; done"
+    },
+    {
+      "title": "08 嵌入（WASM / 库 crate / oracle 适配）",
+      "path": "manual/08-embed.md",
+      "summary": "bash scripts/build_wasm.sh           # → examples/wasm/pkg/{pagella_wasm.js,.wasm}"
+    },
+    {
+      "title": "09 排错与错误码",
+      "path": "manual/09-troubleshooting.md",
+      "summary": "pagella --version"
+    },
+    {
+      "title": "从 Word / WPS / LibreOffice 迁移（任务 → 命令）",
+      "path": "migration/word-wps-libreoffice.md",
+      "summary": ""
+    },
+    {
+      "title": "中文编码规范实现（自研）",
+      "path": "spec/cn-encoding.md",
+      "summary": "实现：`crates/pagella-encoding`（纯 Rust，无外部编码依赖）。"
+    },
+    {
+      "title": "自研中文模板 OCR（W-04 / K-07）",
+      "path": "spec/cn-ocr.md",
+      "summary": "不引入任何外部模型/权重/字典：使用确定性笔画模板匹配识别自研合成扫描件。"
+    },
+    {
+      "title": "中文排版规范实现（自研）",
+      "path": "spec/cn-typeset.md",
+      "summary": "- 实现：`crates/pagella-typeset/src/gongwen.rs`（纯 Rust，自研数值来自公开规范）"
+    },
+    {
+      "title": "国密与时间戳规范实现（自研）",
+      "path": "spec/crypto-gm.md",
+      "summary": "本文件记录 `crates/pagella-gm` 与 `crates/pagella-tsa` 的自研来源与边界。实现全部为纯 Rust、无第三方密码库依赖；标准向量用于测试黄金值。"
+    },
+    {
+      "title": "`doc-ir` v1 统一文档内核规范",
+      "path": "spec/doc-ir.md",
+      "summary": "`doc-ir` 是 Pagella 所有读入器/写出器共用的统一语义与几何模型，目标是统一市面 Office 几件套各自错乱的核心：无论输入是 DOCX / XLSX / PPTX / PDF / OFD / EPUB / CAJ / WPS，都映射到同一 IR，再由统一写出器产出任何支持的目标格式。"
+    },
+    {
+      "title": "错误码与退出码总表",
+      "path": "spec/errors.md",
+      "summary": "- 错误码为本项目自研约定，不引用外部错误码表。"
+    },
+    {
+      "title": "格式能力矩阵（Format Capability Matrix）",
+      "path": "spec/formats.md",
+      "summary": "Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella convert` 的实际支持以本表为准。"
+    },
+    {
+      "title": "K7 判据套件接入指南（Oracle Kit Adoption）",
+      "path": "spec/oracle-kit-adoption.md",
+      "summary": "`pagella-oracle` 可外供为通用判据套件。任何文档/数据内核只需提供"
+    },
+    {
+      "title": "Oracle 判据套件外供协议（report@1 / diff@1）",
+      "path": "spec/oracle-kit.md",
+      "summary": "`pagella-oracle` 可外供为通用判据套件：任何文档内核只需提供“源文件 → 产物指标”的"
+    },
+    {
+      "title": "单位、坐标与度量规范",
+      "path": "spec/units.md",
+      "summary": "- 单位换算常量来自 SI 定义与 DTP point 定义，自研实现。"
+    },
+    {
+      "title": "ADR 0001: Language selection — Rust",
+      "path": "adr/0001-rust.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0002: Project license — MIT",
+      "path": "adr/0002-license.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0003: FFI boundary and error codes",
+      "path": "adr/0003-ffi-boundary.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0004: Rasterization backend selection",
+      "path": "adr/0004-raster-backend.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0005: Relationship to hayro",
+      "path": "adr/0005-hayro.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0006: Model sources and license policy",
+      "path": "adr/0006-model-sources.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0007: Metric substitution fonts",
+      "path": "adr/0007-metric-fonts.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0008: WASM bindings scope",
+      "path": "adr/0008-wasm-bindings.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0009: Versioning and release cadence",
+      "path": "adr/0009-versioning.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0010: XLSX calculation and rendering inside the core",
+      "path": "adr/0010-xlsx-in-core.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0011: Oracle report and diff schemas",
+      "path": "adr/0011-oracle-schema.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 0012: PDF/UA tagging and PAdES validation data",
+      "path": "adr/0012-pdfua-dss.md",
+      "summary": "- Status: Accepted"
+    },
+    {
+      "title": "ADR 索引",
+      "path": "adr/README.md",
+      "summary": ""
+    }
+  ]
+}

@@ -186,5 +186,31 @@ else
     ok "packaging + install docs present (packaging/*, Dockerfile, docs/install.md, build_offline/pagella-up/lint_packaging)"
 fi
 
+# 11. Docs manual / FAQ / migration / examples (MB-05).
+MANUAL_COUNT=$(ls docs/manual/*.md 2>/dev/null | wc -l | tr -d ' ')
+if [[ "$MANUAL_COUNT" -ge 10 ]]; then
+    ok "docs/manual has $MANUAL_COUNT task docs (>= 10)"
+else
+    fail "docs/manual has only $MANUAL_COUNT task docs (need >= 10)"
+fi
+EX_COUNT=$(ls examples/workflows/*.sh 2>/dev/null | wc -l | tr -d ' ')
+if [[ "$EX_COUNT" -ge 20 ]]; then
+    ok "examples/workflows has $EX_COUNT runnable examples (>= 20)"
+else
+    fail "examples/workflows has only $EX_COUNT examples (need >= 20)"
+fi
+FAQ_COUNT=$(grep -c '^\*\*Q[0-9]' docs/faq.md 2>/dev/null || echo 0)
+if [[ "$FAQ_COUNT" -ge 20 ]]; then
+    ok "docs/faq.md has $FAQ_COUNT Q&A entries (>= 20)"
+else
+    fail "docs/faq.md has only $FAQ_COUNT Q&A entries (need >= 20)"
+fi
+MIG_COUNT=$(grep -c '^| [0-9]' docs/migration/word-wps-libreoffice.md 2>/dev/null || echo 0)
+if [[ "$MIG_COUNT" -ge 10 ]]; then
+    ok "docs/migration/word-wps-libreoffice.md has $MIG_COUNT mappings (>= 10)"
+else
+    fail "docs/migration/word-wps-libreoffice.md has only $MIG_COUNT mappings (need >= 10)"
+fi
+
 echo "=== verify_claims: $FAIL failure(s) ==="
 exit $((FAIL > 0))
