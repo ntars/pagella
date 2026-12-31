@@ -4110,3 +4110,61 @@ fn json_errors_emit_machine_readable_payload() {
     );
     assert!(value["error"]["file"].is_null());
 }
+
+#[test]
+fn convert_batch_converts_multiple_inputs_into_directory() {
+    let dir = std::env::temp_dir().join(format!("pagella-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let docx = zip_bytes(&[
+        (
+            "[Content_Types].xml",
+            br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            br#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Batch text</w:t></w:r></w:p></w:body></w:document>"#,
+        ),
+    ]);
+    let mut inputs = Vec::new();
+    for name in ["a", "b", "c"] {
+        let path = dir.join(format!("{name}.docx"));
+        std::fs::write(&path, &docx).expect("write docx");
+        inputs.push(path.to_string_lossy().to_string());
+    }
+    let outdir = dir.join("out");
+    let mut args: Vec<&str> = vec!["convert"];
+    for input in &inputs {
+        args.push(input);
+    }
+    let out_string = outdir.to_string_lossy().to_string();
+    args.extend_from_slice(&["-o", &out_string, "--jobs", "2"]);
+    let result = pagella(&args);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for name in ["a", "b", "c"] {
+        let path = outdir.join(format!("{name}.pdf"));
+        let bytes = std::fs::read(&path).expect("batch output exists");
+        assert!(bytes.starts_with(b"%PDF-"), "{name}.pdf missing PDF header");
+    }
+    // --jobs 0 is a usage error.
+    let bad = pagella(&[
+        "convert",
+        &inputs[0],
+        &inputs[1],
+        "-o",
+        &out_string,
+        "--jobs",
+        "0",
+    ]);
+    assert_eq!(bad.status.code(), Some(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}

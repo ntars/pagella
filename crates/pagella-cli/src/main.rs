@@ -2750,6 +2750,129 @@ fn plain_text_to_ir(text: &str) -> pagella_ir::Document {
     }
 }
 
+/// Entry point for `convert`: single-file by default, batch when 2+ inputs.
+fn run_convert_entry(args: &[String]) -> Result<u8, CliError> {
+    let mut inputs: Vec<String> = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "-o" | "--output" | "--lang" | "--jobs" => index += 2,
+            other if other.starts_with('-') => index += 1,
+            other => {
+                inputs.push(other.to_owned());
+                index += 1;
+            }
+        }
+    }
+    if inputs.len() <= 1 {
+        return run_convert(args);
+    }
+    run_convert_batch(args, &inputs)
+}
+
+/// Batch conversion: every input is converted into `<out-dir>/<stem>.pdf`.
+/// `--jobs N` bounds the number of concurrent worker threads.
+fn run_convert_batch(args: &[String], inputs: &[String]) -> Result<u8, CliError> {
+    let mut output: Option<String> = None;
+    let mut jobs: usize = 1;
+    let mut index = 0usize;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "-o" | "--output" => {
+                output = Some(option_value(args, index, arg)?);
+                index += 2;
+            }
+            "--jobs" => {
+                let value = option_value(args, index, arg)?;
+                jobs = value
+                    .parse::<usize>()
+                    .map_err(|_| CliError::Usage(format!("invalid `--jobs` value `{value}`")))?;
+                if jobs == 0 {
+                    return Err(CliError::Usage("`--jobs` must be >= 1".to_owned()));
+                }
+                index += 2;
+            }
+            "--lang" => {
+                let _ = option_value(args, index, arg)?;
+                index += 2;
+            }
+            other if other.starts_with("--output=") => {
+                output = Some(other["--output=".len()..].to_owned());
+                index += 1;
+            }
+            other if other.starts_with("--jobs=") => {
+                let value = &other["--jobs=".len()..];
+                jobs = value
+                    .parse::<usize>()
+                    .map_err(|_| CliError::Usage(format!("invalid `--jobs` value `{value}`")))?;
+                if jobs == 0 {
+                    return Err(CliError::Usage("`--jobs` must be >= 1".to_owned()));
+                }
+                index += 1;
+            }
+            other if other.starts_with("--lang=") => index += 1,
+            _ => index += 1,
+        }
+    }
+    let output = output
+        .ok_or_else(|| CliError::Usage("`convert` batch requires `-o <out-dir>`".to_owned()))?;
+    let dir = Path::new(&output);
+    fs::create_dir_all(dir).map_err(|error| CliError::Runtime(format!("{output}: {error}")))?;
+    let pairs: Vec<(String, String)> = inputs
+        .iter()
+        .map(|input| {
+            let path = Path::new(input);
+            let stem = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("out");
+            let out = dir
+                .join(format!("{stem}.pdf"))
+                .to_string_lossy()
+                .to_string();
+            (input.clone(), out)
+        })
+        .collect();
+    let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in pairs.chunks(jobs.max(1)) {
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .map(|(input, out)| {
+                        run_convert(&[input.clone(), "-o".to_owned(), out.clone()])
+                            .map(|_| ())
+                            .map_err(|error| format!("{input}: {error}"))
+                    })
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut all = Vec::new();
+        for handle in handles {
+            match handle.join() {
+                Ok(chunk) => all.extend(chunk),
+                Err(_) => all.push(Err("conversion thread panicked".to_owned())),
+            }
+        }
+        all
+    });
+    let failures: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    if failures.is_empty() {
+        println!("converted {} files into {output}", pairs.len());
+        return Ok(EXIT_SUCCESS);
+    }
+    for failure in &failures {
+        eprintln!("convert: {failure}");
+    }
+    Err(CliError::Runtime(format!(
+        "{} of {} conversions failed",
+        failures.len(),
+        pairs.len()
+    )))
+}
+
 fn run_convert(args: &[String]) -> Result<u8, CliError> {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
@@ -4489,7 +4612,7 @@ fn run(args: &[String]) -> Result<u8, CliError> {
                 return run_validate(rest);
             }
             if name == "convert" {
-                return run_convert(rest);
+                return run_convert_entry(rest);
             }
             if name == "math" {
                 return run_math(rest);

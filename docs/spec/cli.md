@@ -27,7 +27,7 @@
 | `info` | PDF 元信息 | `--json` `--password` | `pagella.info/v1` |
 | `text` | 抽取文本 run + 坐标 | `--json` `--page` `--password` | `pagella.text/v1` |
 | `diff` | 两 PNG 比较 | `--regions` `--heatmap` `--mask` `--json` `--region-gap` | `pagella.diff/v1` |
-| `convert` | 格式互转 | `-o <file>` `--list [--json]` | `pagella.convert-matrix/v1` |
+| `convert` | 格式互转（单文件或批处理） | `-o <file>` / `-o <dir>` `--jobs N` `--list [--json]` | `pagella.convert-matrix/v1` |
 | `math` | LaTeX/OMML 公式 → PDF | `-o <pdf>` `--math latex\|omml` | — |
 | `ocr` | 扫描件 OCR | `-o <md\|json>` `--lang` `--coordinates` `--vertical` `--json` | `pagella.ocr/v1` |
 | `edit` | PDF 结构化编辑 | `--ops <json>` `-o` `--password` `--reflow` | — |
@@ -79,7 +79,12 @@
 每个命令的 `pagella help <cmd>` 都带 `EXAMPLES:` 段（≥2 条真实用法，随 `help.rs` 的 `CommandSpec.examples` 维护；
 `help::tests::every_command_has_at_least_two_examples` 断言）。
 
-## 8. 当前缺口（MB-04 剩余）
+## 8. 批处理（convert）
 
-- `convert` 批处理（多输入 + `-o <dir>` + `--jobs N`）未实现；
-- 其它：见 `docs/spec/cli.md` 顶部的命令表与各命令 `--help`。
+```sh
+pagella convert a.docx b.xlsx c.pptx -o outdir/ --jobs 4
+```
+
+- 2 个及以上位置参数 → 批处理；`-o` 为目标目录（不存在则创建）；
+- 每个输入写 `<outdir>/<stem>.pdf`；`--jobs N`（≥1）控制并发线程数（默认 1）；
+- 失败时汇总打印并以退出码 1 结束。
