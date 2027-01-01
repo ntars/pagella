@@ -1022,7 +1022,7 @@ fn parse_section_layouts(document: &IrDocument) -> Vec<SectionLayout> {
                     }
                     if let Some(width) = width {
                         layout.column_widths.push(width);
-                        layout.column_spaces.push(space.unwrap_or(f64::NAN));
+                        layout.column_spaces.push(space.unwrap_or(-1.0));
                     }
                 }
             }
@@ -1480,7 +1480,13 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
             };
             let layout_changed =
                 previous_layout.is_none_or(|previous| signature(previous) != signature(&layout));
-            if layout_changed && column > 0 {
+            let can_merge = previous_layout.is_none_or(|previous| {
+                let previous_signature = signature(previous);
+                let next_signature = signature(&layout);
+                previous_signature == next_signature
+                    || (previous_signature.0 <= 1 && next_signature.0 > 1)
+            });
+            if !can_merge {
                 push_layout_page(&mut pages, current, &layouts);
                 current = LayoutPage::new(width, height, page_index, true);
                 has_current = true;

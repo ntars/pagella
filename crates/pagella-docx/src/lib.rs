@@ -712,6 +712,7 @@ struct Styles {
     defaults: RunProps,
     props: HashMap<String, RunProps>,
     numbering: HashMap<String, (String, String)>,
+    outline_levels: HashMap<String, usize>,
     based_on: HashMap<String, String>,
     theme: ThemeFonts,
 }
@@ -745,6 +746,15 @@ impl Styles {
         for id in self.chain(style_id).into_iter().rev() {
             if let Some(link) = self.numbering.get(&id) {
                 return Some(link.clone());
+            }
+        }
+        None
+    }
+
+    fn resolved_outline_level(&self, style_id: &str) -> Option<usize> {
+        for id in self.chain(style_id).into_iter().rev() {
+            if let Some(level) = self.outline_levels.get(&id) {
+                return Some(*level);
             }
         }
         None
@@ -802,6 +812,25 @@ fn parse_styles(xml: &str) -> Result<Styles, DocxError> {
                     styles.numbering.insert(style_id.clone(), link);
                 }
             }
+        }
+        let mut outline_level = child_element(style, "pPr")
+            .and_then(|properties| child_element(properties, "outlineLvl"))
+            .and_then(|node| attr_value(node, "val"))
+            .and_then(|value| value.parse::<usize>().ok())
+            .map(|value| value + 1);
+        if outline_level.is_none()
+            && let Some(name) =
+                child_element(style, "name").and_then(|node| attr_value(node, "val"))
+        {
+            let lower = name.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("heading") {
+                outline_level = rest.trim().parse::<usize>().ok();
+            } else if let Some(rest) = lower.strip_prefix("标题") {
+                outline_level = rest.trim().parse::<usize>().ok();
+            }
+        }
+        if let Some(level) = outline_level {
+            styles.outline_levels.insert(style_id.clone(), level);
         }
         if let Some(based_on) =
             child_element(style, "basedOn").and_then(|node| attr_value(node, "val"))
@@ -1444,6 +1473,42 @@ pub fn docx_to_ir_with_warnings(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWar
     convert_docx(bytes)
 }
 
+fn textbox_anchor_offsets(textbox: roxmltree::Node<'_, '_>) -> Option<(f64, f64)> {
+    for ancestor in textbox.ancestors().filter(|node| node.is_element()) {
+        match ancestor.tag_name().name() {
+            "anchor" => {
+                let mut x = 0.0;
+                let mut y = 0.0;
+                let mut found = false;
+                for child in ancestor.children().filter(|node| node.is_element()) {
+                    let target = match child.tag_name().name() {
+                        "positionH" => Some(&mut x),
+                        "positionV" => Some(&mut y),
+                        _ => None,
+                    };
+                    let Some(target) = target else {
+                        continue;
+                    };
+                    if let Some(offset) = child
+                        .children()
+                        .find(|node| node.is_element() && node.tag_name().name() == "posOffset")
+                        .and_then(|node| node.text())
+                        .and_then(|text| text.trim().parse::<f64>().ok())
+                        .filter(|value| value.is_finite())
+                    {
+                        *target = offset / 12_700.0;
+                        found = true;
+                    }
+                }
+                return found.then_some((x, y));
+            }
+            "inline" | "drawing" | "pict" => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn emit_textbox_blocks(
     root: roxmltree::Node<'_, '_>,
     styles: &Styles,
@@ -1456,6 +1521,8 @@ fn emit_textbox_blocks(
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "txbxContent")
     {
+        let anchor = textbox_anchor_offsets(textbox);
+        let (box_x, mut box_y) = anchor.unwrap_or((72.0, cursor_y));
         for paragraph in textbox
             .children()
             .filter(|node| node.is_element() && node.tag_name().name() == "p")
@@ -1466,6 +1533,15 @@ fn emit_textbox_blocks(
                     descendant.is_element()
                         && descendant.tag_name().name() == "t"
                         && is_wordprocessingml(*descendant)
+                })
+                .filter(|descendant| {
+                    descendant
+                        .ancestors()
+                        .skip(1)
+                        .find(|ancestor| {
+                            ancestor.is_element() && ancestor.tag_name().name() == "txbxContent"
+                        })
+                        .is_some_and(|nearest| nearest.range() == textbox.range())
                 })
                 .filter_map(|text_node| text_node.text())
                 .collect::<String>();
@@ -1479,7 +1555,7 @@ fn emit_textbox_blocks(
                 .unwrap_or(12.0);
             let advance = font_size * 0.5;
             let width = advance * text.chars().count() as f64;
-            let bbox = Rect::new(72.0, cursor_y, width, font_size);
+            let bbox = Rect::new(box_x, box_y, width, font_size);
             let font_resource = style
                 .font_family
                 .clone()
@@ -1495,10 +1571,10 @@ fn emit_textbox_blocks(
                 .chars()
                 .enumerate()
                 .map(|(index, character)| Glyph {
-                    bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
+                    bbox: Rect::new(box_x + index as f64 * advance, box_y, advance, font_size),
                     origin: Point {
-                        x: 72.0 + index as f64 * advance,
-                        y: cursor_y + font_size * 0.8,
+                        x: box_x + index as f64 * advance,
+                        y: box_y + font_size * 0.8,
                     },
                     character,
                     advance,
@@ -1510,7 +1586,7 @@ fn emit_textbox_blocks(
                 kind: BlockKind::Text(text.clone()),
                 lines: vec![Line {
                     bbox,
-                    baseline: cursor_y + font_size * 0.8,
+                    baseline: box_y + font_size * 0.8,
                     glyphs,
                     text,
                     style: Style {
@@ -1522,7 +1598,10 @@ fn emit_textbox_blocks(
                 }],
                 reading_order: blocks.len() as u32,
             });
-            cursor_y += font_size * 1.2;
+            box_y += font_size * 1.2;
+            if anchor.is_none() {
+                cursor_y = box_y;
+            }
         }
     }
     *cursor_y_out = cursor_y;
@@ -1531,10 +1610,26 @@ fn emit_textbox_blocks(
 #[derive(Default)]
 struct FieldEvalState {
     seq_counters: HashMap<String, usize>,
+    heading_counts: HashMap<usize, usize>,
+    seq_heading_markers: HashMap<(String, usize), usize>,
     losses: Vec<(String, String, String)>,
 }
 
 impl FieldEvalState {
+    fn note_heading(&mut self, level: Option<usize>) {
+        if let Some(level) = level {
+            *self.heading_counts.entry(level).or_insert(0) += 1;
+        }
+    }
+
+    fn heading_marker(&self, level: usize) -> usize {
+        self.heading_counts
+            .iter()
+            .filter(|(heading, _)| **heading <= level)
+            .map(|(_, count)| *count)
+            .sum()
+    }
+
     fn record_cached(&mut self, instr: &str, cached: &str) {
         self.losses.push((
             "docx_field_cached".to_owned(),
@@ -1760,6 +1855,7 @@ fn evaluate_seq_field(instr: &str, state: &mut FieldEvalState) -> Option<String>
     }
     let identifier = parts.next()?.trim_matches('"').to_ascii_lowercase();
     let mut reset = None;
+    let mut heading_level = None;
     let mut roman = false;
     let mut alphabet = false;
     let mut hidden = false;
@@ -1781,9 +1877,11 @@ fn evaluate_seq_field(instr: &str, state: &mut FieldEvalState) -> Option<String>
                 }
             }
             "\\s" => {
-                let _ = parts.next();
-                state.record_switch(instr, "SEQ heading-level reset (\\s) is not evaluated");
-                unsupported = true;
+                let value = parts.next()?;
+                match value.parse::<usize>() {
+                    Ok(level) if level >= 1 => heading_level = Some(level),
+                    _ => return None,
+                }
             }
             "\\h" => hidden = true,
             "\\c" => repeat = true,
@@ -1797,9 +1895,24 @@ fn evaluate_seq_field(instr: &str, state: &mut FieldEvalState) -> Option<String>
     if unsupported {
         return None;
     }
+    let marker_changed = if let Some(level) = heading_level {
+        let marker = state.heading_marker(level);
+        let key = (identifier.clone(), level);
+        let changed = state
+            .seq_heading_markers
+            .get(&key)
+            .is_some_and(|previous| *previous != marker);
+        state.seq_heading_markers.insert(key, marker);
+        changed
+    } else {
+        false
+    };
     let value = if repeat {
         *state.seq_counters.get(&identifier).unwrap_or(&1)
     } else {
+        if marker_changed {
+            state.seq_counters.insert(identifier.clone(), 0);
+        }
         let entry = state.seq_counters.entry(identifier).or_insert(0);
         if let Some(reset) = reset {
             *entry = reset.saturating_sub(1);
@@ -1850,11 +1963,40 @@ fn current_utc_datetime() -> Option<(i64, u32, u32, u32, u32, u32)> {
 }
 
 fn format_date_pattern(pattern: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const MONTHS_SHORT: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let (year, month, day, hour, minute, second) = current_utc_datetime()?;
+    let month_index = (month as usize).saturating_sub(1).min(11);
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut index = 0usize;
     while index < chars.len() {
+        let rest: String = chars[index..].iter().collect();
+        if rest.starts_with("AM/PM") || rest.starts_with("am/pm") {
+            out.push_str(if hour < 12 { "AM" } else { "PM" });
+            index += 5;
+            continue;
+        }
+        if rest.starts_with("A/P") || rest.starts_with("a/p") {
+            out.push_str(if hour < 12 { "A" } else { "P" });
+            index += 3;
+            continue;
+        }
         let ch = chars[index];
         if matches!(ch, 'y' | 'M' | 'd' | 'H' | 'h' | 'm' | 's') {
             let mut run = 0usize;
@@ -1869,13 +2011,12 @@ fn format_date_pattern(pattern: &str) -> Option<String> {
                         out.push_str(&format!("{:02}", year.rem_euclid(100)));
                     }
                 }
-                'M' => {
-                    if run >= 2 {
-                        out.push_str(&format!("{month:02}"));
-                    } else {
-                        out.push_str(&month.to_string());
-                    }
-                }
+                'M' => match run {
+                    4.. => out.push_str(MONTHS[month_index]),
+                    3 => out.push_str(MONTHS_SHORT[month_index]),
+                    2 => out.push_str(&format!("{month:02}")),
+                    _ => out.push_str(&month.to_string()),
+                },
                 'd' => {
                     if run >= 2 {
                         out.push_str(&format!("{day:02}"));
@@ -1955,13 +2096,13 @@ fn evaluate_date_field(instr: &str) -> Option<String> {
     format_date_pattern(&pattern)
 }
 
-fn evaluate_field_token(
+fn evaluate_field_display(
     kind: &str,
     instr: &str,
     cached: &str,
     state: &mut FieldEvalState,
 ) -> String {
-    let display = match kind {
+    match kind {
         "SEQ" => match evaluate_seq_field(instr, state) {
             Some(display) => display,
             None => {
@@ -1987,7 +2128,16 @@ fn evaluate_field_token(
             state.record_cached(instr, cached);
             cached.to_owned()
         }
-    };
+    }
+}
+
+fn evaluate_field_token(
+    kind: &str,
+    instr: &str,
+    cached: &str,
+    state: &mut FieldEvalState,
+) -> String {
+    let display = evaluate_field_display(kind, instr, cached, state);
     field_token(kind, instr.trim(), &display)
 }
 
@@ -2087,6 +2237,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         }
         let mut base_props = styles.defaults.clone();
         let mut paragraph_number: Option<(String, String)> = None;
+        let mut heading_level: Option<usize> = None;
         if let Some(paragraph_props) = child_element(node, "pPr") {
             if let Some(style_node) = child_element(paragraph_props, "pStyle") {
                 if let Some(style_id) = attr_value(style_node, "val") {
@@ -2098,7 +2249,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     if let Some(link) = styles.resolved_numbering(&style_id) {
                         paragraph_number = Some(link);
                     }
+                    heading_level = styles.resolved_outline_level(&style_id);
                 }
+            }
+            if let Some(level) = child_element(paragraph_props, "outlineLvl")
+                .and_then(|outline| attr_value(outline, "val"))
+                .and_then(|value| value.parse::<usize>().ok())
+            {
+                heading_level = Some(level + 1);
             }
             if let Some(rpr) = child_element(paragraph_props, "rPr") {
                 base_props = base_props.merge(&parse_run_props(rpr));
@@ -2109,6 +2267,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 }
             }
         }
+        field_state.note_heading(heading_level);
         let mut field_nodes: Vec<(usize, usize, String)> = Vec::new();
         for descendant in node
             .descendants()
@@ -2152,7 +2311,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 ));
             }
         }
-        let mut active_field: Option<(usize, String, String, Option<&'static str>, bool)> = None;
+        struct ActiveField {
+            start: usize,
+            instr: String,
+            display: String,
+            kind: Option<&'static str>,
+            in_result: bool,
+        }
+        let mut field_stack: Vec<ActiveField> = Vec::new();
         for descendant in node
             .descendants()
             .filter(|descendant| descendant.is_element() && is_wordprocessingml(*descendant))
@@ -2162,44 +2328,67 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     Some("begin") => {
                         let start = ancestor_run(descendant)
                             .map_or(descendant.range().start, |run| run.range().start);
-                        active_field = Some((start, String::new(), String::new(), None, false));
+                        field_stack.push(ActiveField {
+                            start,
+                            instr: String::new(),
+                            display: String::new(),
+                            kind: None,
+                            in_result: false,
+                        });
                     }
                     Some("separate") => {
-                        if let Some(state) = &mut active_field {
-                            state.4 = true;
+                        if let Some(frame) = field_stack.last_mut() {
+                            frame.in_result = true;
                         }
                     }
                     Some("end") => {
-                        if let Some((start, instr, display, kind, _in_result)) = active_field.take()
-                            && let Some(kind) = kind
-                        {
-                            let end = ancestor_run(descendant).map_or(start, |run| run.range().end);
-                            field_nodes.push((
-                                start,
-                                end,
-                                evaluate_field_token(kind, &instr, &display, &mut field_state),
-                            ));
+                        if let Some(frame) = field_stack.pop() {
+                            let end =
+                                ancestor_run(descendant).map_or(frame.start, |run| run.range().end);
+                            if let Some(kind) = frame.kind {
+                                let display = evaluate_field_display(
+                                    kind,
+                                    &frame.instr,
+                                    &frame.display,
+                                    &mut field_state,
+                                );
+                                if let Some(parent) = field_stack.last_mut() {
+                                    if parent.in_result {
+                                        parent.display.push_str(&display);
+                                    }
+                                } else {
+                                    field_nodes.push((
+                                        frame.start,
+                                        end,
+                                        field_token(kind, frame.instr.trim(), &display),
+                                    ));
+                                }
+                            } else if let Some(parent) = field_stack.last_mut()
+                                && parent.in_result
+                            {
+                                parent.display.push_str(&frame.display);
+                            }
                         }
                     }
                     _ => {}
                 },
                 "instrText" => {
-                    if let Some(state) = &mut active_field
+                    if let Some(frame) = field_stack.last_mut()
                         && let Some(text) = descendant.text()
                     {
-                        state.1.push_str(text);
-                        if state.3.is_none() {
-                            state.3 = field_kind_for(&state.1);
+                        frame.instr.push_str(text);
+                        if frame.kind.is_none() {
+                            frame.kind = field_kind_for(&frame.instr);
                         }
                     }
                 }
                 "t" => {
-                    if let Some(state) = &mut active_field
-                        && state.3.is_some()
-                        && state.4
+                    if let Some(frame) = field_stack.last_mut()
+                        && frame.kind.is_some()
+                        && frame.in_result
                         && let Some(text) = descendant.text()
                     {
-                        state.2.push_str(text);
+                        frame.display.push_str(text);
                     }
                 }
                 _ => {}
@@ -3937,7 +4126,7 @@ mod tests {
 
     #[test]
     fn evaluates_section_switches_nested_if_and_date_fields() {
-        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fig </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \r 5 "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Secret \h "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Hidden \s 1 "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF (1=1) AND (2=2) &quot;Yes&quot; &quot;No&quot; "><w:r><w:t>No</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF NOT (1=2) &quot;Good&quot; &quot;Bad&quot; "><w:r><w:t>Bad</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2000-01-01</w:t></w:r></w:fldSimple></w:p><w:sectPr/></w:body></w:document>"#;
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fig </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \r 5 "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Secret \h "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Hidden \q "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF (1=1) AND (2=2) &quot;Yes&quot; &quot;No&quot; "><w:r><w:t>No</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF NOT (1=2) &quot;Good&quot; &quot;Bad&quot; "><w:r><w:t>Bad</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2000-01-01</w:t></w:r></w:fldSimple></w:p><w:sectPr/></w:body></w:document>"#;
         let header = r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2000-01-01</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Hdr "><w:r><w:t>4</w:t></w:r></w:fldSimple></w:p></w:hdr>"#;
         let bytes = docx_archive_extra(document, &[("word/header1.xml", header)]);
         let ir = docx_to_ir(&bytes).expect("fields docx");
@@ -3963,8 +4152,8 @@ mod tests {
             "SEQ hidden switch missing: {text}"
         );
         assert!(
-            text.contains(r#"{{FLD:SEQ|SEQ Hidden \s 1|3}}"#),
-            "SEQ heading switch fallback missing: {text}"
+            text.contains(r#"{{FLD:SEQ|SEQ Hidden \q|3}}"#),
+            "SEQ unknown switch fallback missing: {text}"
         );
         assert!(
             text.contains(r#"{{FLD:IF|IF (1=1) AND (2=2) "Yes" "No"|Yes}}"#),
@@ -4013,6 +4202,116 @@ mod tests {
         assert!(
             rendered.contains("Fig 5 6") && rendered.contains("Yes") && rendered.contains("Good"),
             "rendered fields wrong: {rendered}"
+        );
+    }
+
+    #[test]
+    fn evaluates_nested_complex_fields_seq_heading_reset_and_date_locale() {
+        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>H1</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> SEQ Figure \s 1 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>9</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:p><w:r><w:fldSimple w:instr=" SEQ Figure \s 1 "><w:r><w:t>9</w:t></w:r></w:fldSimple></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>H1b</w:t></w:r><w:r><w:fldSimple w:instr=" SEQ Figure \s 1 "><w:r><w:t>9</w:t></w:r></w:fldSimple></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF _RefX \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>See </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF _RefY \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t> end</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:p><w:r><w:fldSimple w:instr=" DATE \@ &quot;MMMM d, yyyy&quot; "><w:r><w:t>1999-01-01</w:t></w:r></w:fldSimple></w:r><w:r><w:t> </w:t></w:r><w:r><w:fldSimple w:instr=" DATE \@ &quot;hh:mm AM/PM&quot; "><w:r><w:t>00:00</w:t></w:r></w:fldSimple></w:r></w:p><w:sectPr/></w:body></w:document>"##;
+        let styles = r#"<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>"#;
+        let bytes = docx_archive_extra(document, &[("word/styles.xml", styles)]);
+        let ir = docx_to_ir(&bytes).expect("nested fields docx");
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for needle in [
+            r#"{{FLD:SEQ|SEQ Figure \s 1|1}}"#,
+            r#"{{FLD:SEQ|SEQ Figure \s 1|2}}"#,
+            r#"{{FLD:REF|REF _RefX \h|See 7 end}}"#,
+        ] {
+            assert!(text.contains(needle), "missing {needle}: {text}");
+        }
+        assert_eq!(
+            text.matches(r#"{{FLD:SEQ|SEQ Figure \s 1|1}}"#).count(),
+            2,
+            "heading reset must restart SEQ at 1: {text}"
+        );
+        assert!(
+            !text.contains(r#"{{FLD:REF|REF _RefY \h|7}}"#),
+            "nested complex field must fold into outer field: {text}"
+        );
+        let month_names = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let (year, month, day, _, _, _) = current_utc_datetime().expect("utc now");
+        let expected_date = format!("{} {day}, {year:04}", month_names[month as usize - 1]);
+        assert!(
+            text.contains(&format!(
+                r#"{{{{FLD:DATE|DATE \@ "MMMM d, yyyy"|{expected_date}}}}}"#
+            )),
+            "localized DATE missing: {text}"
+        );
+        let am_pm_token = text
+            .split("{{FLD:DATE|")
+            .find(|rest| rest.starts_with(r#"DATE \@ "hh:mm AM/PM""#))
+            .expect("AM/PM DATE token");
+        let display = am_pm_token
+            .split("}}")
+            .next()
+            .and_then(|inner| inner.rsplit('|').next())
+            .unwrap_or("");
+        assert!(
+            display.ends_with(" AM") || display.ends_with(" PM"),
+            "DATE AM/PM marker missing: {display}"
+        );
+    }
+
+    #[test]
+    fn deduplicates_nested_textboxes_and_uses_anchor_coordinates() {
+        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:anchor><wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>1270000</wp:posOffset></wp:positionV><wp:extent cx="1828800" cy="457200"/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="228600"/><wp:docPr id="2" name="Inner"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p></w:body></w:document>"##;
+        let bytes = docx_archive_extra(document, &[]);
+        let ir = docx_to_ir(&bytes).expect("nested textbox docx");
+        let blocks: Vec<&Block> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::Text(_)))
+            .collect();
+        let texts: Vec<&str> = blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|text| **text == "Outer").count(),
+            1,
+            "outer textbox must render once: {texts:?}"
+        );
+        assert_eq!(
+            texts.iter().filter(|text| **text == "Inner").count(),
+            1,
+            "nested textbox must render once: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("OuterInner")),
+            "nested textbox text leaked into outer paragraph: {texts:?}"
+        );
+        let outer = blocks
+            .iter()
+            .find(|block| matches!(&block.kind, BlockKind::Text(text) if text == "Outer"))
+            .expect("outer textbox block");
+        assert!(
+            (outer.bbox.x - 72.0).abs() <= 1.0 && (outer.bbox.y - 100.0).abs() <= 1.0,
+            "anchor coordinates not applied: {:?}",
+            outer.bbox
         );
     }
 }

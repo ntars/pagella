@@ -555,18 +555,495 @@ pub fn render_text_placeholders(text: &str) -> String {
     out
 }
 
+/// One output page in a DOCX-derived IR document after merging continuous
+/// sections and inserting `evenPage`/`oddPage` blank pages.
+#[derive(Debug, Clone, Default)]
+pub struct DocxOutputPage {
+    /// IR page indices whose blocks belong to this output page (empty for a
+    /// parity blank page).
+    pub sources: Vec<usize>,
+    /// `(section index, is first page of that section)` pairs present on this
+    /// output page.
+    pub sections: Vec<(usize, bool)>,
+    /// Section used for page geometry and fallback layout metadata.
+    pub primary_section: usize,
+    /// Whether this output page is a parity blank page.
+    pub blank: bool,
+    /// Page width in points.
+    pub width: f64,
+    /// Page height in points.
+    pub height: f64,
+}
+
+#[derive(Debug, Clone)]
+struct DocxSectionMeta {
+    section_type: String,
+    columns: usize,
+    column_widths: Vec<f64>,
+    column_spaces: Vec<f64>,
+    column_separator: bool,
+    title_pg: bool,
+    even_and_odd_headers: bool,
+}
+
+impl Default for DocxSectionMeta {
+    fn default() -> Self {
+        Self {
+            section_type: "nextPage".to_owned(),
+            columns: 1,
+            column_widths: Vec::new(),
+            column_spaces: Vec::new(),
+            column_separator: false,
+            title_pg: false,
+            even_and_odd_headers: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum MiniJson {
+    Null,
+    Bool(bool),
+    String(String),
+    Array(Vec<MiniJson>),
+    Object(Vec<(String, MiniJson)>),
+}
+
+impl MiniJson {
+    fn get(&self, key: &str) -> Option<&MiniJson> {
+        let Self::Object(entries) = self else {
+            return None;
+        };
+        entries
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn as_array(&self) -> Option<&[MiniJson]> {
+        match self {
+            Self::Array(values) => Some(values),
+            _ => None,
+        }
+    }
+}
+
+struct MiniJsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> MiniJsonParser<'a> {
+    fn parse(text: &'a str) -> Option<MiniJson> {
+        let mut parser = Self {
+            bytes: text.as_bytes(),
+            pos: 0,
+        };
+        parser.skip_ws();
+        parser.value()
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn value(&mut self) -> Option<MiniJson> {
+        self.skip_ws();
+        let byte = *self.bytes.get(self.pos)?;
+        match byte {
+            b'"' => self.string().map(MiniJson::String),
+            b'[' => self.array(),
+            b'{' => self.object(),
+            b't' => {
+                self.literal(b"true")?;
+                Some(MiniJson::Bool(true))
+            }
+            b'f' => {
+                self.literal(b"false")?;
+                Some(MiniJson::Bool(false))
+            }
+            b'n' => {
+                self.literal(b"null")?;
+                Some(MiniJson::Null)
+            }
+            b'-' | b'0'..=b'9' => {
+                self.skip_number()?;
+                Some(MiniJson::Null)
+            }
+            _ => None,
+        }
+    }
+
+    fn literal(&mut self, text: &[u8]) -> Option<()> {
+        if self.bytes.get(self.pos..self.pos + text.len())? == text {
+            self.pos += text.len();
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn string(&mut self) -> Option<String> {
+        if *self.bytes.get(self.pos)? != b'"' {
+            return None;
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let byte = self.bytes[self.pos];
+            self.pos += 1;
+            match byte {
+                b'"' => return Some(out),
+                b'\\' => {
+                    let escaped = *self.bytes.get(self.pos)?;
+                    self.pos += 1;
+                    match escaped {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000C}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hex = self.bytes.get(self.pos..self.pos + 4)?;
+                            let code =
+                                u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+                            self.pos += 4;
+                            out.push(char::from_u32(code)?);
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => {
+                    let start = self.pos - 1;
+                    while self.pos < self.bytes.len()
+                        && self.bytes[self.pos] >= 0x80
+                        && self.bytes[self.pos] & 0xC0 == 0x80
+                    {
+                        self.pos += 1;
+                    }
+                    out.push_str(std::str::from_utf8(&self.bytes[start..self.pos]).ok()?);
+                }
+            }
+        }
+        None
+    }
+
+    fn skip_number(&mut self) -> Option<()> {
+        let start = self.pos;
+        if self.bytes.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        while self.pos < self.bytes.len()
+            && matches!(
+                self.bytes[self.pos],
+                b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
+            )
+        {
+            self.pos += 1;
+        }
+        (self.pos > start).then_some(())
+    }
+
+    fn array(&mut self) -> Option<MiniJson> {
+        self.pos += 1;
+        let mut values = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.bytes.get(self.pos) == Some(&b']') {
+                self.pos += 1;
+                return Some(MiniJson::Array(values));
+            }
+            values.push(self.value()?);
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Some(MiniJson::Array(values));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn object(&mut self) -> Option<MiniJson> {
+        self.pos += 1;
+        let mut entries = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.bytes.get(self.pos) == Some(&b'}') {
+                self.pos += 1;
+                return Some(MiniJson::Object(entries));
+            }
+            let key = self.string()?;
+            self.skip_ws();
+            if self.bytes.get(self.pos) != Some(&b':') {
+                return None;
+            }
+            self.pos += 1;
+            let value = self.value()?;
+            entries.push((key, value));
+            self.skip_ws();
+            match self.bytes.get(self.pos) {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Some(MiniJson::Object(entries));
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+fn parse_attribute_pairs(value: Option<&MiniJson>) -> Vec<(String, String)> {
+    let Some(items) = value.and_then(MiniJson::as_array) else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for item in items {
+        let Some(pair) = item.as_array() else {
+            continue;
+        };
+        let Some(name) = pair.first().and_then(MiniJson::as_str) else {
+            continue;
+        };
+        let Some(value) = pair.get(1).and_then(MiniJson::as_str) else {
+            continue;
+        };
+        pairs.push((name.to_owned(), value.to_owned()));
+    }
+    pairs
+}
+
+fn parse_section_metas(document: &Document) -> Vec<DocxSectionMeta> {
+    let Some(annotation) = document
+        .annotations
+        .iter()
+        .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
+    else {
+        return Vec::new();
+    };
+    let Some(value) = MiniJsonParser::parse(&annotation.contents) else {
+        return Vec::new();
+    };
+    let Some(sections) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut metas = Vec::new();
+    for section in sections {
+        let mut meta = DocxSectionMeta::default();
+        if let Some(section_type) = section.get("type").and_then(MiniJson::as_str) {
+            meta.section_type = section_type.to_owned();
+        }
+        meta.title_pg = section
+            .get("title_pg")
+            .and_then(MiniJson::as_bool)
+            .unwrap_or(false);
+        meta.even_and_odd_headers = section
+            .get("even_and_odd_headers")
+            .and_then(MiniJson::as_bool)
+            .unwrap_or(false);
+        for (key, raw) in parse_attribute_pairs(section.get("cols")) {
+            let key = key.strip_prefix("w:").unwrap_or(&key);
+            match key {
+                "num" => {
+                    if let Ok(value) = raw.parse::<usize>() {
+                        meta.columns = value.clamp(1, 4);
+                    }
+                }
+                "sep" => {
+                    meta.column_separator = matches!(raw.as_str(), "1" | "true" | "True");
+                }
+                _ => {}
+            }
+        }
+        if let Some(items) = section.get("col_items").and_then(MiniJson::as_array) {
+            for item in items {
+                let pairs = parse_attribute_pairs(Some(item));
+                let mut width = None;
+                let mut space = None;
+                for (key, raw) in pairs {
+                    let key = key.strip_prefix("w:").unwrap_or(&key);
+                    if let Ok(value) = raw.parse::<f64>()
+                        && value.is_finite()
+                    {
+                        if key == "w" && value > 0.0 {
+                            width = Some(value / 20.0);
+                        } else if key == "space" && value >= 0.0 {
+                            space = Some(value / 20.0);
+                        }
+                    }
+                }
+                if let Some(width) = width {
+                    meta.column_widths.push(width);
+                    meta.column_spaces.push(space.unwrap_or(-1.0));
+                }
+            }
+        }
+        metas.push(meta);
+    }
+    metas
+}
+
+fn section_layout_signature(meta: &DocxSectionMeta) -> (usize, Vec<f64>, Vec<f64>, bool) {
+    let columns = meta.columns.max(1).max(meta.column_widths.len().min(4));
+    (
+        columns,
+        meta.column_widths.clone(),
+        meta.column_spaces.clone(),
+        meta.column_separator,
+    )
+}
+
+fn can_merge_sections(previous: &DocxSectionMeta, next: &DocxSectionMeta) -> bool {
+    let previous_signature = section_layout_signature(previous);
+    let next_signature = section_layout_signature(next);
+    previous_signature == next_signature || (previous_signature.0 <= 1 && next_signature.0 > 1)
+}
+
+fn page_dimensions(page: &Page) -> (f64, f64) {
+    let width = if page.width.is_finite() && page.width > 0.0 {
+        page.width
+    } else {
+        595.0
+    };
+    let height = if page.height.is_finite() && page.height > 0.0 {
+        page.height
+    } else {
+        842.0
+    };
+    (width, height)
+}
+
+/// Computes the non-PDF output page plan for a DOCX-derived IR document.
+///
+/// Continuous sections with compatible geometry/layout share one output page,
+/// and `evenPage`/`oddPage` section starts insert blank pages that use the
+/// previous section's geometry. Non-DOCX documents map each IR page to one
+/// output page.
+#[must_use]
+pub fn docx_output_pages(document: &Document) -> Vec<DocxOutputPage> {
+    if document.pages.is_empty() {
+        return vec![DocxOutputPage {
+            sources: Vec::new(),
+            sections: Vec::new(),
+            primary_section: 0,
+            blank: true,
+            width: 595.0,
+            height: 842.0,
+        }];
+    }
+    let metas = parse_section_metas(document);
+    let meta_for = |index: usize| metas.get(index).cloned().unwrap_or_default();
+    let mut pages: Vec<DocxOutputPage> = Vec::new();
+    let mut current: Option<DocxOutputPage> = None;
+    for (page_index, page) in document.pages.iter().enumerate() {
+        let meta = meta_for(page_index);
+        let (width, height) = page_dimensions(page);
+        let section_type = meta.section_type.to_ascii_lowercase();
+        let continuous = section_type == "continuous"
+            && current.as_ref().is_some_and(|current| {
+                (current.width - width).abs() < 0.5 && (current.height - height).abs() < 0.5
+            })
+            && page_index
+                .checked_sub(1)
+                .map(meta_for)
+                .is_some_and(|previous| can_merge_sections(&previous, &meta));
+        if !continuous {
+            if let Some(finished) = current.take()
+                && (!finished.sources.is_empty() || pages.is_empty())
+            {
+                pages.push(finished);
+            }
+            if matches!(section_type.as_str(), "evenpage" | "oddpage") && !pages.is_empty() {
+                let want_even = section_type == "evenpage";
+                let next_number = pages.len() + 1;
+                if (next_number % 2 == 0) != want_even {
+                    let previous_section = page_index.saturating_sub(1);
+                    let (blank_width, blank_height) = document
+                        .pages
+                        .get(previous_section)
+                        .map(page_dimensions)
+                        .unwrap_or((width, height));
+                    pages.push(DocxOutputPage {
+                        sources: Vec::new(),
+                        sections: vec![(previous_section, false)],
+                        primary_section: previous_section,
+                        blank: true,
+                        width: blank_width,
+                        height: blank_height,
+                    });
+                }
+            }
+            current = Some(DocxOutputPage {
+                sources: vec![page_index],
+                sections: vec![(page_index, true)],
+                primary_section: page_index,
+                blank: false,
+                width,
+                height,
+            });
+        } else if let Some(current) = current.as_mut() {
+            current.sources.push(page_index);
+            if !current
+                .sections
+                .iter()
+                .any(|(section, _)| *section == page_index)
+            {
+                current.sections.push((page_index, true));
+            }
+        }
+    }
+    if let Some(finished) = current.take()
+        && (!finished.sources.is_empty() || pages.is_empty())
+    {
+        pages.push(finished);
+    }
+    if pages.is_empty() {
+        pages.push(DocxOutputPage {
+            sources: Vec::new(),
+            sections: Vec::new(),
+            primary_section: 0,
+            blank: true,
+            width: 595.0,
+            height: 842.0,
+        });
+    }
+    pages
+}
+
 /// Running header/footer text and skipped auxiliary blocks for DOCX-derived
 /// IR, shared by non-PDF writers (PPTX/EPUB/OFD).
 #[derive(Debug, Clone, Default)]
 pub struct DocxRunningAux {
-    /// `(page index, block index)` pairs for auxiliary header/footer and
+    /// `(IR page index, block index)` pairs for auxiliary header/footer and
     /// referenced note blocks that should not be rendered in normal body flow.
     pub skip_blocks: std::collections::HashSet<(usize, u32)>,
-    /// Running header text per IR page (empty when none).
+    /// Running header text per output page (empty when none).
     pub headers: Vec<String>,
-    /// Running footer text per IR page (empty when none).
+    /// Running footer text per output page (empty when none).
     pub footers: Vec<String>,
-    /// Referenced footnote/endnote/comment texts rendered at each page bottom.
+    /// Referenced footnote/endnote/comment texts per output page.
     pub notes: Vec<Vec<String>>,
 }
 
@@ -617,43 +1094,59 @@ fn collect_note_refs(text: &str, refs: &mut Vec<(String, String)>) {
     }
 }
 
-fn annotation_json_id(contents: &str) -> Option<String> {
-    let key = "\"id\":\"";
-    let start = contents.find(key)? + key.len();
-    let rest = &contents[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_owned())
-}
-
-fn parse_section_flags(contents: &str) -> Vec<(bool, bool)> {
-    let bytes = contents.as_bytes();
-    let mut flags = Vec::new();
-    let mut depth = 0i32;
-    let mut start = None;
-    for (index, byte) in bytes.iter().enumerate() {
-        match byte {
-            b'{' => {
-                depth += 1;
-                if depth == 1 {
-                    start = Some(index);
-                }
+fn annotation_json_string(contents: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = contents.find(&needle)? + needle.len();
+    let mut chars = contents[start..].chars();
+    let mut value = String::new();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Some(value);
+        }
+        if ch == '\\' {
+            if let Some(escaped) = chars.next() {
+                value.push(escaped);
             }
-            b'}' => {
-                if depth == 1
-                    && let Some(start) = start.take()
-                {
-                    let object = &contents[start..=index];
-                    flags.push((
-                        object.contains("\"title_pg\":true"),
-                        object.contains("\"even_and_odd_headers\":true"),
-                    ));
-                }
-                depth -= 1;
-            }
-            _ => {}
+        } else {
+            value.push(ch);
         }
     }
-    flags
+    Some(value)
+}
+
+#[derive(Debug, Clone, Default)]
+struct NoteEntry {
+    id: Option<String>,
+    author: Option<String>,
+    date: Option<String>,
+    text: String,
+}
+
+fn format_note(kind: &str, entry: &NoteEntry) -> String {
+    match kind {
+        "FN" | "EN" => match entry.id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => format!("[{id}] {}", entry.text),
+            None => entry.text.clone(),
+        },
+        "CM" => {
+            let mut metadata = Vec::new();
+            if let Some(id) = entry.id.as_deref().filter(|id| !id.is_empty()) {
+                metadata.push(format!("Comment {id}"));
+            }
+            if let Some(author) = entry.author.as_deref().filter(|author| !author.is_empty()) {
+                metadata.push(format!("by {author}"));
+            }
+            if let Some(date) = entry.date.as_deref().filter(|date| !date.is_empty()) {
+                metadata.push(format!("({date})"));
+            }
+            if metadata.is_empty() {
+                entry.text.clone()
+            } else {
+                format!("[{}] {}", metadata.join(" "), entry.text)
+            }
+        }
+        _ => entry.text.clone(),
+    }
 }
 
 fn select_running_part(
@@ -685,25 +1178,14 @@ fn select_running_part(
 }
 
 /// Resolves DOCX running headers/footers, referenced note texts, and
-/// auxiliary skip blocks for writers that render one page/slide/chapter per IR
-/// page.
+/// auxiliary skip blocks for writers that render one output page per slide,
+/// chapter, or OFD page.
 #[must_use]
 pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
     let mut aux = DocxRunningAux::default();
+    let output_pages = docx_output_pages(document);
+    let metas = parse_section_metas(document);
     let section_count = document.pages.len().max(1);
-    let mut section_flags = vec![(false, false); section_count];
-    if let Some(annotation) = document
-        .annotations
-        .iter()
-        .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
-    {
-        let parsed = parse_section_flags(&annotation.contents);
-        for (index, flags) in parsed.into_iter().enumerate() {
-            if index < section_flags.len() {
-                section_flags[index] = flags;
-            }
-        }
-    }
     let mut headers: Vec<Vec<(String, String)>> = vec![Vec::new(); section_count];
     let mut footers: Vec<Vec<(String, String)>> = vec![Vec::new(); section_count];
     for annotation in &document.annotations {
@@ -766,7 +1248,7 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
     }
     let mut paragraphs: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
-    let mut notes: std::collections::HashMap<(String, String), String> =
+    let mut notes: std::collections::HashMap<(String, String), NoteEntry> =
         std::collections::HashMap::new();
     for annotation in &document.annotations {
         let Some(alt) = annotation.alt.as_deref() else {
@@ -780,19 +1262,34 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
             .or_default()
             .push(annotation.contents.clone());
         let info_alt = format!("docx-aux-info:{part}");
-        let info = document.annotations.iter().find(|candidate| {
-            candidate.alt.as_deref() == Some(info_alt.as_str())
-                && candidate.page == annotation.page
-                && candidate.block == annotation.block
-        });
-        let id = info.and_then(|info| annotation_json_id(&info.contents));
+        let info_contents = document
+            .annotations
+            .iter()
+            .find(|candidate| {
+                candidate.alt.as_deref() == Some(info_alt.as_str())
+                    && candidate.page == annotation.page
+                    && candidate.block == annotation.block
+            })
+            .map(|info| info.contents.as_str());
+        let id = info_contents.and_then(|contents| annotation_json_string(contents, "id"));
+        let author = info_contents.and_then(|contents| annotation_json_string(contents, "author"));
+        let date = info_contents.and_then(|contents| annotation_json_string(contents, "date"));
         if let Some(kind) = note_kind_for_part(part) {
             if let Some(id) = id.clone() {
                 let entry = notes.entry((kind.to_owned(), id.clone())).or_default();
-                if !entry.is_empty() {
-                    entry.push(' ');
+                if entry.id.is_none() {
+                    entry.id = Some(id.clone());
                 }
-                entry.push_str(&annotation.contents);
+                if entry.author.is_none() {
+                    entry.author = author;
+                }
+                if entry.date.is_none() {
+                    entry.date = date;
+                }
+                if !entry.text.is_empty() {
+                    entry.text.push(' ');
+                }
+                entry.text.push_str(&annotation.contents);
             }
             let referenced = id
                 .as_ref()
@@ -807,40 +1304,57 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
             aux.skip_blocks.insert((annotation.page, block));
         }
     }
-    for page_index in 0..document.pages.len() {
-        let page_number = page_index + 1;
-        let (title_pg, even_and_odd_headers) = section_flags
-            .get(page_index)
-            .copied()
-            .unwrap_or((false, false));
-        let header_part = select_running_part(
-            &headers[page_index],
-            true,
-            page_number,
-            title_pg,
-            even_and_odd_headers,
-        );
-        let footer_part = select_running_part(
-            &footers[page_index],
-            true,
-            page_number,
-            title_pg,
-            even_and_odd_headers,
-        );
-        let header = header_part
-            .and_then(|part| paragraphs.get(part))
-            .map(|items| items.join(" "))
-            .unwrap_or_default();
-        let footer = footer_part
-            .and_then(|part| paragraphs.get(part))
-            .map(|items| items.join(" "))
-            .unwrap_or_default();
-        aux.headers.push(header);
-        aux.footers.push(footer);
+    for (output_index, output_page) in output_pages.iter().enumerate() {
+        let page_number = output_index + 1;
+        let mut header_texts = Vec::new();
+        let mut footer_texts = Vec::new();
+        let mut seen_headers = std::collections::HashSet::new();
+        let mut seen_footers = std::collections::HashSet::new();
+        for (section, first_in_section) in &output_page.sections {
+            let meta = metas.get(*section).cloned().unwrap_or_default();
+            let section_headers = headers.get(*section).map(Vec::as_slice).unwrap_or(&[]);
+            let section_footers = footers.get(*section).map(Vec::as_slice).unwrap_or(&[]);
+            if let Some(part) = select_running_part(
+                section_headers,
+                *first_in_section,
+                page_number,
+                meta.title_pg,
+                meta.even_and_odd_headers,
+            ) && seen_headers.insert(part.to_owned())
+                && let Some(items) = paragraphs.get(part)
+                && !items.is_empty()
+            {
+                header_texts.push(items.join(" "));
+            }
+            if let Some(part) = select_running_part(
+                section_footers,
+                *first_in_section,
+                page_number,
+                meta.title_pg,
+                meta.even_and_odd_headers,
+            ) && seen_footers.insert(part.to_owned())
+                && let Some(items) = paragraphs.get(part)
+                && !items.is_empty()
+            {
+                footer_texts.push(items.join(" "));
+            }
+        }
+        aux.headers.push(header_texts.join(" "));
+        aux.footers.push(footer_texts.join(" "));
         let mut page_notes = Vec::new();
-        for (kind, id) in &page_note_refs[page_index] {
-            if let Some(text) = notes.get(&(kind.clone(), id.clone())) {
-                page_notes.push(text.clone());
+        let mut seen_notes = std::collections::HashSet::new();
+        for source in &output_page.sources {
+            let refs = page_note_refs
+                .get(*source)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            for (kind, id) in refs {
+                if !seen_notes.insert((kind.clone(), id.clone())) {
+                    continue;
+                }
+                if let Some(entry) = notes.get(&(kind.clone(), id.clone())) {
+                    page_notes.push(format_note(kind, entry));
+                }
             }
         }
         aux.notes.push(page_notes);

@@ -6553,8 +6553,13 @@ fn convert_docx_non_pdf_aux_notes_and_page_numbers() {
     }
     let slides = slide_texts.join("\n");
     assert!(
-        slide_texts[0].contains("Footnote body") && slide_texts[0].contains("Comment body"),
+        slide_texts[0].contains("[1] Footnote body") && slide_texts[0].contains("Comment body"),
         "pptx slide1 must render referenced notes at bottom: {}",
+        slide_texts[0]
+    );
+    assert!(
+        slide_texts[0].contains("Alice") && slide_texts[0].contains("2026-01-02T03:04:05Z"),
+        "pptx comment metadata missing: {}",
         slide_texts[0]
     );
     assert!(
@@ -6596,7 +6601,9 @@ fn convert_docx_non_pdf_aux_notes_and_page_numbers() {
     }
     let epub_all = chapters.join("\n");
     assert!(
-        chapters[0].contains("Footnote body") && chapters[0].contains("Comment body"),
+        chapters[0].contains("[1] Footnote body")
+            && chapters[0].contains("Comment body")
+            && chapters[0].contains("Alice"),
         "epub chapter1 must render referenced notes: {}",
         chapters[0]
     );
@@ -6645,7 +6652,9 @@ fn convert_docx_non_pdf_aux_notes_and_page_numbers() {
     }
     let ofd_all = ofd_pages.join("\n");
     assert!(
-        ofd_pages[0].contains("Footnote body") && ofd_pages[0].contains("Comment body"),
+        ofd_pages[0].contains("[1] Footnote body")
+            && ofd_pages[0].contains("Comment body")
+            && ofd_pages[0].contains("Alice"),
         "ofd page0 must render referenced notes: {}",
         ofd_pages[0]
     );
@@ -6664,5 +6673,318 @@ fn convert_docx_non_pdf_aux_notes_and_page_numbers() {
             "ofd leaked {literal}: {ofd_all}"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_continuous_sections_to_non_pdf_matches_pdf_pages() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-docx-cont-nonpdf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("continuous.docx");
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>SecOneBody</w:t></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>SecTwoBody</w:t></w:r></w:p><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#;
+    let header = r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Page {{PAGE}} of {{NUMPAGES}}</w:t></w:r></w:p></w:hdr>"#;
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/header1.xml", header.as_bytes()),
+    ]);
+    std::fs::write(&input, bytes).expect("write input");
+    let pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert!(
+        plain.contains("SecOneBody") && plain.contains("SecTwoBody") && plain.contains("Page1of1"),
+        "PDF continuous page mapping: {plain}"
+    );
+    let out_pptx = dir.join("out.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    assert!(
+        archive.by_name("ppt/slides/slide2.xml").is_err(),
+        "continuous sections must share one PPTX slide"
+    );
+    let mut slide1 = String::new();
+    archive
+        .by_name("ppt/slides/slide1.xml")
+        .expect("slide1")
+        .read_to_string(&mut slide1)
+        .expect("read slide1");
+    assert!(
+        slide1.contains("SecOneBody")
+            && slide1.contains("SecTwoBody")
+            && slide1.contains("Page 1 of 1"),
+        "pptx continuous page mapping: {slide1}"
+    );
+    let out_epub = dir.join("out.epub");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_epub.to_str().expect("epub"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_epub).expect("read epub");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open epub");
+    assert!(
+        archive.by_name("OEBPS/chapter2.xhtml").is_err(),
+        "continuous sections must share one EPUB chapter"
+    );
+    let mut chapter1 = String::new();
+    archive
+        .by_name("OEBPS/chapter1.xhtml")
+        .expect("chapter1")
+        .read_to_string(&mut chapter1)
+        .expect("read chapter1");
+    assert!(
+        chapter1.contains("SecOneBody")
+            && chapter1.contains("SecTwoBody")
+            && chapter1.contains("Page 1 of 1"),
+        "epub continuous page mapping: {chapter1}"
+    );
+    let out_ofd = dir.join("out.ofd");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_ofd.to_str().expect("ofd"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_ofd).expect("read ofd");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open ofd");
+    assert!(
+        archive.by_name("Doc_0/Pages/Page_1/Content.xml").is_err(),
+        "continuous sections must share one OFD page"
+    );
+    let mut page0 = String::new();
+    archive
+        .by_name("Doc_0/Pages/Page_0/Content.xml")
+        .expect("page0")
+        .read_to_string(&mut page0)
+        .expect("read page0");
+    assert!(
+        page0.contains("SecOneBody")
+            && page0.contains("SecTwoBody")
+            && page0.contains("Page 1 of 1"),
+        "ofd continuous page mapping: {page0}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_odd_page_blank_page_to_non_pdf() {
+    use std::io::Read;
+    let dir =
+        std::env::temp_dir().join(format!("pagella-docx-blank-nonpdf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("odd.docx");
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>SecOneBody</w:t></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:headerReference w:type="even" r:id="rIdH2"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>SecTwoBody</w:t></w:r></w:p><w:sectPr><w:type w:val="oddPage"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/></Relationships>"#;
+    let header = |text: &str| {
+        format!(
+            r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#
+        )
+    };
+    let settings = r#"<?xml version="1.0"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:evenAndOddHeaders/></w:settings>"#;
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/settings.xml", settings.as_bytes()),
+        (
+            "word/header1.xml",
+            header("Default {{PAGE}} of {{NUMPAGES}}").as_bytes(),
+        ),
+        (
+            "word/header2.xml",
+            header("Even {{PAGE}} of {{NUMPAGES}}").as_bytes(),
+        ),
+    ]);
+    std::fs::write(&input, bytes).expect("write input");
+    let out_pptx = dir.join("out.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let mut slides = Vec::new();
+    for name in [
+        "ppt/slides/slide1.xml",
+        "ppt/slides/slide2.xml",
+        "ppt/slides/slide3.xml",
+    ] {
+        let mut slide = String::new();
+        archive
+            .by_name(name)
+            .unwrap_or_else(|_| panic!("missing {name}"))
+            .read_to_string(&mut slide)
+            .expect("read slide");
+        slides.push(slide);
+    }
+    assert!(
+        slides[0].contains("SecOneBody") && slides[0].contains("Default 1 of 3"),
+        "pptx slide1: {}",
+        slides[0]
+    );
+    assert!(
+        slides[1].contains("Even 2 of 3")
+            && !slides[1].contains("SecOneBody")
+            && !slides[1].contains("SecTwoBody"),
+        "pptx blank parity slide must carry even header only: {}",
+        slides[1]
+    );
+    assert!(
+        slides[2].contains("SecTwoBody") && slides[2].contains("Default 3 of 3"),
+        "pptx slide3: {}",
+        slides[2]
+    );
+    let out_epub = dir.join("out.epub");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_epub.to_str().expect("epub"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_epub).expect("read epub");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open epub");
+    let mut chapters = Vec::new();
+    for name in [
+        "OEBPS/chapter1.xhtml",
+        "OEBPS/chapter2.xhtml",
+        "OEBPS/chapter3.xhtml",
+    ] {
+        let mut chapter = String::new();
+        archive
+            .by_name(name)
+            .unwrap_or_else(|_| panic!("missing {name}"))
+            .read_to_string(&mut chapter)
+            .expect("read chapter");
+        chapters.push(chapter);
+    }
+    assert!(
+        chapters[0].contains("SecOneBody") && chapters[0].contains("Default 1 of 3"),
+        "epub chapter1: {}",
+        chapters[0]
+    );
+    assert!(
+        chapters[1].contains("Even 2 of 3")
+            && !chapters[1].contains("SecOneBody")
+            && !chapters[1].contains("SecTwoBody"),
+        "epub blank parity chapter: {}",
+        chapters[1]
+    );
+    assert!(
+        chapters[2].contains("SecTwoBody") && chapters[2].contains("Default 3 of 3"),
+        "epub chapter3: {}",
+        chapters[2]
+    );
+    let out_ofd = dir.join("out.ofd");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_ofd.to_str().expect("ofd"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_ofd).expect("read ofd");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open ofd");
+    let mut pages = Vec::new();
+    for name in [
+        "Doc_0/Pages/Page_0/Content.xml",
+        "Doc_0/Pages/Page_1/Content.xml",
+        "Doc_0/Pages/Page_2/Content.xml",
+    ] {
+        let mut page = String::new();
+        archive
+            .by_name(name)
+            .unwrap_or_else(|_| panic!("missing {name}"))
+            .read_to_string(&mut page)
+            .expect("read ofd page");
+        pages.push(page);
+    }
+    assert!(
+        pages[0].contains("SecOneBody") && pages[0].contains("Default 1 of 3"),
+        "ofd page0: {}",
+        pages[0]
+    );
+    assert!(
+        pages[1].contains("Even 2 of 3")
+            && !pages[1].contains("SecOneBody")
+            && !pages[1].contains("SecTwoBody"),
+        "ofd blank parity page: {}",
+        pages[1]
+    );
+    assert!(
+        pages[2].contains("SecTwoBody") && pages[2].contains("Default 3 of 3"),
+        "ofd page2: {}",
+        pages[2]
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

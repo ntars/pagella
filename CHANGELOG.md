@@ -87,6 +87,23 @@ Version rules for this repository:
   are renumbered per identifier (ARABIC/ROMAN/ALPHABET), IF conditions are
   re-evaluated, and DATE fields keep their cached display while recording a
   `docx_field_cached` loss (superseded by round 71 date evaluation).
+- DOCX section layout phase 5, nested fields and non-PDF page mapping
+  (round 72): `pagella_ir::docx_output_pages` computes the non-PDF output
+  page plan from `docx-sections` (continuous sections with compatible
+  geometry/layout share one output page, and `evenPage`/`oddPage` section
+  starts insert blank pages that use the previous section's page size and
+  header/footer parity rules). PPTX, EPUB and OFD now combine the source
+  IR pages of each output page and emit blank parity pages, so
+  `{{PAGE}}`/`{{NUMPAGES}}` match the rendered slide/chapter/OFD page count.
+  Body complex fields are parsed with a stack so nested fields fold their
+  display into the outer field and only the outer `{{FLD:...}}` token is
+  emitted. Text boxes use the nearest `wp:anchor` `positionH`/`positionV`
+  `posOffset` coordinates and exclude nested `txbxContent` text so nested
+  text boxes render once. `SEQ \s n` resets numbering at heading level via
+  `w:outlineLvl`/`Heading N`/`标题 N` styles, and DATE patterns support
+  `MMMM`/`MMM` month names and `AM/PM`/`A/P` markers. Non-PDF footnote and
+  endnote texts render with `[id]` prefixes and comments with
+  `[Comment id by author (date)]` metadata.
 - DOCX section layout phase 4 and non-PDF auxiliary content (round 71):
   continuous sections sharing a page now select and render each section's
   own header/footer (deduplicated), apply the second section's column
@@ -101,8 +118,9 @@ Version rules for this repository:
   auxiliary blocks and render the referenced note text at the bottom of the
   page/slide/chapter containing the reference, with page placeholders
   matching the rendered page count. SEQ supports `\r` restart, `\c`
-  repeat and `\h` hidden display (`\s` and unknown switches fall back to
-  cached text with a `docx_field_switch_ignored` loss); IF supports
+  repeat and `\h` hidden display (unknown switches fall back to cached text
+  with a `docx_field_switch_ignored` loss; `\s` heading resets arrive in
+  round 72); IF supports
   `AND`/`OR`/`NOT` and nested parentheses; DATE evaluates the current UTC
   date using its `\@` pattern (TOC/REF/HYPERLINK keep cached text with a
   `docx_field_cached` loss), and header/footer DATE/SEQ/IF fields are

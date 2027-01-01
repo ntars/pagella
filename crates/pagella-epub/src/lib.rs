@@ -1172,48 +1172,53 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
     use std::io::Write as _;
 
     let running = pagella_ir::docx_running_aux(document);
-    let total_pages = document.pages.len().max(1);
+    let output_pages = pagella_ir::docx_output_pages(document);
+    let total_pages = output_pages.len().max(1);
     let mut chapters = Vec::new();
-    for (index, page) in document.pages.iter().enumerate() {
+    for (index, output_page) in output_pages.iter().enumerate() {
+        let page_number = index + 1;
         let mut body = String::new();
         let header = running.headers.get(index).cloned().unwrap_or_default();
         if !header.trim().is_empty() {
             let text =
-                pagella_ir::render_text_placeholders_for_page(&header, index + 1, total_pages);
+                pagella_ir::render_text_placeholders_for_page(&header, page_number, total_pages);
             body.push_str("<p class=\"docx-header\">");
             body.push_str(&xml_escape(&text));
             body.push_str("</p>\n");
         }
-        for (block_index, block) in page.blocks.iter().enumerate() {
-            if running.skip_blocks.contains(&(index, block_index as u32)) {
-                continue;
+        for source_index in &output_page.sources {
+            let page = &document.pages[*source_index];
+            for (block_index, block) in page.blocks.iter().enumerate() {
+                if running
+                    .skip_blocks
+                    .contains(&(*source_index, block_index as u32))
+                {
+                    continue;
+                }
+                let text = match &block.kind {
+                    BlockKind::Text(text) => text.clone(),
+                    BlockKind::Table { .. } => block
+                        .lines
+                        .iter()
+                        .map(|line| line.text.clone())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => String::new(),
+                };
+                let text =
+                    pagella_ir::render_text_placeholders_for_page(&text, page_number, total_pages);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                body.push_str("<p>");
+                body.push_str(&xml_escape(&text));
+                body.push_str("</p>\n");
             }
-            let text = match &block.kind {
-                BlockKind::Text(text) => text.clone(),
-                BlockKind::Table { .. } => block
-                    .lines
-                    .iter()
-                    .map(|line| line.text.clone())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                _ => String::new(),
-            };
-            let text = pagella_ir::render_text_placeholders_for_page(
-                &text,
-                index + 1,
-                document.pages.len().max(1),
-            );
-            if text.trim().is_empty() {
-                continue;
-            }
-            body.push_str("<p>");
-            body.push_str(&xml_escape(&text));
-            body.push_str("</p>\n");
         }
         if let Some(notes) = running.notes.get(index) {
             for note in notes {
                 let text =
-                    pagella_ir::render_text_placeholders_for_page(note, index + 1, total_pages);
+                    pagella_ir::render_text_placeholders_for_page(note, page_number, total_pages);
                 if text.trim().is_empty() {
                     continue;
                 }
@@ -1225,16 +1230,16 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
         let footer = running.footers.get(index).cloned().unwrap_or_default();
         if !footer.trim().is_empty() {
             let text =
-                pagella_ir::render_text_placeholders_for_page(&footer, index + 1, total_pages);
+                pagella_ir::render_text_placeholders_for_page(&footer, page_number, total_pages);
             body.push_str("<p class=\"docx-footer\">");
             body.push_str(&xml_escape(&text));
             body.push_str("</p>\n");
         }
         let xhtml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><title>Chapter {n}</title></head><body>{body}</body></html>",
-            n = index + 1
+            n = page_number
         );
-        chapters.push((format!("chapter{}.xhtml", index + 1), xhtml));
+        chapters.push((format!("chapter{}.xhtml", page_number), xhtml));
     }
 
     let nav_items: String = chapters

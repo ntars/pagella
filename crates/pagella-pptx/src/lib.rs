@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Write};
 
 use pagella_ir::source::LossRecord;
-use pagella_ir::{Block, BlockKind, Document as IrDocument, Line, Page, Style, TextAlign};
+use pagella_ir::{Block, BlockKind, Document as IrDocument, Line, Style, TextAlign};
 
 /// Errors returned while writing a PPTX package.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -734,100 +734,104 @@ fn line_style(lines: &[Line], fallback: &Style) -> Style {
         .map_or_else(|| fallback.clone(), |line| line.style.clone())
 }
 
-#[expect(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn slide_xml(
-    page: &Page,
+    document: &IrDocument,
+    output_page: &pagella_ir::DocxOutputPage,
     image_rids: &HashMap<String, String>,
     page_number: usize,
     total_pages: usize,
-    page_index: usize,
+    output_index: usize,
     cell_styles: &HashMap<(usize, u32), XlsxCellStyles>,
     rich_text: &HashMap<(usize, u32), Vec<RichRunRow>>,
     running: &pagella_ir::DocxRunningAux,
 ) -> String {
     let mut shapes = String::new();
     let mut next_id = 2usize;
-    let blocks = &page.blocks;
-    let mut index = 0usize;
-    while index < blocks.len() {
-        if running.skip_blocks.contains(&(page_index, index as u32)) {
-            index += 1;
-            continue;
-        }
-        let block = &blocks[index];
-        let bbox = (
-            block.bbox.x,
-            block.bbox.y,
-            block.bbox.width,
-            block.bbox.height,
-        );
-        match &block.kind {
-            BlockKind::Text(text) => {
-                let style = line_style(&block.lines, &Style::default());
-                let align = style.text_align;
-                let content = if block.lines.is_empty() {
-                    text.clone()
-                } else {
-                    block
-                        .lines
-                        .iter()
-                        .map(|line| line.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                let content = pagella_ir::render_text_placeholders_for_page(
-                    &content,
-                    page_number,
-                    total_pages,
-                );
-                shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
-                next_id += 1;
+    for source_index in &output_page.sources {
+        let page = &document.pages[*source_index];
+        let blocks = &page.blocks;
+        let mut index = 0usize;
+        while index < blocks.len() {
+            if running.skip_blocks.contains(&(*source_index, index as u32)) {
                 index += 1;
+                continue;
             }
-            BlockKind::Formula(node) => {
-                let style = line_style(&block.lines, &Style::default());
-                shapes.push_str(&text_shape(
-                    next_id,
-                    &node.text,
-                    bbox,
-                    &style,
-                    style.text_align,
-                ));
-                next_id += 1;
-                index += 1;
-            }
-            BlockKind::Table {
-                rows,
-                columns,
-                row_spans,
-                ..
-            } => {
-                let (cells, consumed) =
-                    table_cell_texts(&blocks[index + 1..], *rows, *columns, row_spans);
-                let styles = cell_styles.get(&(page_index, index as u32));
-                let rich = rich_text
-                    .get(&(page_index, index as u32))
-                    .map(Vec::as_slice);
-                let frame = table_frame(
-                    next_id, *rows, *columns, bbox, row_spans, &cells, styles, rich,
-                );
-                if !frame.is_empty() {
-                    shapes.push_str(&frame);
+            let block = &blocks[index];
+            let bbox = (
+                block.bbox.x,
+                block.bbox.y,
+                block.bbox.width,
+                block.bbox.height,
+            );
+            match &block.kind {
+                BlockKind::Text(text) => {
+                    let style = line_style(&block.lines, &Style::default());
+                    let align = style.text_align;
+                    let content = if block.lines.is_empty() {
+                        text.clone()
+                    } else {
+                        block
+                            .lines
+                            .iter()
+                            .map(|line| line.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    let content = pagella_ir::render_text_placeholders_for_page(
+                        &content,
+                        page_number,
+                        total_pages,
+                    );
+                    shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
                     next_id += 1;
+                    index += 1;
                 }
-                index += 1 + consumed;
-            }
-            BlockKind::Image { resource, alt } => {
-                if let Some(resource) = resource
-                    && let Some(rid) = image_rids.get(&resource.name)
-                {
-                    shapes.push_str(&picture_shape(next_id, bbox, rid, alt.as_deref()));
+                BlockKind::Formula(node) => {
+                    let style = line_style(&block.lines, &Style::default());
+                    shapes.push_str(&text_shape(
+                        next_id,
+                        &node.text,
+                        bbox,
+                        &style,
+                        style.text_align,
+                    ));
                     next_id += 1;
+                    index += 1;
                 }
-                index += 1;
-            }
-            BlockKind::Unknown => {
-                index += 1;
+                BlockKind::Table {
+                    rows,
+                    columns,
+                    row_spans,
+                    ..
+                } => {
+                    let (cells, consumed) =
+                        table_cell_texts(&blocks[index + 1..], *rows, *columns, row_spans);
+                    let styles = cell_styles.get(&(*source_index, index as u32));
+                    let rich = rich_text
+                        .get(&(*source_index, index as u32))
+                        .map(Vec::as_slice);
+                    let frame = table_frame(
+                        next_id, *rows, *columns, bbox, row_spans, &cells, styles, rich,
+                    );
+                    if !frame.is_empty() {
+                        shapes.push_str(&frame);
+                        next_id += 1;
+                    }
+                    index += 1 + consumed;
+                }
+                BlockKind::Image { resource, alt } => {
+                    if let Some(resource) = resource
+                        && let Some(rid) = image_rids.get(&resource.name)
+                    {
+                        shapes.push_str(&picture_shape(next_id, bbox, rid, alt.as_deref()));
+                        next_id += 1;
+                    }
+                    index += 1;
+                }
+                BlockKind::Unknown => {
+                    index += 1;
+                }
             }
         }
     }
@@ -835,7 +839,7 @@ fn slide_xml(
         (
             running
                 .headers
-                .get(page_index)
+                .get(output_index)
                 .map(String::as_str)
                 .unwrap_or(""),
             true,
@@ -843,7 +847,7 @@ fn slide_xml(
         (
             running
                 .footers
-                .get(page_index)
+                .get(output_index)
                 .map(String::as_str)
                 .unwrap_or(""),
             false,
@@ -860,9 +864,9 @@ fn slide_xml(
         let y = if top {
             16.0
         } else {
-            (page.height - 32.0).max(0.0)
+            (output_page.height - 32.0).max(0.0)
         };
-        let bbox = (36.0, y, (page.width - 72.0).max(40.0), 16.0);
+        let bbox = (36.0, y, (output_page.width - 72.0).max(40.0), 16.0);
         shapes.push_str(&text_shape(
             next_id,
             &content,
@@ -872,8 +876,8 @@ fn slide_xml(
         ));
         next_id += 1;
     }
-    if let Some(notes) = running.notes.get(page_index) {
-        let mut y = (page.height - 52.0).max(0.0);
+    if let Some(notes) = running.notes.get(output_index) {
+        let mut y = (output_page.height - 52.0).max(0.0);
         for note in notes {
             let content =
                 pagella_ir::render_text_placeholders_for_page(note, page_number, total_pages);
@@ -884,7 +888,7 @@ fn slide_xml(
                 font_size: 9.0,
                 ..Style::default()
             };
-            let bbox = (36.0, y, (page.width - 72.0).max(40.0), 14.0);
+            let bbox = (36.0, y, (output_page.width - 72.0).max(40.0), 14.0);
             shapes.push_str(&text_shape(
                 next_id,
                 &content,
@@ -896,8 +900,8 @@ fn slide_xml(
             y = (y - 12.0).max(0.0);
         }
     }
-    let width = emu(page.width.max(1.0));
-    let height = emu(page.height.max(1.0));
+    let width = emu(output_page.width.max(1.0));
+    let height = emu(output_page.height.max(1.0));
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{width}\" cy=\"{height}\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{width}\" cy=\"{height}\"/></a:xfrm></p:grpSpPr>{shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"
     )
@@ -963,8 +967,8 @@ pub fn ir_to_pptx_with_images(
         }
     }
     let running = pagella_ir::docx_running_aux(document);
-    let pages: Vec<&Page> = document.pages.iter().collect();
-    let slides = pages.len().max(1);
+    let output_pages = pagella_ir::docx_output_pages(document);
+    let slides = output_pages.len().max(1);
     let mut content_types = String::from(CONTENT_TYPES_HEADER);
     for index in 1..=slides {
         content_types.push_str(&format!(
@@ -978,7 +982,7 @@ pub fn ir_to_pptx_with_images(
     }
     content_types.push_str("</Types>");
 
-    let (width, height) = pages
+    let (width, height) = output_pages
         .first()
         .map_or((595.0, 842.0), |page| (page.width, page.height));
     let mut presentation = String::from(
@@ -1039,31 +1043,35 @@ pub fn ir_to_pptx_with_images(
         write_part("ppt/theme/theme1.xml", THEME.as_bytes())?;
         let cell_styles = xlsx_cell_styles(document);
         let rich_text = xlsx_rich_text(document);
-        for (index, page) in pages.iter().enumerate() {
+        for (index, output_page) in output_pages.iter().enumerate() {
             let number = index + 1;
             let mut slide_rids: HashMap<String, String> = HashMap::new();
             let mut slide_rels: Vec<(String, String)> = Vec::new();
-            for block in &page.blocks {
-                if let BlockKind::Image {
-                    resource: Some(resource),
-                    ..
-                } = &block.kind
-                    && let Some((image_index, _, relative)) = resource_media.get(&resource.name)
-                {
-                    let rid = format!("rIdImg{image_index}");
-                    slide_rids.insert(resource.name.clone(), rid.clone());
-                    if !slide_rels.iter().any(|(existing, _)| existing == &rid) {
-                        slide_rels.push((rid, relative.clone()));
+            for source_index in &output_page.sources {
+                let page = &document.pages[*source_index];
+                for block in &page.blocks {
+                    if let BlockKind::Image {
+                        resource: Some(resource),
+                        ..
+                    } = &block.kind
+                        && let Some((image_index, _, relative)) = resource_media.get(&resource.name)
+                    {
+                        let rid = format!("rIdImg{image_index}");
+                        slide_rids.insert(resource.name.clone(), rid.clone());
+                        if !slide_rels.iter().any(|(existing, _)| existing == &rid) {
+                            slide_rels.push((rid, relative.clone()));
+                        }
                     }
                 }
             }
             write_part(
                 &format!("ppt/slides/slide{number}.xml"),
                 slide_xml(
-                    page,
+                    document,
+                    output_page,
                     &slide_rids,
                     number,
-                    pages.len().max(1),
+                    output_pages.len().max(1),
                     index,
                     &cell_styles,
                     &rich_text,
@@ -1083,32 +1091,6 @@ pub fn ir_to_pptx_with_images(
             write_part(
                 &format!("ppt/slides/_rels/slide{number}.xml.rels"),
                 rels.as_bytes(),
-            )?;
-        }
-        if pages.is_empty() {
-            let empty = Page {
-                width,
-                height,
-                blocks: Vec::new(),
-                reading_order: Vec::new(),
-            };
-            write_part(
-                "ppt/slides/slide1.xml",
-                slide_xml(
-                    &empty,
-                    &HashMap::new(),
-                    1,
-                    1,
-                    0,
-                    &HashMap::new(),
-                    &HashMap::new(),
-                    &running,
-                )
-                .as_bytes(),
-            )?;
-            write_part(
-                "ppt/slides/_rels/slide1.xml.rels",
-                b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/></Relationships>",
             )?;
         }
         for (part, data) in &media {
