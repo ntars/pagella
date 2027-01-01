@@ -19,6 +19,19 @@ Version rules for this repository:
 
 ### Added
 
+- DOCX multi-section layout phase 2 (round 62): `docx_to_ir` now emits
+  `w:tbl` tables (including nested tables) and paragraph drawings in body
+  order, so each section's tables and images stay on that section's IR page;
+  PDF layout consumes `docx-sections` `cols` (`w:num`/`w:space`) for
+  equal-width multi-column layout (1–4 columns), applies per-section
+  `pg_mar` margins plus header/footer distances, renders running headers and
+  footers per page by section type (`default`/`first`/`even`, skipping the
+  auxiliary blocks from normal flow), and places referenced footnote,
+  endnote, and comment text at the bottom of the referencing page.
+  `pagella_ir::render_text_placeholders_for_page` expands
+  `{{PAGE}}`/`{{NUMPAGES}}` in PPTX/EPUB/OFD output, and SEQ/DATE/IF fields
+  are recognized as `{{FLD:...}}` tokens and round-trip through
+  `w:fldSimple`.
 - XLSX formula phase 2 (round 61): the formula engine now parses scientific
   notation (`1E3`, `1.5E-2`), cross-sheet references and ranges
   (`Sheet2!A1`, `'Sheet name'!A1`, `Sheet2!A1:A3`) with workbook-wide sheet

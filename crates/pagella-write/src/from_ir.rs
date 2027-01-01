@@ -1,6 +1,6 @@
 //! Minimal IR-to-PDF writer using standard Helvetica text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use pagella_ir::{BlockKind, Document as IrDocument, FormulaSource, Line, Rect, Style, TextAlign};
@@ -19,6 +19,28 @@ struct LayoutPage {
     lines: Vec<Line>,
     images: Vec<LayoutImage>,
     formulas: Vec<FormulaDrawOp>,
+    source_page: usize,
+    first_in_section: bool,
+    note_refs: Vec<(String, String)>,
+}
+
+impl LayoutPage {
+    fn new(width: f64, height: f64, source_page: usize, first_in_section: bool) -> Self {
+        Self {
+            width,
+            height,
+            lines: Vec::new(),
+            images: Vec::new(),
+            formulas: Vec::new(),
+            source_page,
+            first_in_section,
+            note_refs: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.images.is_empty() && self.formulas.is_empty()
+    }
 }
 
 struct LayoutImage {
@@ -505,7 +527,52 @@ impl Default for PageMargins {
     }
 }
 
-fn page_margins(document: &IrDocument) -> Vec<PageMargins> {
+#[derive(Clone)]
+struct SectionLayout {
+    margins: PageMargins,
+    columns: usize,
+    column_space: f64,
+    header_distance: f64,
+    footer_distance: f64,
+    headers: Vec<(String, String)>,
+    footers: Vec<(String, String)>,
+}
+
+impl Default for SectionLayout {
+    fn default() -> Self {
+        Self {
+            margins: PageMargins::default(),
+            columns: 1,
+            column_space: 36.0,
+            header_distance: 36.0,
+            footer_distance: 36.0,
+            headers: Vec::new(),
+            footers: Vec::new(),
+        }
+    }
+}
+
+fn parse_attribute_pairs(value: Option<&serde_json::Value>) -> Vec<(String, String)> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for item in items {
+        let Some(pair) = item.as_array() else {
+            continue;
+        };
+        let Some(name) = pair.first().and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(value) = pair.get(1).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        pairs.push((name.to_owned(), value.to_owned()));
+    }
+    pairs
+}
+
+fn parse_section_layouts(document: &IrDocument) -> Vec<SectionLayout> {
     let Some(annotation) = document
         .annotations
         .iter()
@@ -522,89 +589,291 @@ fn page_margins(document: &IrDocument) -> Vec<PageMargins> {
     sections
         .iter()
         .map(|section| {
-            let mut margins = PageMargins::default();
-            if let Some(attributes) = section.get("pg_mar").and_then(serde_json::Value::as_array) {
-                for attribute in attributes {
-                    let Some(pair) = attribute.as_array() else {
-                        continue;
-                    };
-                    let key = pair
-                        .first()
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("");
-                    let key = key.strip_prefix("w:").unwrap_or(key);
-                    let value = pair
-                        .get(1)
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(|value| value.parse::<f64>().ok())
-                        .unwrap_or(0.0)
-                        / 20.0;
-                    if !(value.is_finite() && value > 0.0) {
-                        continue;
-                    }
-                    match key {
-                        "top" => margins.top = value,
-                        "right" => margins.right = value,
-                        "bottom" => margins.bottom = value,
-                        "left" => margins.left = value,
-                        _ => {}
-                    }
+            let mut layout = SectionLayout::default();
+            for (key, raw) in parse_attribute_pairs(section.get("pg_mar")) {
+                let key = key.strip_prefix("w:").unwrap_or(&key).to_owned();
+                let points = raw.parse::<f64>().map(|value| value / 20.0).unwrap_or(0.0);
+                if !(points.is_finite() && points > 0.0) {
+                    continue;
+                }
+                match key.as_str() {
+                    "top" => layout.margins.top = points,
+                    "right" => layout.margins.right = points,
+                    "bottom" => layout.margins.bottom = points,
+                    "left" => layout.margins.left = points,
+                    "header" => layout.header_distance = points,
+                    "footer" => layout.footer_distance = points,
+                    _ => {}
                 }
             }
-            margins
+            for (key, raw) in parse_attribute_pairs(section.get("cols")) {
+                let key = key.strip_prefix("w:").unwrap_or(&key).to_owned();
+                match key.as_str() {
+                    "num" => {
+                        if let Ok(value) = raw.parse::<usize>() {
+                            layout.columns = value.clamp(1, 4);
+                        }
+                    }
+                    "space" => {
+                        if let Ok(value) = raw.parse::<f64>()
+                            && value.is_finite()
+                            && value > 0.0
+                        {
+                            layout.column_space = value / 20.0;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            layout.headers = parse_attribute_pairs(section.get("headers"));
+            layout.footers = parse_attribute_pairs(section.get("footers"));
+            layout
         })
         .collect()
 }
 
+fn collect_note_refs(text: &str, refs: &mut Vec<(String, String)>) {
+    let mut rest = text;
+    loop {
+        let candidates = [("{{FN:", "FN"), ("{{EN:", "EN"), ("{{CM:", "CM")];
+        let mut next: Option<(usize, &str, &str)> = None;
+        for (prefix, kind) in candidates {
+            if let Some(position) = rest.find(prefix)
+                && next.is_none_or(|(best, _, _)| position < best)
+            {
+                next = Some((position, prefix, kind));
+            }
+        }
+        let Some((position, prefix, kind)) = next else {
+            break;
+        };
+        let after = &rest[position + prefix.len()..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let id = after[..end].trim();
+        if !id.is_empty() {
+            let entry = (kind.to_owned(), id.to_owned());
+            if !refs.contains(&entry) {
+                refs.push(entry);
+            }
+        }
+        rest = &after[end + 2..];
+    }
+}
+
+struct DocxAux {
+    paragraphs: HashMap<String, Vec<String>>,
+    notes: HashMap<(String, String), String>,
+    skip_blocks: HashSet<(usize, u32)>,
+}
+
+fn note_kind_for_part(part: &str) -> Option<&'static str> {
+    if part.ends_with("footnotes.xml") {
+        Some("FN")
+    } else if part.ends_with("endnotes.xml") {
+        Some("EN")
+    } else if part.ends_with("comments.xml") {
+        Some("CM")
+    } else {
+        None
+    }
+}
+
+fn is_header_footer_part(part: &str) -> bool {
+    let file = part.rsplit('/').next().unwrap_or(part);
+    file.starts_with("header") || file.starts_with("footer")
+}
+
+impl DocxAux {
+    fn collect(document: &IrDocument, layouts: &[SectionLayout]) -> Self {
+        let mut paragraphs: HashMap<String, Vec<String>> = HashMap::new();
+        let mut notes: HashMap<(String, String), String> = HashMap::new();
+        let mut referenced_parts: HashSet<String> = HashSet::new();
+        for layout in layouts {
+            for (_, part) in layout.headers.iter().chain(layout.footers.iter()) {
+                referenced_parts.insert(part.clone());
+            }
+        }
+        let mut referenced_notes: Vec<(String, String)> = Vec::new();
+        for page in &document.pages {
+            for block in &page.blocks {
+                let mut texts: Vec<&str> =
+                    block.lines.iter().map(|line| line.text.as_str()).collect();
+                if let BlockKind::Text(text) = &block.kind {
+                    texts.push(text.as_str());
+                }
+                for text in texts {
+                    collect_note_refs(text, &mut referenced_notes);
+                }
+            }
+        }
+        let mut skip_blocks: HashSet<(usize, u32)> = HashSet::new();
+        for annotation in &document.annotations {
+            let Some(alt) = annotation.alt.as_deref() else {
+                continue;
+            };
+            let Some(part) = alt.strip_prefix("docx-aux:") else {
+                continue;
+            };
+            paragraphs
+                .entry(part.to_owned())
+                .or_default()
+                .push(annotation.contents.clone());
+            let info_alt = format!("docx-aux-info:{part}");
+            let info = document.annotations.iter().find(|candidate| {
+                candidate.alt.as_deref() == Some(info_alt.as_str())
+                    && candidate.page == annotation.page
+                    && candidate.block == annotation.block
+            });
+            let id = info.and_then(|info| {
+                serde_json::from_str::<serde_json::Value>(&info.contents)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+            });
+            if let Some(kind) = note_kind_for_part(part) {
+                if let Some(id) = id.clone() {
+                    let entry = notes.entry((kind.to_owned(), id.clone())).or_default();
+                    if !entry.is_empty() {
+                        entry.push(' ');
+                    }
+                    entry.push_str(&annotation.contents);
+                }
+                let referenced = id
+                    .as_ref()
+                    .is_some_and(|id| referenced_notes.contains(&(kind.to_owned(), id.clone())));
+                if referenced && let Some(block) = annotation.block {
+                    skip_blocks.insert((annotation.page, block));
+                }
+            } else if is_header_footer_part(part)
+                && referenced_parts.contains(part)
+                && let Some(block) = annotation.block
+            {
+                skip_blocks.insert((annotation.page, block));
+            }
+        }
+        Self {
+            paragraphs,
+            notes,
+            skip_blocks,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn advance_column_or_page(
+    pages: &mut Vec<LayoutPage>,
+    current: &mut LayoutPage,
+    column: &mut usize,
+    cursor_y: &mut f64,
+    columns: usize,
+    width: f64,
+    height: f64,
+    source_page: usize,
+    margin: &PageMargins,
+) {
+    if *column + 1 < columns {
+        *column += 1;
+        *cursor_y = margin.top;
+        return;
+    }
+    let next = LayoutPage::new(width, height, source_page, false);
+    let finished = std::mem::replace(current, next);
+    pages.push(finished);
+    *column = 0;
+    *cursor_y = margin.top;
+}
+
+fn select_header_footer(
+    references: &[(String, String)],
+    first_in_section: bool,
+    page_number: usize,
+) -> Option<&str> {
+    let find = |kind: &str| {
+        references
+            .iter()
+            .find(|(reference_type, _)| reference_type.eq_ignore_ascii_case(kind))
+            .map(|(_, part)| part.as_str())
+    };
+    if first_in_section && let Some(part) = find("first") {
+        return Some(part);
+    }
+    if page_number % 2 == 0
+        && let Some(part) = find("even")
+    {
+        return Some(part);
+    }
+    find("default")
+}
+
 fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -> Vec<LayoutPage> {
+    let layouts = parse_section_layouts(document);
+    let aux = DocxAux::collect(document, &layouts);
     let mut pages = Vec::new();
-    let margins = page_margins(document);
     for (page_index, source_page) in document.pages.iter().enumerate() {
+        let layout = layouts.get(page_index).cloned().unwrap_or_default();
         let width = sanitize_dimension(source_page.width, 595.0);
         let height = sanitize_dimension(source_page.height, 842.0);
-        let margin = margins.get(page_index).copied().unwrap_or_default();
+        let margin = layout.margins;
         let max_width = (width - margin.left - margin.right).max(40.0);
-        let mut current = LayoutPage {
-            width,
-            height,
-            lines: Vec::new(),
-            images: Vec::new(),
-            formulas: Vec::new(),
+        let columns = layout.columns.max(1);
+        let column_space = if columns > 1 {
+            layout.column_space.max(0.0)
+        } else {
+            0.0
         };
+        let column_width = if columns > 1 {
+            ((max_width - column_space * (columns as f64 - 1.0)) / columns as f64).max(20.0)
+        } else {
+            max_width
+        };
+        let mut column = 0usize;
         let mut cursor_y = margin.top;
-        for block in &source_page.blocks {
+        let mut current = LayoutPage::new(width, height, page_index, true);
+        for (block_index, block) in source_page.blocks.iter().enumerate() {
+            if aux.skip_blocks.contains(&(page_index, block_index as u32)) {
+                continue;
+            }
+            if block.lines.is_empty()
+                && let BlockKind::Text(text) = &block.kind
+            {
+                collect_note_refs(text, &mut current.note_refs);
+            }
             if let BlockKind::Image {
                 resource: Some(resource),
                 ..
             } = &block.kind
+                && let Some(index) = image_indices.get(&resource.name)
             {
-                if let Some(index) = image_indices.get(&resource.name) {
-                    let image_width = sanitize_dimension(block.bbox.width, 120.0).min(max_width);
-                    let image_height = sanitize_dimension(block.bbox.height, 80.0);
-                    if cursor_y + image_height > height - margin.bottom
-                        && (!current.lines.is_empty()
-                            || !current.images.is_empty()
-                            || !current.formulas.is_empty())
-                    {
-                        pages.push(current);
-                        current = LayoutPage {
-                            width,
-                            height,
-                            lines: Vec::new(),
-                            images: Vec::new(),
-                            formulas: Vec::new(),
-                        };
-                        cursor_y = margin.top;
-                    }
-                    current.images.push(LayoutImage {
-                        index: *index,
-                        x: margin.left,
-                        y: cursor_y,
-                        width: image_width,
-                        height: image_height,
-                    });
-                    cursor_y += image_height + 12.0;
+                let image_width = sanitize_dimension(block.bbox.width, 120.0).min(column_width);
+                let image_height = sanitize_dimension(block.bbox.height, 80.0);
+                if cursor_y + image_height > height - margin.bottom && !current.is_empty() {
+                    advance_column_or_page(
+                        &mut pages,
+                        &mut current,
+                        &mut column,
+                        &mut cursor_y,
+                        columns,
+                        width,
+                        height,
+                        page_index,
+                        &margin,
+                    );
                 }
+                let x = margin.left + column as f64 * (column_width + column_space);
+                current.images.push(LayoutImage {
+                    index: *index,
+                    x,
+                    y: cursor_y,
+                    width: image_width,
+                    height: image_height,
+                });
+                cursor_y += image_height + 12.0;
             }
             if let BlockKind::Formula(formula) = &block.kind {
                 let parsed = if formula.source == FormulaSource::Omml {
@@ -617,34 +886,34 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 let font_size = 12.0;
                 let layout = layout_math(&parsed, margin.left, 0.0, font_size);
                 let total_height = layout.height + layout.depth;
-                if cursor_y + total_height > height - margin.bottom
-                    && (!current.lines.is_empty()
-                        || !current.images.is_empty()
-                        || !current.formulas.is_empty())
-                {
-                    pages.push(current);
-                    current = LayoutPage {
+                if cursor_y + total_height > height - margin.bottom && !current.is_empty() {
+                    advance_column_or_page(
+                        &mut pages,
+                        &mut current,
+                        &mut column,
+                        &mut cursor_y,
+                        columns,
                         width,
                         height,
-                        lines: Vec::new(),
-                        images: Vec::new(),
-                        formulas: Vec::new(),
-                    };
-                    cursor_y = margin.top;
+                        page_index,
+                        &margin,
+                    );
                 }
+                let x = margin.left + column as f64 * (column_width + column_space);
                 let baseline = cursor_y + layout.height.max(font_size * 0.8);
-                let placed = layout_math(&parsed, margin.left, baseline, font_size);
+                let placed = layout_math(&parsed, x, baseline, font_size);
                 current.formulas.extend(placed.ops);
                 cursor_y += total_height + 12.0;
             }
             for source_line in &block.lines {
+                collect_note_refs(&source_line.text, &mut current.note_refs);
                 let cleaned = pagella_ir::render_text_placeholders(source_line.text.trim());
                 let text = cleaned.trim();
                 if text.is_empty() {
                     continue;
                 }
                 let style = source_line.style.clone();
-                let wrapped = wrap_text(text, &style, max_width);
+                let wrapped = wrap_text(text, &style, column_width);
                 let font_size = sanitize_dimension(style.font_size, 12.0);
                 let line_height = if style.line_height.is_finite() && style.line_height > 0.0 {
                     style.line_height
@@ -657,15 +926,17 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                         .map(|metrics| metrics.line_height.max(base_step))
                         .unwrap_or(base_step);
                     if cursor_y + step > height - margin.bottom && !current.lines.is_empty() {
-                        pages.push(current);
-                        current = LayoutPage {
+                        advance_column_or_page(
+                            &mut pages,
+                            &mut current,
+                            &mut column,
+                            &mut cursor_y,
+                            columns,
                             width,
                             height,
-                            lines: Vec::new(),
-                            images: Vec::new(),
-                            formulas: Vec::new(),
-                        };
-                        cursor_y = margin.top;
+                            page_index,
+                            &margin,
+                        );
                     }
                     let first_indent = if index == 0 {
                         if style.text_indent.is_finite() {
@@ -677,15 +948,16 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                         0.0
                     };
                     let visible_width = text_width(wrapped_text, font_size);
-                    let usable = (max_width - first_indent).max(0.0);
+                    let usable = (column_width - first_indent).max(0.0);
+                    let column_x = margin.left + column as f64 * (column_width + column_space);
                     let x = match style.text_align {
                         TextAlign::Center => {
-                            margin.left + first_indent + (usable - visible_width).max(0.0) / 2.0
+                            column_x + first_indent + (usable - visible_width).max(0.0) / 2.0
                         }
                         TextAlign::Right => {
-                            margin.left + first_indent + (usable - visible_width).max(0.0)
+                            column_x + first_indent + (usable - visible_width).max(0.0)
                         }
-                        TextAlign::Left | TextAlign::Justify => margin.left + first_indent,
+                        TextAlign::Left | TextAlign::Justify => column_x + first_indent,
                     };
                     current.lines.push(build_layout_line(
                         wrapped_text,
@@ -698,15 +970,85 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 }
             }
         }
-        if !current.lines.is_empty()
-            || !current.images.is_empty()
-            || !current.formulas.is_empty()
-            || pages.is_empty()
-        {
+        if !current.is_empty() || pages.is_empty() {
             pages.push(current);
         }
     }
     let total_pages = pages.len();
+    for (index, page) in pages.iter_mut().enumerate() {
+        let page_number = index + 1;
+        let source_page = page.source_page;
+        let layout = layouts.get(source_page).cloned().unwrap_or_default();
+        let first_in_section = page.first_in_section;
+        let header_part = select_header_footer(&layout.headers, first_in_section, page_number);
+        let footer_part = select_header_footer(&layout.footers, first_in_section, page_number);
+        let mut extra_lines: Vec<Line> = Vec::new();
+        if let Some(part) = header_part
+            && let Some(paragraphs) = aux.paragraphs.get(part)
+        {
+            let text = paragraphs.join(" ");
+            if !text.trim().is_empty() {
+                let style = Style {
+                    font_size: 10.0,
+                    ..Style::default()
+                };
+                let y = layout.header_distance.max(6.0);
+                let width = text_width(&text, 10.0);
+                extra_lines.push(Line {
+                    bbox: Rect::new(layout.margins.left, y, width, 10.0),
+                    baseline: y + 8.0,
+                    glyphs: Vec::new(),
+                    text,
+                    style,
+                });
+            }
+        }
+        if let Some(part) = footer_part
+            && let Some(paragraphs) = aux.paragraphs.get(part)
+        {
+            let text = paragraphs.join(" ");
+            if !text.trim().is_empty() {
+                let style = Style {
+                    font_size: 10.0,
+                    ..Style::default()
+                };
+                let y = (page.height - layout.footer_distance - 10.0).max(0.0);
+                let width = text_width(&text, 10.0);
+                extra_lines.push(Line {
+                    bbox: Rect::new(layout.margins.left, y, width, 10.0),
+                    baseline: y + 8.0,
+                    glyphs: Vec::new(),
+                    text,
+                    style,
+                });
+            }
+        }
+        let refs = page.note_refs.clone();
+        let mut note_texts: Vec<String> = Vec::new();
+        for (kind, id) in refs {
+            if let Some(text) = aux.notes.get(&(kind, id)) {
+                note_texts.push(text.clone());
+            }
+        }
+        let count = note_texts.len();
+        for (offset, text) in note_texts.into_iter().enumerate() {
+            let style = Style {
+                font_size: 9.0,
+                ..Style::default()
+            };
+            let y = (page.height - layout.margins.bottom - (count - offset) as f64 * 12.0 - 2.0)
+                .max(layout.margins.top);
+            let width = text_width(&text, 9.0);
+            extra_lines.push(Line {
+                bbox: Rect::new(layout.margins.left, y, width, 9.0),
+                baseline: y + 7.0,
+                glyphs: Vec::new(),
+                text,
+                style,
+            });
+        }
+        page.lines.extend(extra_lines);
+    }
     for (index, page) in pages.iter_mut().enumerate() {
         for line in &mut page.lines {
             if line.text.contains("{{PAGE}}") || line.text.contains("{{NUMPAGES}}") {
@@ -1415,7 +1757,9 @@ fn escape_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pagella_ir::{Block, BlockKind, Color, Glyph, Line, Page, Point, Rect, Style};
+    use pagella_ir::{
+        Annotation, AnnotationKind, Block, BlockKind, Color, Glyph, Line, Page, Point, Rect, Style,
+    };
 
     fn sample_document() -> IrDocument {
         let style = Style {
@@ -1953,5 +2297,169 @@ mod tests {
         images.insert("pic".to_owned(), vec![0, 1, 2]);
         let result = ir_to_pdf_with_font_and_images(&sample_document(), b"not a font", &images);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn lays_out_columns_running_headers_and_footnotes() {
+        let text_block = |text: &str| Block {
+            bbox: Rect::new(72.0, 80.0, 400.0, 12.0),
+            kind: BlockKind::Text(text.to_owned()),
+            lines: vec![Line {
+                bbox: Rect::new(72.0, 80.0, 400.0, 12.0),
+                baseline: 90.0,
+                glyphs: Vec::new(),
+                text: text.to_owned(),
+                style: Style::default(),
+            }],
+            reading_order: 0,
+        };
+        let mut blocks = vec![text_block("Ref {{FN:1}}")];
+        for index in 0..70 {
+            blocks.push(text_block(&format!("ColumnLine{index:02}")));
+        }
+        let header_block = blocks.len() as u32;
+        blocks.push(text_block("Head {{PAGE}}/{{NUMPAGES}}"));
+        let footer_block = blocks.len() as u32;
+        blocks.push(text_block("Foot {{PAGE}}"));
+        let footnote_block = blocks.len() as u32;
+        blocks.push(text_block("FootnoteBody"));
+        let sections = serde_json::json!([{
+            "pg_mar": [
+                ["w:top", "1000"],
+                ["w:right", "1000"],
+                ["w:bottom", "1000"],
+                ["w:left", "1000"],
+                ["w:header", "600"],
+                ["w:footer", "600"]
+            ],
+            "cols": [["w:num", "2"], ["w:space", "720"]],
+            "headers": [["default", "word/header1.xml"]],
+            "footers": [["default", "word/footer1.xml"]]
+        }])
+        .to_string();
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: vec![
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: sections,
+                    alt: Some("docx-sections".to_owned()),
+                    block: None,
+                    resource: None,
+                },
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: "Head {{PAGE}}/{{NUMPAGES}}".to_owned(),
+                    alt: Some("docx-aux:word/header1.xml".to_owned()),
+                    block: Some(header_block),
+                    resource: None,
+                },
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: "Foot {{PAGE}}".to_owned(),
+                    alt: Some("docx-aux:word/footer1.xml".to_owned()),
+                    block: Some(footer_block),
+                    resource: None,
+                },
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: "FootnoteBody".to_owned(),
+                    alt: Some("docx-aux:word/footnotes.xml".to_owned()),
+                    block: Some(footnote_block),
+                    resource: None,
+                },
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: "{\"id\":\"1\"}".to_owned(),
+                    alt: Some("docx-aux-info:word/footnotes.xml".to_owned()),
+                    block: Some(footnote_block),
+                    resource: None,
+                },
+            ],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let pages = layout_pages(&document, &HashMap::new());
+        assert_eq!(pages.len(), 1, "70 lines fit into two columns on one page");
+        let first = &pages[0];
+        let texts: Vec<&str> = first.lines.iter().map(|line| line.text.as_str()).collect();
+        assert!(
+            texts.contains(&"Head 1/1"),
+            "running header missing: {texts:?}"
+        );
+        assert!(
+            texts.contains(&"Foot 1"),
+            "running footer missing: {texts:?}"
+        );
+        assert!(
+            texts.contains(&"FootnoteBody"),
+            "footnote text missing: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|text| text.contains("{{PAGE}}")
+                || text.contains("{{NUMPAGES}}")
+                || text.contains("{{FN:")),
+            "placeholders leaked: {texts:?}"
+        );
+        assert_eq!(
+            texts.iter().filter(|text| text.contains("Head ")).count(),
+            1,
+            "header aux block duplicated in flow: {texts:?}"
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.starts_with("Foot "))
+                .count(),
+            1,
+            "footer aux block duplicated in flow: {texts:?}"
+        );
+        let column_left = first
+            .lines
+            .iter()
+            .filter(|line| line.text.starts_with("ColumnLine"))
+            .filter(|line| line.bbox.x < 300.0)
+            .count();
+        let column_right = first
+            .lines
+            .iter()
+            .filter(|line| line.text.starts_with("ColumnLine"))
+            .filter(|line| line.bbox.x > 300.0)
+            .count();
+        assert!(
+            column_left > 0 && column_right > 0,
+            "two columns expected: left={column_left} right={column_right} lines={:?}",
+            first
+                .lines
+                .iter()
+                .map(|line| (line.text.clone(), line.bbox.x, line.bbox.y))
+                .collect::<Vec<_>>()
+        );
+        let footnote_line = first
+            .lines
+            .iter()
+            .find(|line| line.text == "FootnoteBody")
+            .expect("footnote line");
+        assert!(
+            footnote_line.bbox.y > 700.0,
+            "footnote must be at page bottom: {}",
+            footnote_line.bbox.y
+        );
     }
 }

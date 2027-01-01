@@ -5200,13 +5200,18 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
         "Figure1",
         "Example",
         "Section1",
-        &format!("Page{total_pages}of{total_pages}"),
+        &format!("Page1of{total_pages}"),
     ] {
         assert!(
             plain.contains(needle),
             "missing {needle} in pdf text: {plain}"
         );
     }
+    assert_eq!(
+        plain.matches("DefaultHeader").count(),
+        1,
+        "running header must appear once per section page, not duplicated in flow: {plain}"
+    );
     for literal in [
         "{{FN:",
         "{{EN:",
@@ -5515,5 +5520,400 @@ fn convert_xlsx_cross_sheet_wildcard_and_date_formulas() {
     for needle in ["6", "21", "1001", "46387", "2026", "155", "mid"] {
         assert!(plain.contains(needle), "pdf text missing {needle}: {plain}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_sections_place_table_image_and_columns() {
+    use std::io::Write as _;
+    const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let dir = std::env::temp_dir().join(format!("pagella-docx-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("sections.docx");
+    let mut columns = String::new();
+    for index in 0..50 {
+        columns.push_str(&format!(
+            "<w:p><w:r><w:t>ColumnFlow {index:02}</w:t></w:r></w:p>"
+        ));
+    }
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = format!(
+        r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body><w:p><w:r><w:t>SectionOneBody</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>CellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Pic" descr="Tiny"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p>{columns}<w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>"#
+    );
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#;
+    let header = |text: &str| {
+        format!(
+            r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#
+        )
+    };
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in [
+            ("[Content_Types].xml", content_types.as_bytes()),
+            ("_rels/.rels", root_rels.as_bytes()),
+            ("word/document.xml", document.as_bytes()),
+            ("word/_rels/document.xml.rels", rels.as_bytes()),
+            (
+                "word/header1.xml",
+                header("Default Header Page {{PAGE}} of {{NUMPAGES}}").as_bytes(),
+            ),
+            ("word/header2.xml", header("First Header").as_bytes()),
+        ] {
+            zip.start_file(name, options).expect("part");
+            zip.write_all(content).expect("write part");
+        }
+        zip.start_file("word/media/pic.png", options)
+            .expect("media");
+        zip.write_all(TINY_PNG).expect("write media");
+    }
+    std::fs::write(&input, buf).expect("write input");
+    let pdf = dir.join("sections.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf_bytes = std::fs::read(&pdf).expect("read pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_text.contains("/Subtype /Image"), "image missing");
+    let mut boxes: Vec<(f64, f64)> = Vec::new();
+    let mut rest = pdf_text.as_ref();
+    while let Some(pos) = rest.find("/MediaBox [0 0 ") {
+        rest = &rest[pos + "/MediaBox [0 0 ".len()..];
+        let Some(end) = rest.find(']') else {
+            break;
+        };
+        let values: Vec<f64> = rest[..end]
+            .split_whitespace()
+            .filter_map(|part| part.parse::<f64>().ok())
+            .collect();
+        if values.len() == 2 {
+            boxes.push((values[0], values[1]));
+        }
+        rest = &rest[end..];
+    }
+    assert!(boxes.len() >= 2, "expected two pages, got {boxes:?}");
+    assert!(
+        (boxes[0].0 - 595.0).abs() <= 1.0 && (boxes[0].1 - 842.0).abs() <= 1.0,
+        "portrait section MediaBox: {boxes:?}"
+    );
+    assert!(
+        boxes
+            .iter()
+            .any(|(w, h)| (*w - 842.0).abs() <= 1.0 && (*h - 595.0).abs() <= 1.0),
+        "landscape section MediaBox missing: {boxes:?}"
+    );
+    let text = pagella(&["text", "--json", pdf.to_str().expect("pdf")]);
+    assert_eq!(
+        text.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let value: Value = serde_json::from_slice(&text.stdout).expect("text json");
+    let pages = value["pages"].as_array().expect("pages");
+    assert!(pages.len() >= 2, "pages: {pages:?}");
+    let page_text = |page: &Value| -> String {
+        page["spans"]
+            .as_array()
+            .map(|spans| {
+                spans
+                    .iter()
+                    .map(|span| span["text"].as_str().unwrap_or(""))
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default()
+    };
+    let first: String = page_text(&pages[0])
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    let second: String = page_text(&pages[1])
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert!(
+        first.contains("SectionOneBody") && first.contains("CellA") && first.contains("CellB"),
+        "table must be on section 1 page: {first}"
+    );
+    assert!(
+        !first.contains("ColumnFlow"),
+        "section 2 content leaked into page 1: {first}"
+    );
+    assert!(
+        first.contains("DefaultHeaderPage1of2"),
+        "running header on page 1: {first}"
+    );
+    assert!(
+        second.contains("ColumnFlow") && second.contains("FirstHeader"),
+        "section 2 page: {second}"
+    );
+    assert!(
+        !first.contains("{{PAGE}}")
+            && !first.contains("{{NUMPAGES}}")
+            && !second.contains("{{PAGE}}")
+            && !second.contains("{{NUMPAGES}}"),
+        "placeholder leaked: {first} | {second}"
+    );
+    let mut left = 0usize;
+    let mut right = 0usize;
+    for span in pages[1]["spans"].as_array().expect("spans") {
+        let span_text = span["text"].as_str().unwrap_or("");
+        if !span_text.contains("ColumnFlow") {
+            continue;
+        }
+        let x = span["bbox"]
+            .as_array()
+            .and_then(|bbox| bbox.first())
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
+        if x < 300.0 {
+            left += 1;
+        } else {
+            right += 1;
+        }
+    }
+    assert!(
+        left > 0 && right > 0,
+        "two-column layout expected: left={left} right={right}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
+    use std::io::{Read, Write as _};
+    let dir = std::env::temp_dir().join(format!("pagella-docx-pages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("pages.docx");
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>First section</w:t></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Second section</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#;
+    let header = r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Page {{PAGE}} of {{NUMPAGES}}</w:t></w:r></w:p></w:hdr>"#;
+    let footer = r#"<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Footer {{PAGE}}</w:t></w:r></w:p></w:ftr>"#;
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in [
+            ("[Content_Types].xml", content_types),
+            ("_rels/.rels", root_rels),
+            ("word/document.xml", document),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/header1.xml", header),
+            ("word/footer1.xml", footer),
+        ] {
+            zip.start_file(name, options).expect("part");
+            zip.write_all(content.as_bytes()).expect("write part");
+        }
+    }
+    std::fs::write(&input, buf).expect("write input");
+    let out_pptx = dir.join("out.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let mut slides = String::new();
+    for name in ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"] {
+        let mut slide = String::new();
+        archive
+            .by_name(name)
+            .expect("slide part")
+            .read_to_string(&mut slide)
+            .expect("read slide");
+        slides.push_str(&slide);
+    }
+    assert!(
+        slides.contains("Page 2 of 2"),
+        "pptx page placeholders not expanded: {slides}"
+    );
+    assert!(
+        !slides.contains("{{PAGE}}") && !slides.contains("{{NUMPAGES}}"),
+        "pptx placeholder literal: {slides}"
+    );
+    let out_epub = dir.join("out.epub");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_epub.to_str().expect("epub"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_epub).expect("read epub");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open epub");
+    let mut chapters = String::new();
+    for name in ["OEBPS/chapter1.xhtml", "OEBPS/chapter2.xhtml"] {
+        let mut chapter = String::new();
+        archive
+            .by_name(name)
+            .expect("chapter part")
+            .read_to_string(&mut chapter)
+            .expect("read chapter");
+        chapters.push_str(&chapter);
+    }
+    assert!(
+        chapters.contains("Page 2 of 2"),
+        "epub page placeholders not expanded: {chapters}"
+    );
+    assert!(
+        !chapters.contains("{{PAGE}}") && !chapters.contains("{{NUMPAGES}}"),
+        "epub placeholder literal: {chapters}"
+    );
+    let out_ofd = dir.join("out.ofd");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_ofd.to_str().expect("ofd"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_ofd).expect("read ofd");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open ofd");
+    let mut pages = String::new();
+    for name in [
+        "Doc_0/Pages/Page_0/Content.xml",
+        "Doc_0/Pages/Page_1/Content.xml",
+    ] {
+        let mut page = String::new();
+        archive
+            .by_name(name)
+            .expect("ofd page part")
+            .read_to_string(&mut page)
+            .expect("read ofd page");
+        pages.push_str(&page);
+    }
+    assert!(
+        pages.contains("Page 2 of 2"),
+        "ofd page placeholders not expanded: {pages}"
+    );
+    assert!(
+        !pages.contains("{{PAGE}}") && !pages.contains("{{NUMPAGES}}"),
+        "ofd placeholder literal: {pages}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_seq_date_if_fields_round_trip() {
+    use std::io::{Read, Write as _};
+    let dir = std::env::temp_dir().join(format!("pagella-docx-fields-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("fields.docx");
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fig </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2026-12-31</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF 1=1 "Yes" "No" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, content) in [
+            ("[Content_Types].xml", content_types),
+            ("_rels/.rels", root_rels),
+            ("word/document.xml", document),
+        ] {
+            zip.start_file(name, options).expect("part");
+            zip.write_all(content.as_bytes()).expect("write part");
+        }
+    }
+    std::fs::write(&input, buf).expect("write input");
+    let out_docx = dir.join("out.docx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_docx.to_str().expect("docx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_docx).expect("read docx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open docx");
+    let mut document = String::new();
+    archive
+        .by_name("word/document.xml")
+        .expect("document")
+        .read_to_string(&mut document)
+        .expect("read document");
+    assert!(
+        document.contains(r#"<w:fldSimple w:instr="SEQ Figure \* ARABIC">"#),
+        "SEQ field lost: {document}"
+    );
+    assert!(
+        document.contains(r#"<w:fldSimple w:instr="DATE \@ &quot;yyyy-MM-dd&quot;">"#),
+        "DATE field lost: {document}"
+    );
+    assert!(
+        document.contains(r#"<w:fldSimple w:instr="IF 1=1 &quot;Yes&quot; &quot;No&quot;">"#),
+        "IF field lost: {document}"
+    );
+    assert!(!document.contains("{{FLD:"), "token leaked: {document}");
+    let pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        out_docx.to_str().expect("docx"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert!(
+        plain.contains("Fig1") && plain.contains("2026-12-31") && plain.contains("Yes"),
+        "field display text missing: {plain}"
+    );
+    assert!(!plain.contains("{{FLD:"), "field token leaked: {plain}");
     let _ = std::fs::remove_dir_all(&dir);
 }

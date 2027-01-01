@@ -555,6 +555,19 @@ pub fn render_text_placeholders(text: &str) -> String {
     out
 }
 
+/// Renders text placeholders and expands `{{PAGE}}`/`{{NUMPAGES}}` for
+/// writers that know the current page number and total page count.
+#[must_use]
+pub fn render_text_placeholders_for_page(
+    text: &str,
+    page_number: usize,
+    total_pages: usize,
+) -> String {
+    render_text_placeholders(text)
+        .replace("{{PAGE}}", &page_number.to_string())
+        .replace("{{NUMPAGES}}", &total_pages.to_string())
+}
+
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -578,6 +591,15 @@ fn percent_decode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_page_placeholders_for_writers() {
+        let text = "Page {{PAGE}} of {{NUMPAGES}} {{FN:1}}{{FLD:REF|REF X|Fig%201}}";
+        assert_eq!(
+            render_text_placeholders_for_page(text, 2, 5),
+            "Page 2 of 5 Fig 1"
+        );
+    }
 
     #[test]
     fn skeleton_roundtrip() {

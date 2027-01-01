@@ -1212,7 +1212,11 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
                     .collect::<Vec<_>>()
                     .join(" "),
             };
-            let text = pagella_ir::render_text_placeholders(&text);
+            let text = pagella_ir::render_text_placeholders_for_page(
+                &text,
+                index + 1,
+                document.pages.len().max(1),
+            );
             if text.trim().is_empty() {
                 continue;
             }

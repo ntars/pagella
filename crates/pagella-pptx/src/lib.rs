@@ -307,7 +307,12 @@ fn line_style(lines: &[Line], fallback: &Style) -> Style {
         .map_or_else(|| fallback.clone(), |line| line.style.clone())
 }
 
-fn slide_xml(page: &Page, image_rids: &HashMap<String, String>) -> String {
+fn slide_xml(
+    page: &Page,
+    image_rids: &HashMap<String, String>,
+    page_number: usize,
+    total_pages: usize,
+) -> String {
     let mut shapes = String::new();
     let mut next_id = 2usize;
     let blocks = &page.blocks;
@@ -334,7 +339,11 @@ fn slide_xml(page: &Page, image_rids: &HashMap<String, String>) -> String {
                         .collect::<Vec<_>>()
                         .join("\n")
                 };
-                let content = pagella_ir::render_text_placeholders(&content);
+                let content = pagella_ir::render_text_placeholders_for_page(
+                    &content,
+                    page_number,
+                    total_pages,
+                );
                 shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
                 next_id += 1;
                 index += 1;
@@ -540,7 +549,7 @@ pub fn ir_to_pptx_with_images(
             }
             write_part(
                 &format!("ppt/slides/slide{number}.xml"),
-                slide_xml(page, &slide_rids).as_bytes(),
+                slide_xml(page, &slide_rids, number, pages.len().max(1)).as_bytes(),
             )?;
             let mut rels = String::from(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>",
@@ -565,7 +574,7 @@ pub fn ir_to_pptx_with_images(
             };
             write_part(
                 "ppt/slides/slide1.xml",
-                slide_xml(&empty, &HashMap::new()).as_bytes(),
+                slide_xml(&empty, &HashMap::new(), 1, 1).as_bytes(),
             )?;
             write_part(
                 "ppt/slides/_rels/slide1.xml.rels",

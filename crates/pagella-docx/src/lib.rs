@@ -282,6 +282,9 @@ fn field_kind_for(instr: &str) -> Option<&'static str> {
         "TOC" => Some("TOC"),
         "REF" => Some("REF"),
         "HYPERLINK" => Some("HYPERLINK"),
+        "SEQ" => Some("SEQ"),
+        "DATE" => Some("DATE"),
+        "IF" => Some("IF"),
         _ => None,
     }
 }
@@ -1132,13 +1135,250 @@ fn intern_font(resources: &mut Vec<ResourceRef>, family: String) -> ResourceRef 
     resource
 }
 
-/// Converts DOCX bytes into the document IR using basic paragraph extraction.
+fn emit_table(
+    table: roxmltree::Node<'_, '_>,
+    styles: &Styles,
+    resources: &mut Vec<ResourceRef>,
+    blocks: &mut Vec<Block>,
+    cursor_y_out: &mut f64,
+) {
+    let mut cursor_y = *cursor_y_out;
+    let column_widths: Vec<f64> = child_element(table, "tblGrid")
+        .map(|grid| {
+            grid.children()
+                .filter(|node| node.is_element() && node.tag_name().name() == "gridCol")
+                .filter_map(|column| attr_value(column, "w"))
+                .filter_map(|width| width.parse::<f64>().ok())
+                .map(|twips| twips / 20.0)
+                .filter(|width| *width > 0.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    let table_width = column_widths.iter().sum::<f64>();
+    let mut rows = 0usize;
+    let mut columns = 0usize;
+    let mut cell_texts = Vec::new();
+    let mut row_cells: Vec<Vec<(usize, bool)>> = Vec::new();
+    for row in table
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "tr")
+    {
+        rows += 1;
+        let mut row_columns = 0usize;
+        let mut cells_info = Vec::new();
+        for cell in row
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "tc")
+        {
+            let span = child_element(cell, "tcPr")
+                .and_then(|properties| child_element(properties, "gridSpan"))
+                .and_then(|span| attr_value(span, "val"))
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(1);
+            row_columns += span;
+            let vertical_continuation = child_element(cell, "tcPr")
+                .and_then(|properties| child_element(properties, "vMerge"))
+                .is_some_and(|merge| attr_value(merge, "val").as_deref() != Some("restart"));
+            cells_info.push((span, vertical_continuation));
+            let text = cell
+                .children()
+                .filter(|node| node.is_element() && node.tag_name().name() == "p")
+                .filter(|paragraph| {
+                    // Skip paragraphs nested inside an inner table; the
+                    // nested table is emitted as its own Table block.
+                    !paragraph.descendants().any(|descendant| {
+                        descendant.is_element() && descendant.tag_name().name() == "tbl"
+                    })
+                })
+                .map(|paragraph| {
+                    paragraph
+                        .descendants()
+                        .filter(|descendant| {
+                            descendant.is_element() && descendant.tag_name().name() == "t"
+                        })
+                        .filter_map(|text_node| text_node.text())
+                        .collect::<String>()
+                })
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !text.is_empty() {
+                cell_texts.push(text);
+            }
+        }
+        row_cells.push(cells_info);
+        columns = columns.max(row_columns);
+    }
+    let mut row_spans = vec![1usize; rows * columns];
+    let mut vertical_starts: Vec<Option<usize>> = vec![None; columns];
+    for (row_index, cells) in row_cells.iter().enumerate() {
+        let mut col = 0usize;
+        for &(span, continuation) in cells {
+            let col_end = (col + span).min(columns);
+            for covered in col + 1..col_end {
+                row_spans[row_index * columns + covered] = 0;
+            }
+            if col < columns {
+                if continuation {
+                    if let Some(start_row) = vertical_starts[col] {
+                        let top = start_row * columns + col;
+                        row_spans[top] = row_spans[top].max(row_index - start_row + 1);
+                    }
+                    row_spans[row_index * columns + col] = 0;
+                } else {
+                    vertical_starts[col] = Some(row_index);
+                }
+            }
+            col += span;
+        }
+    }
+    let table_height = rows as f64 * 24.0;
+    blocks.push(Block {
+        bbox: Rect::new(
+            72.0,
+            cursor_y,
+            if table_width > 0.0 {
+                table_width
+            } else {
+                451.0
+            },
+            table_height.max(24.0),
+        ),
+        kind: BlockKind::Table {
+            rows,
+            columns,
+            row_spans,
+            column_widths: column_widths.clone(),
+        },
+        lines: Vec::new(),
+        reading_order: blocks.len() as u32,
+    });
+    cursor_y += table_height.max(24.0) + 6.0;
+    for text in cell_texts {
+        let style = styles.defaults.clone();
+        let font_size = style
+            .size_half_points
+            .map(|value| value / 2.0)
+            .unwrap_or(12.0);
+        let advance = font_size * 0.5;
+        let width = advance * text.chars().count() as f64;
+        let bbox = Rect::new(72.0, cursor_y, width, font_size);
+        let font_resource = style
+            .font_family
+            .clone()
+            .or_else(|| {
+                style
+                    .font_theme
+                    .as_deref()
+                    .and_then(|token| styles.theme.resolve(token))
+            })
+            .map(|family| intern_font(resources, family));
+        let (red, green, blue) = style.color.unwrap_or((0.0, 0.0, 0.0));
+        let glyphs = text
+            .chars()
+            .enumerate()
+            .map(|(index, character)| Glyph {
+                bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
+                origin: Point {
+                    x: 72.0 + index as f64 * advance,
+                    y: cursor_y + font_size * 0.8,
+                },
+                character,
+                advance,
+                resource: font_resource.clone(),
+            })
+            .collect();
+        blocks.push(Block {
+            bbox,
+            kind: BlockKind::Text(text.clone()),
+            lines: vec![Line {
+                bbox,
+                baseline: cursor_y + font_size * 0.8,
+                glyphs,
+                text,
+                style: Style {
+                    font: font_resource,
+                    font_size,
+                    color: Color { red, green, blue },
+                    ..Style::default()
+                },
+            }],
+            reading_order: blocks.len() as u32,
+        });
+        cursor_y += font_size * 1.2;
+    }
+    cursor_y += 6.0;
+
+    let nested_tables: Vec<_> = table
+        .descendants()
+        .filter(|node| {
+            node.is_element()
+                && node.tag_name().name() == "tbl"
+                && node.range() != table.range()
+                && node
+                    .ancestors()
+                    .skip(1)
+                    .find(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "tbl")
+                    .is_some_and(|parent| parent.range() == table.range())
+        })
+        .collect();
+    for nested in nested_tables {
+        emit_table(nested, styles, resources, blocks, &mut cursor_y);
+    }
+    *cursor_y_out = cursor_y;
+}
+
+fn emit_drawing(
+    drawing: roxmltree::Node<'_, '_>,
+    relationships: &HashMap<String, String>,
+    resources: &mut Vec<ResourceRef>,
+    blocks: &mut Vec<Block>,
+    cursor_y_out: &mut f64,
+) {
+    let mut cursor_y = *cursor_y_out;
+    let Some((resource, alt)) = collect_drawing_resource(drawing, relationships, resources) else {
+        return;
+    };
+    let (width, height) = drawing_extent(drawing).unwrap_or((120.0, 80.0));
+    let bbox = Rect::new(72.0, cursor_y, width, height);
+    blocks.push(Block {
+        bbox,
+        kind: BlockKind::Image {
+            resource: Some(resource),
+            alt,
+        },
+        lines: Vec::new(),
+        reading_order: blocks.len() as u32,
+    });
+    cursor_y += height + 10.0;
+    *cursor_y_out = cursor_y;
+}
+
+fn emit_paragraph_drawings(
+    paragraph: roxmltree::Node<'_, '_>,
+    relationships: &HashMap<String, String>,
+    resources: &mut Vec<ResourceRef>,
+    blocks: &mut Vec<Block>,
+    cursor_y: &mut f64,
+) {
+    for drawing in paragraph
+        .descendants()
+        .filter(|node| node.is_element() && matches!(node.tag_name().name(), "drawing" | "pict"))
+    {
+        emit_drawing(drawing, relationships, resources, blocks, cursor_y);
+    }
+}
+
+/// Converts DOCX bytes into the document IR using paragraph, table, image and
+/// auxiliary-part extraction.
 ///
-/// Direct `w:p` children of `w:body` become text blocks laid out on one A4
-/// page with a simple vertical cursor. Paragraph text is the concatenation of
-/// descendant `w:t` text nodes. Style properties inherit from docDefaults,
-/// paragraph styles, paragraph properties, and the first run's direct
-/// formatting. Tables, numbering, images, and formulae are not yet converted.
+/// Direct `w:p` children of `w:body` become text blocks and direct `w:tbl`
+/// children become table blocks (plus following cell text blocks), all in
+/// document order so each section's blocks stay on that section's IR page.
+/// Paragraph text is the concatenation of descendant `w:t` text nodes. Style
+/// properties inherit from docDefaults, paragraph styles, paragraph
+/// properties, and the first run's direct formatting.
 pub fn docx_to_ir(bytes: &[u8]) -> Result<IrDocument, DocxError> {
     convert_docx(bytes).map(|(document, _warnings)| document)
 }
@@ -1232,6 +1472,10 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     }
                 }
             }
+        }
+        if body_tag == "tbl" {
+            emit_table(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
+            continue;
         }
         if body_tag != "p" {
             continue;
@@ -1401,6 +1645,13 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 .collect::<String>();
             if fallback_text.is_empty() {
                 if math_items.is_empty() {
+                    emit_paragraph_drawings(
+                        node,
+                        &relationships,
+                        &mut resources,
+                        &mut blocks,
+                        &mut cursor_y,
+                    );
                     if let Some(sect_pr) = child_element(node, "pPr")
                         .and_then(|properties| child_element(properties, "sectPr"))
                     {
@@ -1510,6 +1761,13 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             });
             cursor_y += 20.0;
         }
+        emit_paragraph_drawings(
+            node,
+            &relationships,
+            &mut resources,
+            &mut blocks,
+            &mut cursor_y,
+        );
         if let Some(sect_pr) =
             child_element(node, "pPr").and_then(|properties| child_element(properties, "sectPr"))
         {
@@ -1561,10 +1819,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             }
         })
         .collect();
-    let has_section_refs = sections
-        .iter()
-        .any(|section| !section.headers.is_empty() || !section.footers.is_empty());
-    if !sections.is_empty() && (has_section_refs || sections.len() > 1) {
+    let has_section_layout = sections.iter().any(|section| {
+        !section.headers.is_empty()
+            || !section.footers.is_empty()
+            || !section.pg_sz.is_empty()
+            || !section.pg_mar.is_empty()
+            || !section.cols.is_empty()
+    });
+    if !sections.is_empty() && (has_section_layout || sections.len() > 1) {
         annotations.push(Annotation {
             page: 0,
             kind: AnnotationKind::Other,
@@ -1574,177 +1836,6 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             block: None,
             resource: None,
         });
-    }
-    for table in body
-        .descendants()
-        .filter(|node| node.is_element() && node.tag_name().name() == "tbl")
-    {
-        let column_widths: Vec<f64> = child_element(table, "tblGrid")
-            .map(|grid| {
-                grid.children()
-                    .filter(|node| node.is_element() && node.tag_name().name() == "gridCol")
-                    .filter_map(|column| attr_value(column, "w"))
-                    .filter_map(|width| width.parse::<f64>().ok())
-                    .map(|twips| twips / 20.0)
-                    .filter(|width| *width > 0.0)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let table_width = column_widths.iter().sum::<f64>();
-        let mut rows = 0usize;
-        let mut columns = 0usize;
-        let mut cell_texts = Vec::new();
-        let mut row_cells: Vec<Vec<(usize, bool)>> = Vec::new();
-        for row in table
-            .children()
-            .filter(|node| node.is_element() && node.tag_name().name() == "tr")
-        {
-            rows += 1;
-            let mut row_columns = 0usize;
-            let mut cells_info = Vec::new();
-            for cell in row
-                .children()
-                .filter(|node| node.is_element() && node.tag_name().name() == "tc")
-            {
-                let span = child_element(cell, "tcPr")
-                    .and_then(|properties| child_element(properties, "gridSpan"))
-                    .and_then(|span| attr_value(span, "val"))
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|value| *value > 0)
-                    .unwrap_or(1);
-                row_columns += span;
-                let vertical_continuation = child_element(cell, "tcPr")
-                    .and_then(|properties| child_element(properties, "vMerge"))
-                    .is_some_and(|merge| attr_value(merge, "val").as_deref() != Some("restart"));
-                cells_info.push((span, vertical_continuation));
-                let text = cell
-                    .children()
-                    .filter(|node| node.is_element() && node.tag_name().name() == "p")
-                    .filter(|paragraph| {
-                        // Skip paragraphs nested inside an inner table; the
-                        // nested table is emitted as its own Table block.
-                        !paragraph.descendants().any(|descendant| {
-                            descendant.is_element() && descendant.tag_name().name() == "tbl"
-                        })
-                    })
-                    .map(|paragraph| {
-                        paragraph
-                            .descendants()
-                            .filter(|descendant| {
-                                descendant.is_element() && descendant.tag_name().name() == "t"
-                            })
-                            .filter_map(|text_node| text_node.text())
-                            .collect::<String>()
-                    })
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if !text.is_empty() {
-                    cell_texts.push(text);
-                }
-            }
-            row_cells.push(cells_info);
-            columns = columns.max(row_columns);
-        }
-        let mut row_spans = vec![1usize; rows * columns];
-        let mut vertical_starts: Vec<Option<usize>> = vec![None; columns];
-        for (row_index, cells) in row_cells.iter().enumerate() {
-            let mut col = 0usize;
-            for &(span, continuation) in cells {
-                let col_end = (col + span).min(columns);
-                for covered in col + 1..col_end {
-                    row_spans[row_index * columns + covered] = 0;
-                }
-                if col < columns {
-                    if continuation {
-                        if let Some(start_row) = vertical_starts[col] {
-                            let top = start_row * columns + col;
-                            row_spans[top] = row_spans[top].max(row_index - start_row + 1);
-                        }
-                        row_spans[row_index * columns + col] = 0;
-                    } else {
-                        vertical_starts[col] = Some(row_index);
-                    }
-                }
-                col += span;
-            }
-        }
-        let table_height = rows as f64 * 24.0;
-        blocks.push(Block {
-            bbox: Rect::new(
-                72.0,
-                cursor_y,
-                if table_width > 0.0 {
-                    table_width
-                } else {
-                    451.0
-                },
-                table_height.max(24.0),
-            ),
-            kind: BlockKind::Table {
-                rows,
-                columns,
-                row_spans,
-                column_widths: column_widths.clone(),
-            },
-            lines: Vec::new(),
-            reading_order: blocks.len() as u32,
-        });
-        cursor_y += table_height.max(24.0) + 6.0;
-        for text in cell_texts {
-            let style = styles.defaults.clone();
-            let font_size = style
-                .size_half_points
-                .map(|value| value / 2.0)
-                .unwrap_or(12.0);
-            let advance = font_size * 0.5;
-            let width = advance * text.chars().count() as f64;
-            let bbox = Rect::new(72.0, cursor_y, width, font_size);
-            let font_resource = style
-                .font_family
-                .clone()
-                .or_else(|| {
-                    style
-                        .font_theme
-                        .as_deref()
-                        .and_then(|token| styles.theme.resolve(token))
-                })
-                .map(|family| intern_font(&mut resources, family));
-            let (red, green, blue) = style.color.unwrap_or((0.0, 0.0, 0.0));
-            let glyphs = text
-                .chars()
-                .enumerate()
-                .map(|(index, character)| Glyph {
-                    bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
-                    origin: Point {
-                        x: 72.0 + index as f64 * advance,
-                        y: cursor_y + font_size * 0.8,
-                    },
-                    character,
-                    advance,
-                    resource: font_resource.clone(),
-                })
-                .collect();
-            blocks.push(Block {
-                bbox,
-                kind: BlockKind::Text(text.clone()),
-                lines: vec![Line {
-                    bbox,
-                    baseline: cursor_y + font_size * 0.8,
-                    glyphs,
-                    text,
-                    style: Style {
-                        font: font_resource,
-                        font_size,
-                        color: Color { red, green, blue },
-                        ..Style::default()
-                    },
-                }],
-                reading_order: blocks.len() as u32,
-            });
-            cursor_y += font_size * 1.2;
-        }
-        cursor_y += 6.0;
     }
     for textbox in body
         .descendants()
@@ -1818,28 +1909,6 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             });
             cursor_y += font_size * 1.2;
         }
-    }
-    for drawing in body
-        .descendants()
-        .filter(|node| node.is_element() && matches!(node.tag_name().name(), "drawing" | "pict"))
-    {
-        let Some((resource, alt)) =
-            collect_drawing_resource(drawing, &relationships, &mut resources)
-        else {
-            continue;
-        };
-        let (width, height) = drawing_extent(drawing).unwrap_or((120.0, 80.0));
-        let bbox = Rect::new(72.0, cursor_y, width, height);
-        blocks.push(Block {
-            bbox,
-            kind: BlockKind::Image {
-                resource: Some(resource),
-                alt,
-            },
-            lines: Vec::new(),
-            reading_order: blocks.len() as u32,
-        });
-        cursor_y += height + 10.0;
     }
     // Auxiliary WordprocessingML parts (headers, footers, footnotes, endnotes,
     // comments) are appended in part order so their text is preserved in the
@@ -3021,6 +3090,116 @@ mod tests {
             sections.contents.contains("1200"),
             "pgMar: {}",
             sections.contents
+        );
+    }
+
+    #[test]
+    fn places_tables_and_images_in_their_section_pages() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body><w:p><w:r><w:t>SectionOneBody</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>CellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Pic" descr="Tiny"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>SectionTwoBody</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:cols w:num="2" w:space="720"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+        let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#;
+        let bytes = docx_archive_full(Some(document), None, None, None, Some(rels));
+        let ir = docx_to_ir(&bytes).expect("two section docx");
+        assert_eq!(ir.pages.len(), 2, "two sections => two IR pages");
+        let page0 = &ir.pages[0];
+        assert!(
+            page0.blocks.iter().any(|block| matches!(
+                &block.kind,
+                BlockKind::Table {
+                    rows: 1,
+                    columns: 2,
+                    ..
+                }
+            )),
+            "table must stay in section 1: {:?}",
+            page0
+                .blocks
+                .iter()
+                .map(|block| format!("{:?}", block.kind))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            page0
+                .blocks
+                .iter()
+                .any(|block| matches!(&block.kind, BlockKind::Image { .. })),
+            "image must stay in section 1: {:?}",
+            page0
+                .blocks
+                .iter()
+                .map(|block| format!("{:?}", block.kind))
+                .collect::<Vec<_>>()
+        );
+        let page0_text: String = page0
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        let page1_text: String = ir.pages[1]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            page0_text.contains("SectionOneBody") && page0_text.contains("CellA"),
+            "page0 text: {page0_text}"
+        );
+        assert!(
+            page1_text.contains("SectionTwoBody"),
+            "page1 text: {page1_text}"
+        );
+        assert!(
+            !page1_text.contains("CellA"),
+            "table cell leaked into section 2: {page1_text}"
+        );
+        assert!(
+            !ir.pages[1]
+                .blocks
+                .iter()
+                .any(|block| matches!(block.kind, BlockKind::Image { .. })),
+            "image leaked into section 2"
+        );
+    }
+
+    #[test]
+    fn extracts_seq_date_and_if_fields() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fig </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2026-12-31</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF 1=1 "Yes" "No" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Yes</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+        let bytes = docx_archive(Some(document), None);
+        let ir = docx_to_ir(&bytes).expect("fields docx");
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            text.contains(r#"{{FLD:SEQ|SEQ Figure \* ARABIC|1}}"#),
+            "SEQ field: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:DATE|DATE \@ "yyyy-MM-dd"|2026-12-31}}"#),
+            "DATE field: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:IF|IF 1=1 "Yes" "No"|Yes}}"#),
+            "IF field: {text}"
+        );
+        let rendered = pagella_ir::render_text_placeholders(&text);
+        assert!(
+            rendered.contains("Fig 1")
+                && rendered.contains("2026-12-31")
+                && rendered.contains("Yes"),
+            "rendered: {rendered}"
         );
     }
 }
