@@ -19,6 +19,18 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX formula phase 2 (round 61): the formula engine now parses scientific
+  notation (`1E3`, `1.5E-2`), cross-sheet references and ranges
+  (`Sheet2!A1`, `'Sheet name'!A1`, `Sheet2!A1:A3`) with workbook-wide sheet
+  value/formula tables and cross-sheet cycle detection, wildcard criteria
+  (`*`, `?`, `~` escape, case-insensitive) in the COUNTIF/SUMIF family, and
+  adds `SUMPRODUCT`, `IFS`, `XLOOKUP`, `DATE`, `YEAR`, `MONTH`, `DAY` (Excel
+  1900 date serials; 55 functions total). Multi-sheet workbooks pre-collect
+  raw sheet values/formulas before evaluation; single-sheet workbooks keep
+  the single-parse path, and worksheet part paths resolve through
+  `xl/_rels/workbook.xml.rels` (falling back to positional `sheetN.xml`).
+  Array formulas, `TEXT`, and 3D sheet ranges remain unsupported and fall
+  back to cached values/`#VALUE!`.
 - XLSX round-trip metadata: XLSX cells now preserve formula definitions with
   cached/evaluated values, number-format styles (`xl/styles.xml` custom
   `numFmt`/`cellXfs`), freeze panes (`<pane>` attributes), row heights, and

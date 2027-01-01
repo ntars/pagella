@@ -346,6 +346,86 @@ fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<StyleForma
     formats
 }
 
+/// Collects raw cell values and formula texts for one worksheet so
+/// cross-sheet formulas can be evaluated with a workbook-wide context.
+fn collect_sheet_raw_data(xml: &str, shared_strings: &[String]) -> Option<formula::SheetData> {
+    let document = Document::parse(xml).ok()?;
+    let mut values: BTreeMap<(usize, usize), String> = BTreeMap::new();
+    let mut formulas: BTreeMap<(usize, usize), String> = BTreeMap::new();
+    let mut shared_masters: BTreeMap<String, ((usize, usize), String)> = BTreeMap::new();
+    let mut shared_dependents: Vec<((usize, usize), String)> = Vec::new();
+    for row in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "row")
+    {
+        for cell in row
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "c")
+        {
+            let Some((col, row_idx)) = parse_cell_ref(cell.attribute("r").unwrap_or("")) else {
+                continue;
+            };
+            let cell_type = cell.attribute("t").unwrap_or("n");
+            if let Some(formula_node) = cell
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "f")
+            {
+                let shared = formula_node.attribute("t") == Some("shared");
+                let formula_text = formula_node
+                    .text()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty());
+                if let Some(formula_text) = formula_text {
+                    if shared && let Some(si) = formula_node.attribute("si") {
+                        shared_masters
+                            .insert(si.to_owned(), ((row_idx, col), formula_text.to_owned()));
+                    }
+                    formulas.insert((row_idx, col), formula_text.to_owned());
+                } else if shared && let Some(si) = formula_node.attribute("si") {
+                    shared_dependents.push(((row_idx, col), si.to_owned()));
+                }
+            }
+            let raw_value_text = cell
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "v")
+                .and_then(|node| node.text())
+                .unwrap_or("");
+            let value = match cell_type {
+                "inlineStr" => cell
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == "t")
+                    .and_then(|node| node.text())
+                    .unwrap_or("")
+                    .to_owned(),
+                "str" => cell
+                    .descendants()
+                    .find(|node| node.is_element() && node.tag_name().name() == "t")
+                    .and_then(|node| node.text())
+                    .or(Some(raw_value_text))
+                    .unwrap_or("")
+                    .to_owned(),
+                "s" => raw_value_text
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| shared_strings.get(index).cloned())
+                    .unwrap_or_default(),
+                _ => raw_value_text.to_owned(),
+            };
+            values.insert((row_idx, col), value);
+        }
+    }
+    for (pos, si) in shared_dependents {
+        if let Some((master_pos, master_formula)) = shared_masters.get(&si) {
+            let row_delta = pos.0 as isize - master_pos.0 as isize;
+            let col_delta = pos.1 as isize - master_pos.1 as isize;
+            let expanded = shift_formula(master_formula, row_delta, col_delta);
+            formulas.insert(pos, expanded);
+        }
+    }
+    Some(formula::SheetData { values, formulas })
+}
+
 fn attr_value(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     node.attributes()
         .find(|attribute| attribute.name() == name)
@@ -630,17 +710,34 @@ pub fn xlsx_to_ir_with_images(
     let style_formats = load_style_formats(&mut archive);
 
     let mut sheet_names = Vec::new();
+    let mut sheet_entries: Vec<(String, Option<String>)> = Vec::new();
     for sheet in workbook
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "sheet")
     {
         if let Some(name) = sheet.attribute("name") {
             sheet_names.push(name.to_owned());
+            sheet_entries.push((name.to_owned(), attr_value(sheet, "id")));
         }
     }
     if sheet_names.is_empty() {
         return Err(XlsxError::NoSheets);
     }
+    // Resolve each sheet's part path through workbook.xml relationships
+    // (falling back to positional `sheetN.xml` when rels are absent).
+    let workbook_rels = read_part(&mut archive, "xl/_rels/workbook.xml.rels")
+        .ok()
+        .map(|xml| parse_relationships(&xml, "xl"))
+        .unwrap_or_default();
+    let sheet_paths: Vec<String> = sheet_entries
+        .iter()
+        .enumerate()
+        .map(|(index, (_, rid))| {
+            rid.as_ref()
+                .and_then(|rid| workbook_rels.get(rid).cloned())
+                .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", index + 1))
+        })
+        .collect();
 
     // Print areas from workbook `definedNames` (`_xlnm.Print_Area`):
     // sheet index -> (start_row, end_row, start_col, end_col), inclusive.
@@ -691,16 +788,28 @@ pub fn xlsx_to_ir_with_images(
         });
     }
 
+    // Cross-sheet formula evaluation needs every sheet's raw values and
+    // formulas. Single-sheet workbooks skip this extra pass so large sheets
+    // stay single-parse.
+    let mut workbook_sheets: BTreeMap<String, formula::SheetData> = BTreeMap::new();
+    if sheet_names.len() > 1 {
+        for (sheet_index, sheet_name) in sheet_names.iter().enumerate() {
+            let Some(sheet_path) = sheet_paths.get(sheet_index) else {
+                continue;
+            };
+            if let Ok(xml) = read_part(&mut archive, sheet_path)
+                && let Some(data) = collect_sheet_raw_data(&xml, &shared_strings)
+            {
+                workbook_sheets.insert(sheet_name.to_ascii_uppercase(), data);
+            }
+        }
+    }
+
     for (sheet_index, sheet_name) in sheet_names.iter().enumerate() {
         // Find the sheet's part path via workbook.xml relationships.
-        let sheet_path = format!(
-            "xl/worksheets/sheet{}.xml",
-            sheet_names
-                .iter()
-                .position(|n| n == sheet_name)
-                .unwrap_or(0)
-                + 1
-        );
+        let Some(sheet_path) = sheet_paths.get(sheet_index).cloned() else {
+            continue;
+        };
         let sheet_xml = match read_part(&mut archive, &sheet_path) {
             Ok(xml) => xml,
             Err(_) => continue,
@@ -911,6 +1020,12 @@ pub fn xlsx_to_ir_with_images(
             let context = formula::Context {
                 values: &formula_values,
                 formulas: &formulas,
+                sheets: if workbook_sheets.is_empty() {
+                    None
+                } else {
+                    Some(&workbook_sheets)
+                },
+                sheet: Some(sheet_name.as_str()),
             };
             let mut evaluated: Vec<((usize, usize), String)> = Vec::new();
             for (pos, formula_text) in &formulas {
@@ -1373,6 +1488,107 @@ mod formula_tests {
         assert!(joined.contains("Widget"), "{joined}");
         assert!(joined.contains("5"), "SUM should be 5: {joined}");
         assert!(joined.contains("6"), "B1*C1 should be 6: {joined}");
+    }
+
+    #[test]
+    fn evaluates_cross_sheet_wildcard_and_date_formulas() {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Summary" sheetId="1"/><sheet name="Detail" sheetId="2"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>app</t></is></c><c r="B1"><f>Detail!A1+1</f><v>0</v></c><c r="C1"><f>SUM(Detail!A1:A3)</f><v>0</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>apricot</t></is></c><c r="B2"><f>COUNTIF(A1:A2,"ap*")</f><v>0</v></c><c r="C2"><f>1E3+1</f><v>0</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>banana</t></is></c><c r="B3"><f>DATE(2026,12,31)</f><v>0</v></c><c r="C3"><f>YEAR(B3)</f><v>0</v></c></row><row r="4"><c r="A4"><v>2</v></c><c r="B4"><v>10</v></c><c r="C4"><f>SUMPRODUCT(Detail!A1:A3,Detail!A1:A3)</f><v>0</v></c></row><row r="5"><c r="A5"><v>3</v></c><c r="B5"><v>20</v></c><c r="C5"><f>IFS(A4&gt;5,"big",A4&gt;1,"mid",TRUE,"small")</f><v>0</v></c></row><row r="6"><c r="A6"><v>7</v></c><c r="B6"><v>30</v></c><c r="C6"><f>XLOOKUP(7,Detail!A1:A3,Detail!A1:A3)</f><v>0</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet2.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>5</v></c></row><row r="2"><c r="A2"><v>7</v></c></row><row r="3"><c r="A3"><v>9</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        let ir = xlsx_to_ir(&buf).expect("multi-sheet formula xlsx");
+        let joined: String = ir
+            .pages
+            .iter()
+            .flat_map(|page| page.blocks.iter())
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("app\t6\t21"), "summary row 1: {joined}");
+        assert!(
+            joined.contains("apricot\t2\t1001"),
+            "summary row 2: {joined}"
+        );
+        assert!(
+            joined.contains("banana\t46387\t2026"),
+            "summary row 3: {joined}"
+        );
+        assert!(joined.contains("2\t10\t155"), "summary row 4: {joined}");
+        assert!(joined.contains("3\t20\tmid"), "summary row 5: {joined}");
+        assert!(joined.contains("7\t30\t7"), "summary row 6: {joined}");
+    }
+
+    #[test]
+    fn resolves_sheet_paths_from_workbook_relationships() {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Second" sheetId="2" r:id="rIdB"/><sheet name="First" sheetId="1" r:id="rIdA"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/_rels/workbook.xml.rels", options)
+                .unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rIdB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>FirstCell</t></is></c><c r="B1"><f>Second!A1+1</f><v>0</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet2.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>41</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        let ir = xlsx_to_ir(&buf).expect("reordered sheets xlsx");
+        let pages: Vec<String> = ir
+            .pages
+            .iter()
+            .map(|page| {
+                page.blocks
+                    .iter()
+                    .filter_map(|block| match &block.kind {
+                        BlockKind::Text(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect();
+        assert!(pages[0].contains("Sheet: Second"), "{pages:?}");
+        assert!(pages[0].contains("41"), "{pages:?}");
+        assert!(pages[1].contains("Sheet: First"), "{pages:?}");
+        assert!(pages[1].contains("FirstCell"), "{pages:?}");
+        assert!(pages[1].contains("42"), "{pages:?}");
     }
 }
 

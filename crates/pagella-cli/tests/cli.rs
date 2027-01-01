@@ -5440,3 +5440,80 @@ fn convert_xlsx_with_image_to_xlsx_pdf_and_pptx() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_xlsx_cross_sheet_wildcard_and_date_formulas() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-formula-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("formulas.xlsx");
+    let xlsx = zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Summary" sheetId="1"/><sheet name="Detail" sheetId="2"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>app</t></is></c><c r="B1"><f>Detail!A1+1</f><v>0</v></c><c r="C1"><f>SUM(Detail!A1:A3)</f><v>0</v></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>apricot</t></is></c><c r="B2"><f>COUNTIF(A1:A2,"ap*")</f><v>0</v></c><c r="C2"><f>1E3+1</f><v>0</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>banana</t></is></c><c r="B3"><f>DATE(2026,12,31)</f><v>0</v></c><c r="C3"><f>YEAR(B3)</f><v>0</v></c></row><row r="4"><c r="A4"><v>2</v></c><c r="B4"><v>10</v></c><c r="C4"><f>SUMPRODUCT(Detail!A1:A3,Detail!A1:A3)</f><v>0</v></c></row><row r="5"><c r="A5"><v>3</v></c><c r="B5"><v>20</v></c><c r="C5"><f>IFS(A4&gt;5,"big",A4&gt;1,"mid",TRUE,"small")</f><v>0</v></c></row><row r="6"><c r="A6"><v>7</v></c><c r="B6"><v>30</v></c><c r="C6"><f>XLOOKUP(7,Detail!A1:A3,Detail!A1:A3)</f><v>0</v></c></row></sheetData></worksheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>5</v></c></row><row r="2"><c r="A2"><v>7</v></c></row><row r="3"><c r="A3"><v>9</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    std::fs::write(&input, xlsx).expect("write input");
+    let out_xlsx = dir.join("out.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_xlsx.to_str().expect("xlsx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_xlsx).expect("read out xlsx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open xlsx");
+    let mut sheet1 = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .expect("sheet1")
+        .read_to_string(&mut sheet1)
+        .expect("read sheet1");
+    for needle in [
+        "<f>Detail!A1+1</f><v>6</v>",
+        "<f>SUM(Detail!A1:A3)</f><v>21</v>",
+        "<f>COUNTIF(A1:A2,&quot;ap*&quot;)</f><v>2</v>",
+        "<f>1E3+1</f><v>1001</v>",
+        "<f>DATE(2026,12,31)</f><v>46387</v>",
+        "<f>YEAR(B3)</f><v>2026</v>",
+        "<f>SUMPRODUCT(Detail!A1:A3,Detail!A1:A3)</f><v>155</v>",
+        "<f>IFS(A4&gt;5,&quot;big&quot;,A4&gt;1,&quot;mid&quot;,TRUE,&quot;small&quot;)</f><v>mid</v>",
+        "<f>XLOOKUP(7,Detail!A1:A3,Detail!A1:A3)</f><v>7</v>",
+    ] {
+        assert!(sheet1.contains(needle), "missing {needle}: {sheet1}");
+    }
+    let out_pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", out_pdf.to_str().expect("pdf")]);
+    let plain = stdout(&text);
+    for needle in ["6", "21", "1001", "46387", "2026", "155", "mid"] {
+        assert!(plain.contains(needle), "pdf text missing {needle}: {plain}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
