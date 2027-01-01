@@ -795,6 +795,10 @@ pub fn ir_to_docx_with_images(
             }
             vec![DocxSection {
                 break_after_block: None,
+                section_type: None,
+                title_pg: false,
+                even_and_odd_headers: false,
+                col_items: Vec::new(),
                 headers,
                 footers,
                 pg_sz: Vec::new(),

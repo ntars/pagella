@@ -627,6 +627,9 @@ struct SectionLayout {
     margins: PageMargins,
     columns: usize,
     column_space: f64,
+    column_widths: Vec<f64>,
+    column_separator: bool,
+    section_type: String,
     header_distance: f64,
     footer_distance: f64,
     headers: Vec<(String, String)>,
@@ -639,6 +642,9 @@ impl Default for SectionLayout {
             margins: PageMargins::default(),
             columns: 1,
             column_space: 36.0,
+            column_widths: Vec::new(),
+            column_separator: false,
+            section_type: "nextPage".to_owned(),
             header_distance: 36.0,
             footer_distance: 36.0,
             headers: Vec::new(),
@@ -681,7 +687,7 @@ fn parse_section_layouts(document: &IrDocument) -> Vec<SectionLayout> {
     let Some(sections) = value.as_array() else {
         return Vec::new();
     };
-    sections
+    let mut layouts = sections
         .iter()
         .map(|section| {
             let mut layout = SectionLayout::default();
@@ -717,14 +723,51 @@ fn parse_section_layouts(document: &IrDocument) -> Vec<SectionLayout> {
                             layout.column_space = value / 20.0;
                         }
                     }
+                    "sep" => {
+                        layout.column_separator = matches!(raw.as_str(), "1" | "true" | "True");
+                    }
                     _ => {}
                 }
+            }
+            if let Some(items) = section
+                .get("col_items")
+                .and_then(serde_json::Value::as_array)
+            {
+                for item in items {
+                    let pairs = parse_attribute_pairs(Some(item));
+                    let mut width = None;
+                    for (key, raw) in pairs {
+                        let key = key.strip_prefix("w:").unwrap_or(&key);
+                        if key == "w"
+                            && let Ok(value) = raw.parse::<f64>()
+                            && value.is_finite()
+                            && value > 0.0
+                        {
+                            width = Some(value / 20.0);
+                        }
+                    }
+                    if let Some(width) = width {
+                        layout.column_widths.push(width);
+                    }
+                }
+            }
+            if let Some(section_type) = section.get("type").and_then(serde_json::Value::as_str) {
+                layout.section_type = section_type.to_owned();
             }
             layout.headers = parse_attribute_pairs(section.get("headers"));
             layout.footers = parse_attribute_pairs(section.get("footers"));
             layout
         })
-        .collect()
+        .collect::<Vec<_>>();
+    for index in 1..layouts.len() {
+        if layouts[index].headers.is_empty() {
+            layouts[index].headers = layouts[index - 1].headers.clone();
+        }
+        if layouts[index].footers.is_empty() {
+            layouts[index].footers = layouts[index - 1].footers.clone();
+        }
+    }
+    layouts
 }
 
 fn collect_note_refs(text: &str, refs: &mut Vec<(String, String)>) {
@@ -906,31 +949,167 @@ fn select_header_footer(
     find("default")
 }
 
+fn column_metrics(layout: &SectionLayout, width: f64, height: f64) -> (Vec<f64>, Vec<f64>, f64) {
+    let margin = layout.margins;
+    let max_width = (width - margin.left - margin.right).max(40.0);
+    let columns = layout.columns.max(1).max(layout.column_widths.len().min(4));
+    let space = if columns > 1 {
+        layout.column_space.max(0.0)
+    } else {
+        0.0
+    };
+    let equal = if columns > 1 {
+        ((max_width - space * (columns as f64 - 1.0)) / columns as f64).max(20.0)
+    } else {
+        max_width
+    };
+    let widths: Vec<f64> = if layout.column_widths.len() == columns
+        && layout
+            .column_widths
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+    {
+        layout.column_widths.clone()
+    } else {
+        vec![equal; columns]
+    };
+    let mut xs = Vec::with_capacity(columns);
+    let mut x = margin.left;
+    for column_width in &widths {
+        xs.push(x);
+        x += *column_width + space;
+    }
+    let _ = height;
+    (widths, xs, space)
+}
+
+fn balance_page_columns(current: &mut LayoutPage, layout: &SectionLayout) {
+    let columns = layout.columns.max(1).max(layout.column_widths.len().min(4));
+    if columns <= 1
+        || current.lines.is_empty()
+        || !current.images.is_empty()
+        || !current.rects.is_empty()
+        || !current.formulas.is_empty()
+        || !current.styled_lines.is_empty()
+    {
+        return;
+    }
+    let (_, column_xs, _) = column_metrics(layout, current.width, current.height);
+    if column_xs.len() < 2
+        || current
+            .lines
+            .iter()
+            .any(|line| line.bbox.x >= column_xs[1] - 1.0)
+    {
+        return;
+    }
+    let total = current.lines.len();
+    if total < 2 {
+        return;
+    }
+    let margin = layout.margins;
+    let per_column = total.div_ceil(columns);
+    let lines = std::mem::take(&mut current.lines);
+    let mut next_y = vec![margin.top; columns];
+    for (index, mut line) in lines.into_iter().enumerate() {
+        let column = (index / per_column).min(columns - 1);
+        let font_size = sanitize_dimension(line.style.font_size, 12.0);
+        let y = next_y[column];
+        let dx = column_xs[column] - line.bbox.x;
+        line.bbox.x += dx;
+        line.bbox.y = y;
+        line.baseline = y + font_size * 0.8;
+        for glyph in &mut line.glyphs {
+            glyph.bbox.x += dx;
+            glyph.bbox.y = y;
+            glyph.origin.x += dx;
+            glyph.origin.y = line.baseline;
+        }
+        next_y[column] += font_size * 1.2;
+        current.lines.push(line);
+    }
+}
+
+fn add_column_separators(current: &mut LayoutPage, layout: &SectionLayout) {
+    let columns = layout.columns.max(1).max(layout.column_widths.len().min(4));
+    if !layout.column_separator || columns <= 1 {
+        return;
+    }
+    let (_, column_xs, space) = column_metrics(layout, current.width, current.height);
+    let height = (current.height - layout.margins.top - layout.margins.bottom).max(0.0);
+    for column_x in column_xs.iter().skip(1) {
+        let x = column_x - space / 2.0;
+        current.rects.push(LayoutRect {
+            x: x - 0.25,
+            y: layout.margins.top,
+            width: 0.5,
+            height,
+            fill: Some([0, 0, 0]),
+            stroke: None,
+        });
+    }
+}
+
+fn push_layout_page(
+    pages: &mut Vec<LayoutPage>,
+    mut current: LayoutPage,
+    layouts: &[SectionLayout],
+) {
+    if let Some(layout) = layouts.get(current.source_page) {
+        balance_page_columns(&mut current, layout);
+        add_column_separators(&mut current, layout);
+    }
+    pages.push(current);
+}
+
 fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -> Vec<LayoutPage> {
     let layouts = parse_section_layouts(document);
     let aux = DocxAux::collect(document, &layouts);
     let cell_styles = xlsx_cell_styles(document);
-    let mut pages = Vec::new();
+    let mut pages: Vec<LayoutPage> = Vec::new();
+    let mut current = LayoutPage::new(595.0, 842.0, 0, true);
+    let mut has_current = false;
+    let mut column = 0usize;
+    let mut cursor_y = 72.0;
     for (page_index, source_page) in document.pages.iter().enumerate() {
         let layout = layouts.get(page_index).cloned().unwrap_or_default();
         let width = sanitize_dimension(source_page.width, 595.0);
         let height = sanitize_dimension(source_page.height, 842.0);
         let margin = layout.margins;
-        let max_width = (width - margin.left - margin.right).max(40.0);
-        let columns = layout.columns.max(1);
-        let column_space = if columns > 1 {
-            layout.column_space.max(0.0)
+        let columns = layout.columns.max(1).max(layout.column_widths.len().min(4));
+        let (layout_column_widths, layout_column_xs, _column_space) =
+            column_metrics(&layout, width, height);
+        let layout_equal_width = if columns > 1 {
+            ((width
+                - margin.left
+                - margin.right
+                - layout.column_space.max(0.0) * (columns as f64 - 1.0))
+                / columns as f64)
+                .max(20.0)
         } else {
-            0.0
+            (width - margin.left - margin.right).max(40.0)
         };
-        let column_width = if columns > 1 {
-            ((max_width - column_space * (columns as f64 - 1.0)) / columns as f64).max(20.0)
-        } else {
-            max_width
-        };
-        let mut column = 0usize;
-        let mut cursor_y = margin.top;
-        let mut current = LayoutPage::new(width, height, page_index, true);
+        let section_type = layout.section_type.to_ascii_lowercase();
+        let continuous = section_type == "continuous"
+            && has_current
+            && (current.width - width).abs() < 0.5
+            && (current.height - height).abs() < 0.5;
+        if !continuous {
+            if has_current && (!current.is_empty() || pages.is_empty()) {
+                push_layout_page(&mut pages, current, &layouts);
+            }
+            if matches!(section_type.as_str(), "evenpage" | "oddpage") && !pages.is_empty() {
+                let want_even = section_type == "evenpage";
+                let next_number = pages.len() + 1;
+                if (next_number % 2 == 0) != want_even {
+                    pages.push(LayoutPage::new(width, height, page_index, false));
+                }
+            }
+            current = LayoutPage::new(width, height, page_index, true);
+            has_current = true;
+            column = 0;
+            cursor_y = margin.top;
+        }
         let mut block_index = 0usize;
         while block_index < source_page.blocks.len() {
             let block = &source_page.blocks[block_index];
@@ -966,6 +1145,11 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     }
                     consumed += 1;
                 }
+                let column_width = layout_column_widths
+                    .get(column)
+                    .copied()
+                    .unwrap_or(layout_equal_width);
+                let column_x = layout_column_xs.get(column).copied().unwrap_or(margin.left);
                 if *columns > 0 && *rows > 0 {
                     let mut widths: Vec<f64> = if column_widths.len() == *columns
                         && column_widths
@@ -1016,8 +1200,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                 &margin,
                             );
                         }
-                        let mut cell_x =
-                            margin.left + column as f64 * (column_width + column_space);
+                        let mut cell_x = column_x;
                         for cell_column in 0..*columns {
                             let cell_width = widths
                                 .get(cell_column)
@@ -1142,6 +1325,11 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
             } = &block.kind
                 && let Some(index) = image_indices.get(&resource.name)
             {
+                let column_width = layout_column_widths
+                    .get(column)
+                    .copied()
+                    .unwrap_or(layout_equal_width);
+                let column_x = layout_column_xs.get(column).copied().unwrap_or(margin.left);
                 let image_width = sanitize_dimension(block.bbox.width, 120.0).min(column_width);
                 let image_height = sanitize_dimension(block.bbox.height, 80.0);
                 if cursor_y + image_height > height - margin.bottom && !current.is_empty() {
@@ -1157,7 +1345,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                         &margin,
                     );
                 }
-                let x = margin.left + column as f64 * (column_width + column_space);
+                let x = column_x;
                 current.images.push(LayoutImage {
                     index: *index,
                     x,
@@ -1175,6 +1363,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 }
                 .or_else(|| parse_latex(&formula.text).ok())
                 .unwrap_or_else(|| MathNode::Text(formula.text.clone()));
+                let column_x = layout_column_xs.get(column).copied().unwrap_or(margin.left);
                 let font_size = 12.0;
                 let layout = layout_math(&parsed, margin.left, 0.0, font_size);
                 let total_height = layout.height + layout.depth;
@@ -1191,7 +1380,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                         &margin,
                     );
                 }
-                let x = margin.left + column as f64 * (column_width + column_space);
+                let x = column_x;
                 let baseline = cursor_y + layout.height.max(font_size * 0.8);
                 let placed = layout_math(&parsed, x, baseline, font_size);
                 current.formulas.extend(placed.ops);
@@ -1205,6 +1394,10 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     continue;
                 }
                 let style = source_line.style.clone();
+                let column_width = layout_column_widths
+                    .get(column)
+                    .copied()
+                    .unwrap_or(layout_equal_width);
                 let wrapped = wrap_text(text, &style, column_width);
                 let font_size = sanitize_dimension(style.font_size, 12.0);
                 let line_height = if style.line_height.is_finite() && style.line_height > 0.0 {
@@ -1239,9 +1432,13 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     } else {
                         0.0
                     };
+                    let column_width = layout_column_widths
+                        .get(column)
+                        .copied()
+                        .unwrap_or(layout_equal_width);
+                    let column_x = layout_column_xs.get(column).copied().unwrap_or(margin.left);
                     let visible_width = text_width(wrapped_text, font_size);
                     let usable = (column_width - first_indent).max(0.0);
-                    let column_x = margin.left + column as f64 * (column_width + column_space);
                     let x = match style.text_align {
                         TextAlign::Center => {
                             column_x + first_indent + (usable - visible_width).max(0.0) / 2.0
@@ -1263,9 +1460,9 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
             }
             block_index += 1;
         }
-        if !current.is_empty() || pages.is_empty() {
-            pages.push(current);
-        }
+    }
+    if has_current && (!current.is_empty() || pages.is_empty()) {
+        push_layout_page(&mut pages, current, &layouts);
     }
     let total_pages = pages.len();
     for (index, page) in pages.iter_mut().enumerate() {
@@ -3020,5 +3217,149 @@ mod tests {
             .collect::<Vec<_>>()
             .join("|");
         assert!(joined.contains("Merged"), "merged cell text: {joined}");
+    }
+    fn simple_text_block(text: &str) -> Block {
+        Block {
+            bbox: Rect::new(72.0, 80.0, 400.0, 12.0),
+            kind: BlockKind::Text(text.to_owned()),
+            lines: vec![Line {
+                bbox: Rect::new(72.0, 80.0, 400.0, 12.0),
+                baseline: 90.0,
+                glyphs: Vec::new(),
+                text: text.to_owned(),
+                style: Style::default(),
+            }],
+            reading_order: 0,
+        }
+    }
+
+    #[test]
+    fn lays_out_continuous_sections_without_forcing_page_break() {
+        let sections = serde_json::json!([
+            {
+                "pg_mar": [
+                    ["w:top", "1000"],
+                    ["w:right", "1000"],
+                    ["w:bottom", "1000"],
+                    ["w:left", "1000"]
+                ],
+                "cols": [["w:num", "1"]]
+            },
+            {
+                "type": "continuous",
+                "pg_mar": [
+                    ["w:top", "1000"],
+                    ["w:right", "1000"],
+                    ["w:bottom", "1000"],
+                    ["w:left", "1000"]
+                ],
+                "cols": [["w:num", "1"]]
+            }
+        ])
+        .to_string();
+        let document = IrDocument {
+            pages: vec![
+                Page {
+                    width: 595.0,
+                    height: 842.0,
+                    blocks: vec![simple_text_block("SecOne")],
+                    reading_order: Vec::new(),
+                },
+                Page {
+                    width: 595.0,
+                    height: 842.0,
+                    blocks: vec![simple_text_block("SecTwo")],
+                    reading_order: Vec::new(),
+                },
+            ],
+            resources: Vec::new(),
+            annotations: vec![Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: sections,
+                alt: Some("docx-sections".to_owned()),
+                block: None,
+                resource: None,
+            }],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let pages = layout_pages(&document, &HashMap::new());
+        assert_eq!(
+            pages.len(),
+            1,
+            "continuous section must continue on the same page"
+        );
+        let texts: Vec<&str> = pages[0]
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        assert!(
+            texts.contains(&"SecOne") && texts.contains(&"SecTwo"),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn balances_short_columns_and_honors_unequal_col_widths() {
+        let blocks: Vec<Block> = (1..=6)
+            .map(|index| simple_text_block(&format!("Line{index}")))
+            .collect();
+        let sections = serde_json::json!([{
+            "pg_mar": [
+                ["w:top", "1000"],
+                ["w:right", "1000"],
+                ["w:bottom", "1000"],
+                ["w:left", "1000"]
+            ],
+            "cols": [["w:num", "2"], ["w:space", "720"]],
+            "col_items": [
+                [["w:w", "4000"], ["w:space", "720"]],
+                [["w:w", "6000"]]
+            ]
+        }])
+        .to_string();
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: vec![Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: sections,
+                alt: Some("docx-sections".to_owned()),
+                block: None,
+                resource: None,
+            }],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let pages = layout_pages(&document, &HashMap::new());
+        assert_eq!(pages.len(), 1);
+        let lines: Vec<(&str, f64)> = pages[0]
+            .lines
+            .iter()
+            .filter(|line| line.text.starts_with("Line"))
+            .map(|line| (line.text.as_str(), line.bbox.x))
+            .collect();
+        let left = lines.iter().filter(|(_, x)| *x < 200.0).count();
+        let right: Vec<f64> = lines
+            .iter()
+            .filter(|(_, x)| *x >= 200.0)
+            .map(|(_, x)| *x)
+            .collect();
+        assert_eq!(left, 3, "short section columns must be balanced: {lines:?}");
+        assert_eq!(right.len(), 3, "right column lines missing: {lines:?}");
+        assert!(
+            right.iter().all(|x| (*x - 286.0).abs() <= 1.0),
+            "unequal w:col second column x should be 50+200+36=286: {lines:?}"
+        );
     }
 }

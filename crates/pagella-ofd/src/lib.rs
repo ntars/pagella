@@ -1198,11 +1198,37 @@ fn pt_to_mm(value: f64) -> f64 {
 pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
     use std::io::Write as _;
 
+    let running = pagella_ir::docx_running_aux(document);
+    let total_pages = document.pages.len().max(1);
     let mut page_parts: Vec<(String, String)> = Vec::new();
     let mut page_entries = String::new();
     for (index, page) in document.pages.iter().enumerate() {
         let mut text_objects = String::new();
-        for (object_index, block) in page.blocks.iter().enumerate() {
+        let mut next_id = 1usize;
+        let header = running.headers.get(index).cloned().unwrap_or_default();
+        if !header.trim().is_empty() {
+            let text =
+                pagella_ir::render_text_placeholders_for_page(&header, index + 1, total_pages);
+            let boundary = format!(
+                "{:.2} {:.2} {:.2} {:.2}",
+                pt_to_mm(36.0),
+                pt_to_mm(16.0),
+                pt_to_mm((page.width - 72.0).max(40.0)),
+                pt_to_mm(16.0)
+            );
+            text_objects.push_str(&format!(
+                "    <ofd:TextObject ID=\"{id}\" Boundary=\"{boundary}\" Font=\"1\" Size=\"10.00\"><ofd:TextCode X=\"{x:.2}\" Y=\"{y:.2}\">{escaped}</ofd:TextCode></ofd:TextObject>\n",
+                id = next_id,
+                x = pt_to_mm(36.0),
+                y = pt_to_mm(16.0),
+                escaped = ofd_xml_escape(&text),
+            ));
+            next_id += 1;
+        }
+        for (block_index, block) in page.blocks.iter().enumerate() {
+            if running.skip_blocks.contains(&(index, block_index as u32)) {
+                continue;
+            }
             let text = match &block.kind {
                 BlockKind::Text(text) => text.clone(),
                 _ => block
@@ -1235,10 +1261,31 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
             );
             text_objects.push_str(&format!(
                 "    <ofd:TextObject ID=\"{id}\" Boundary=\"{boundary}\" Font=\"1\" Size=\"{size:.2}\"><ofd:TextCode X=\"{x:.2}\" Y=\"{y:.2}\">{escaped}</ofd:TextCode></ofd:TextObject>\n",
-                id = object_index + 1,
+                id = next_id,
                 size = font_size,
                 x = pt_to_mm(block.bbox.x),
                 y = pt_to_mm(block.bbox.y),
+                escaped = ofd_xml_escape(&text),
+            ));
+            next_id += 1;
+        }
+        let footer = running.footers.get(index).cloned().unwrap_or_default();
+        if !footer.trim().is_empty() {
+            let text =
+                pagella_ir::render_text_placeholders_for_page(&footer, index + 1, total_pages);
+            let y = (page.height - 32.0).max(0.0);
+            let boundary = format!(
+                "{:.2} {:.2} {:.2} {:.2}",
+                pt_to_mm(36.0),
+                pt_to_mm(y),
+                pt_to_mm((page.width - 72.0).max(40.0)),
+                pt_to_mm(16.0)
+            );
+            text_objects.push_str(&format!(
+                "    <ofd:TextObject ID=\"{id}\" Boundary=\"{boundary}\" Font=\"1\" Size=\"10.00\"><ofd:TextCode X=\"{x:.2}\" Y=\"{y:.2}\">{escaped}</ofd:TextCode></ofd:TextObject>\n",
+                id = next_id,
+                x = pt_to_mm(36.0),
+                y = pt_to_mm(y),
                 escaped = ofd_xml_escape(&text),
             ));
         }

@@ -1171,10 +1171,23 @@ fn xml_escape(text: &str) -> String {
 pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
     use std::io::Write as _;
 
+    let running = pagella_ir::docx_running_aux(document);
+    let total_pages = document.pages.len().max(1);
     let mut chapters = Vec::new();
     for (index, page) in document.pages.iter().enumerate() {
         let mut body = String::new();
-        for block in &page.blocks {
+        let header = running.headers.get(index).cloned().unwrap_or_default();
+        if !header.trim().is_empty() {
+            let text =
+                pagella_ir::render_text_placeholders_for_page(&header, index + 1, total_pages);
+            body.push_str("<p class=\"docx-header\">");
+            body.push_str(&xml_escape(&text));
+            body.push_str("</p>\n");
+        }
+        for (block_index, block) in page.blocks.iter().enumerate() {
+            if running.skip_blocks.contains(&(index, block_index as u32)) {
+                continue;
+            }
             let text = match &block.kind {
                 BlockKind::Text(text) => text.clone(),
                 BlockKind::Table { .. } => block
@@ -1194,6 +1207,14 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
                 continue;
             }
             body.push_str("<p>");
+            body.push_str(&xml_escape(&text));
+            body.push_str("</p>\n");
+        }
+        let footer = running.footers.get(index).cloned().unwrap_or_default();
+        if !footer.trim().is_empty() {
+            let text =
+                pagella_ir::render_text_placeholders_for_page(&footer, index + 1, total_pages);
+            body.push_str("<p class=\"docx-footer\">");
             body.push_str(&xml_escape(&text));
             body.push_str("</p>\n");
         }

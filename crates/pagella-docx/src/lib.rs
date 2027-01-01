@@ -97,6 +97,8 @@ pub struct DocxPackage {
     pub comments: Option<DocxPart>,
     /// Binary media parts keyed by package path (for example `word/media/pic.png`).
     pub media: HashMap<String, Vec<u8>>,
+    /// Whether `word/settings.xml` enables `w:evenAndOddHeaders`.
+    pub even_and_odd_headers: bool,
 }
 
 impl DocxPackage {
@@ -111,6 +113,10 @@ impl DocxPackage {
         let numbering_xml = read_optional_part(&mut archive, "word/numbering.xml")?;
         let theme_xml = read_optional_part(&mut archive, "word/theme/theme1.xml")?;
         let document_rels_xml = read_optional_part(&mut archive, "word/_rels/document.xml.rels")?;
+        let settings_xml = read_optional_part(&mut archive, "word/settings.xml")?;
+        let even_and_odd_headers = settings_xml
+            .as_deref()
+            .is_some_and(|xml| xml.contains("evenAndOddHeaders"));
         let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
         let mut headers = Vec::new();
         let mut footers = Vec::new();
@@ -164,6 +170,7 @@ impl DocxPackage {
             endnotes,
             comments,
             media,
+            even_and_odd_headers,
         })
     }
 
@@ -1388,6 +1395,220 @@ pub fn docx_to_ir_with_warnings(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWar
     convert_docx(bytes)
 }
 
+fn emit_textbox_blocks(
+    root: roxmltree::Node<'_, '_>,
+    styles: &Styles,
+    resources: &mut Vec<ResourceRef>,
+    blocks: &mut Vec<Block>,
+    cursor_y_out: &mut f64,
+) {
+    let mut cursor_y = *cursor_y_out;
+    for textbox in root
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "txbxContent")
+    {
+        for paragraph in textbox
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "p")
+        {
+            let text = paragraph
+                .descendants()
+                .filter(|descendant| {
+                    descendant.is_element()
+                        && descendant.tag_name().name() == "t"
+                        && is_wordprocessingml(*descendant)
+                })
+                .filter_map(|text_node| text_node.text())
+                .collect::<String>();
+            if text.is_empty() {
+                continue;
+            }
+            let style = styles.defaults.clone();
+            let font_size = style
+                .size_half_points
+                .map(|value| value / 2.0)
+                .unwrap_or(12.0);
+            let advance = font_size * 0.5;
+            let width = advance * text.chars().count() as f64;
+            let bbox = Rect::new(72.0, cursor_y, width, font_size);
+            let font_resource = style
+                .font_family
+                .clone()
+                .or_else(|| {
+                    style
+                        .font_theme
+                        .as_deref()
+                        .and_then(|token| styles.theme.resolve(token))
+                })
+                .map(|family| intern_font(resources, family));
+            let (red, green, blue) = style.color.unwrap_or((0.0, 0.0, 0.0));
+            let glyphs = text
+                .chars()
+                .enumerate()
+                .map(|(index, character)| Glyph {
+                    bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
+                    origin: Point {
+                        x: 72.0 + index as f64 * advance,
+                        y: cursor_y + font_size * 0.8,
+                    },
+                    character,
+                    advance,
+                    resource: font_resource.clone(),
+                })
+                .collect();
+            blocks.push(Block {
+                bbox,
+                kind: BlockKind::Text(text.clone()),
+                lines: vec![Line {
+                    bbox,
+                    baseline: cursor_y + font_size * 0.8,
+                    glyphs,
+                    text,
+                    style: Style {
+                        font: font_resource,
+                        font_size,
+                        color: Color { red, green, blue },
+                        ..Style::default()
+                    },
+                }],
+                reading_order: blocks.len() as u32,
+            });
+            cursor_y += font_size * 1.2;
+        }
+    }
+    *cursor_y_out = cursor_y;
+}
+
+fn parse_quoted_strings(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] != '"' {
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let mut value = String::new();
+        while index < chars.len() {
+            if chars[index] == '"' {
+                if index + 1 < chars.len() && chars[index + 1] == '"' {
+                    value.push('"');
+                    index += 2;
+                } else {
+                    index += 1;
+                    break;
+                }
+            } else {
+                value.push(chars[index]);
+                index += 1;
+            }
+        }
+        out.push(value);
+    }
+    out
+}
+
+fn evaluate_if_condition(condition: &str) -> Option<bool> {
+    let operators = ["<=", ">=", "<>", "=", "<", ">"];
+    for operator in operators {
+        if let Some((left, right)) = condition.split_once(operator) {
+            let left = left.trim();
+            let right = right.trim();
+            let left_num = left.parse::<f64>().ok();
+            let right_num = right.parse::<f64>().ok();
+            let ordering = if let (Some(a), Some(b)) = (left_num, right_num) {
+                a.partial_cmp(&b)?
+            } else {
+                left.trim_matches('"')
+                    .to_lowercase()
+                    .cmp(&right.trim_matches('"').to_lowercase())
+            };
+            let matched = match operator {
+                "=" => ordering == std::cmp::Ordering::Equal,
+                "<>" => ordering != std::cmp::Ordering::Equal,
+                "<" => ordering == std::cmp::Ordering::Less,
+                ">" => ordering == std::cmp::Ordering::Greater,
+                "<=" => ordering != std::cmp::Ordering::Greater,
+                ">=" => ordering != std::cmp::Ordering::Less,
+                _ => false,
+            };
+            return Some(matched);
+        }
+    }
+    None
+}
+
+fn evaluate_if_field(instr: &str) -> Option<String> {
+    let trimmed = instr.trim();
+    let rest = trimmed
+        .strip_prefix("IF")
+        .or_else(|| trimmed.strip_prefix("if"))?;
+    let quote_start = rest.find('"')?;
+    let condition = rest[..quote_start].trim();
+    let quoted = parse_quoted_strings(&rest[quote_start..]);
+    if quoted.len() < 2 {
+        return None;
+    }
+    let result = evaluate_if_condition(condition)?;
+    Some(if result {
+        quoted[0].clone()
+    } else {
+        quoted[1].clone()
+    })
+}
+
+fn evaluate_seq_field(instr: &str, counters: &mut HashMap<String, usize>) -> Option<String> {
+    let mut parts = instr.split_whitespace();
+    let head = parts.next()?;
+    if !head.eq_ignore_ascii_case("SEQ") {
+        return None;
+    }
+    let identifier = parts.next()?.trim_matches('"').to_ascii_lowercase();
+    let count = counters.entry(identifier).or_insert(0);
+    *count += 1;
+    let value = *count;
+    let upper = instr.to_ascii_uppercase();
+    Some(if upper.contains("\\* ROMAN") {
+        to_roman(value as u64)
+    } else if upper.contains("\\* ALPHABET") {
+        to_letters(value as u64)
+    } else {
+        value.to_string()
+    })
+}
+
+fn evaluate_field_token(
+    kind: &str,
+    instr: &str,
+    cached: &str,
+    seq_counters: &mut HashMap<String, usize>,
+    field_losses: &mut Vec<(String, String)>,
+) -> String {
+    let display = match kind {
+        "SEQ" => match evaluate_seq_field(instr, seq_counters) {
+            Some(display) => display,
+            None => {
+                field_losses.push((instr.to_owned(), cached.to_owned()));
+                cached.to_owned()
+            }
+        },
+        "IF" => match evaluate_if_field(instr) {
+            Some(display) => display,
+            None => {
+                field_losses.push((instr.to_owned(), cached.to_owned()));
+                cached.to_owned()
+            }
+        },
+        "DATE" => {
+            field_losses.push((instr.to_owned(), cached.to_owned()));
+            cached.to_owned()
+        }
+        _ => cached.to_owned(),
+    };
+    field_token(kind, instr.trim(), &display)
+}
+
 fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxError> {
     let package = DocxPackage::parse(bytes)?;
     let xml = roxmltree::Document::parse(&package.document_xml)
@@ -1416,6 +1637,8 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
     let mut annotations: Vec<Annotation> = Vec::new();
     let mut warnings: Vec<DocxWarning> = Vec::new();
     let mut list_counters = HashMap::new();
+    let mut seq_counters: HashMap<String, usize> = HashMap::new();
+    let mut field_losses: Vec<(String, String)> = Vec::new();
     let mut cursor_y = 72.0;
     let existing_aux_parts: HashSet<String> = package
         .headers
@@ -1475,6 +1698,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         }
         if body_tag == "tbl" {
             emit_table(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
+            emit_textbox_blocks(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
             continue;
         }
         if body_tag != "p" {
@@ -1522,7 +1746,13 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     field_nodes.push((
                         descendant.range().start,
                         descendant.range().end,
-                        field_token(kind, instr.trim(), &display),
+                        evaluate_field_token(
+                            kind,
+                            &instr,
+                            &display,
+                            &mut seq_counters,
+                            &mut field_losses,
+                        ),
                     ));
                 }
             } else if name == "hyperlink" {
@@ -1572,7 +1802,13 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                             field_nodes.push((
                                 start,
                                 end,
-                                field_token(kind, instr.trim(), &display),
+                                evaluate_field_token(
+                                    kind,
+                                    &instr,
+                                    &display,
+                                    &mut seq_counters,
+                                    &mut field_losses,
+                                ),
                             ));
                         }
                     }
@@ -1652,6 +1888,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                         &mut blocks,
                         &mut cursor_y,
                     );
+                    emit_textbox_blocks(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
                     if let Some(sect_pr) = child_element(node, "pPr")
                         .and_then(|properties| child_element(properties, "sectPr"))
                     {
@@ -1768,6 +2005,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             &mut blocks,
             &mut cursor_y,
         );
+        emit_textbox_blocks(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
         if let Some(sect_pr) =
             child_element(node, "pPr").and_then(|properties| child_element(properties, "sectPr"))
         {
@@ -1809,8 +2047,23 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             let cols = child_element(sect_pr, "cols")
                 .map(element_attributes)
                 .unwrap_or_default();
+            let col_items = child_element(sect_pr, "cols")
+                .map(|cols| {
+                    cols.children()
+                        .filter(|node| node.is_element() && node.tag_name().name() == "col")
+                        .map(element_attributes)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let section_type =
+                child_element(sect_pr, "type").and_then(|node| attr_value(node, "val"));
+            let title_pg = child_element(sect_pr, "titlePg").is_some();
             DocxSection {
                 break_after_block,
+                section_type,
+                title_pg,
+                even_and_odd_headers: package.even_and_odd_headers,
+                col_items,
                 headers,
                 footers,
                 pg_sz,
@@ -1837,77 +2090,28 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             resource: None,
         });
     }
-    for textbox in body
-        .descendants()
-        .filter(|node| node.is_element() && node.tag_name().name() == "txbxContent")
-    {
-        for paragraph in textbox
-            .children()
-            .filter(|node| node.is_element() && node.tag_name().name() == "p")
-        {
-            let text = paragraph
-                .descendants()
-                .filter(|descendant| {
-                    descendant.is_element()
-                        && descendant.tag_name().name() == "t"
-                        && is_wordprocessingml(*descendant)
-                })
-                .filter_map(|text_node| text_node.text())
-                .collect::<String>();
-            if text.is_empty() {
-                continue;
-            }
-            let style = styles.defaults.clone();
-            let font_size = style
-                .size_half_points
-                .map(|value| value / 2.0)
-                .unwrap_or(12.0);
-            let advance = font_size * 0.5;
-            let width = advance * text.chars().count() as f64;
-            let bbox = Rect::new(72.0, cursor_y, width, font_size);
-            let font_resource = style
-                .font_family
-                .clone()
-                .or_else(|| {
-                    style
-                        .font_theme
-                        .as_deref()
-                        .and_then(|token| styles.theme.resolve(token))
-                })
-                .map(|family| intern_font(&mut resources, family));
-            let (red, green, blue) = style.color.unwrap_or((0.0, 0.0, 0.0));
-            let glyphs = text
-                .chars()
-                .enumerate()
-                .map(|(index, character)| Glyph {
-                    bbox: Rect::new(72.0 + index as f64 * advance, cursor_y, advance, font_size),
-                    origin: Point {
-                        x: 72.0 + index as f64 * advance,
-                        y: cursor_y + font_size * 0.8,
-                    },
-                    character,
-                    advance,
-                    resource: font_resource.clone(),
-                })
-                .collect();
-            blocks.push(Block {
-                bbox,
-                kind: BlockKind::Text(text.clone()),
-                lines: vec![Line {
-                    bbox,
-                    baseline: cursor_y + font_size * 0.8,
-                    glyphs,
-                    text,
-                    style: Style {
-                        font: font_resource,
-                        font_size,
-                        color: Color { red, green, blue },
-                        ..Style::default()
-                    },
-                }],
-                reading_order: blocks.len() as u32,
+    for (section_index, section) in sections.iter().enumerate() {
+        for (reference_type, part) in &section.headers {
+            annotations.push(Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: part.clone(),
+                alt: Some(format!("docx-header-ref:{section_index}:{reference_type}")),
+                block: None,
+                resource: None,
             });
-            cursor_y += font_size * 1.2;
+        }
+        for (reference_type, part) in &section.footers {
+            annotations.push(Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: part.clone(),
+                alt: Some(format!("docx-footer-ref:{section_index}:{reference_type}")),
+                block: None,
+                resource: None,
+            });
         }
     }
     // Auxiliary WordprocessingML parts (headers, footers, footnotes, endnotes,
@@ -2017,7 +2221,17 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             resources,
             annotations,
             source_format: pagella_ir::source::SourceFormat::Docx,
-            losses: pagella_ir::source::ConversionLoss::default(),
+            losses: {
+                let mut losses = pagella_ir::source::ConversionLoss::default();
+                for (instr, cached) in field_losses {
+                    losses.record(
+                        "docx_field_cached",
+                        Some("word/document.xml"),
+                        format!("field kept cached display: {instr} => {cached}"),
+                    );
+                }
+                losses
+            },
         },
         warnings,
     ))
@@ -2083,6 +2297,14 @@ impl DocxAuxInfo {
 pub(crate) struct DocxSection {
     /// Number of body blocks emitted before this section break.
     pub(crate) break_after_block: Option<usize>,
+    /// `w:type/@w:val` (`nextPage`, `continuous`, `evenPage`, `oddPage`).
+    pub(crate) section_type: Option<String>,
+    /// Whether the section sets `w:titlePg`.
+    pub(crate) title_pg: bool,
+    /// Whether `word/settings.xml` enables `w:evenAndOddHeaders`.
+    pub(crate) even_and_odd_headers: bool,
+    /// Child `w:col` attribute lists for unequal-width columns.
+    pub(crate) col_items: Vec<Vec<(String, String)>>,
     /// `(w:type, part path)` header references in source order.
     pub(crate) headers: Vec<(String, String)>,
     /// `(w:type, part path)` footer references in source order.
@@ -2104,6 +2326,40 @@ pub(crate) fn sections_to_json(sections: &[DocxSection]) -> String {
                 object.insert(
                     "break_after_block".to_owned(),
                     serde_json::Value::from(break_after),
+                );
+            }
+            if let Some(section_type) = &section.section_type {
+                object.insert(
+                    "type".to_owned(),
+                    serde_json::Value::String(section_type.clone()),
+                );
+            }
+            if section.title_pg {
+                object.insert("title_pg".to_owned(), serde_json::Value::Bool(true));
+            }
+            if section.even_and_odd_headers {
+                object.insert(
+                    "even_and_odd_headers".to_owned(),
+                    serde_json::Value::Bool(true),
+                );
+            }
+            if !section.col_items.is_empty() {
+                object.insert(
+                    "col_items".to_owned(),
+                    serde_json::Value::Array(
+                        section
+                            .col_items
+                            .iter()
+                            .map(|attrs| {
+                                serde_json::Value::Array(
+                                    attrs
+                                        .iter()
+                                        .map(|(name, value)| serde_json::json!([name, value]))
+                                        .collect(),
+                                )
+                            })
+                            .collect(),
+                    ),
                 );
             }
             object.insert(
@@ -2160,6 +2416,19 @@ pub(crate) fn parse_sections_json(text: &str) -> Option<Vec<DocxSection>> {
                 .get("break_after_block")
                 .and_then(serde_json::Value::as_u64)
                 .map(|value| value as usize),
+            section_type: object
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            title_pg: object
+                .get("title_pg")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            even_and_odd_headers: object
+                .get("even_and_odd_headers")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            col_items: Vec::new(),
             headers: Vec::new(),
             footers: Vec::new(),
             pg_sz: Vec::new(),
@@ -2185,6 +2454,23 @@ pub(crate) fn parse_sections_json(text: &str) -> Option<Vec<DocxSection>> {
         section.pg_sz = parse_pairs("pg_sz")?;
         section.pg_mar = parse_pairs("pg_mar")?;
         section.cols = parse_pairs("cols")?;
+        if let Some(items) = object
+            .get("col_items")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                let item = item.as_array()?;
+                let mut attrs = Vec::new();
+                for pair in item {
+                    let pair = pair.as_array()?;
+                    attrs.push((
+                        pair.first()?.as_str()?.to_owned(),
+                        pair.get(1)?.as_str()?.to_owned(),
+                    ));
+                }
+                section.col_items.push(attrs);
+            }
+        }
         sections.push(section);
     }
     Some(sections)
@@ -2766,7 +3052,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, vec!["Body", "Textbox"]);
+        assert_eq!(texts, vec!["Textbox", "Body"]);
     }
 
     #[test]
@@ -3200,6 +3486,82 @@ mod tests {
                 && rendered.contains("2026-12-31")
                 && rendered.contains("Yes"),
             "rendered: {rendered}"
+        );
+    }
+    #[test]
+    fn parses_continuous_sections_unequal_cols_textbox_placement_and_fields() {
+        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:p><w:r><w:t>SectionOneBody</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wps:txbx><w:txbxContent><w:p><w:r><w:t>BoxOne</w:t></w:r></w:p></w:txbxContent></wps:txbx></wp:inline></w:drawing></w:r></w:p><w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/><w:cols w:num="2" w:space="720" w:sep="1"><w:col w:w="2880" w:space="720"/><w:col w:w="5760" w:space="0"/></w:cols></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Fig </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>5</w:t></w:r></w:fldSimple><w:r><w:t> and </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>7</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF 1=0 &quot;Yes&quot; &quot;No&quot; "><w:r><w:t>Yes</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2026-12-31</w:t></w:r></w:fldSimple></w:p><w:sectPr><w:type w:val="continuous"/><w:titlePg/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/><w:cols w:num="1" w:space="720"/></w:sectPr></w:body></w:document>"##;
+        let bytes = docx_archive_extra(
+            document,
+            &[(
+                "word/settings.xml",
+                r#"<?xml version="1.0"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:evenAndOddHeaders/></w:settings>"#,
+            )],
+        );
+        let ir = docx_to_ir(&bytes).expect("convert section/textbox/fields docx");
+        let sections = ir
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
+            .expect("sections annotation");
+        assert!(
+            sections.contents.contains(r#""type":"continuous""#),
+            "continuous section type missing: {}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains(r#""title_pg":true"#),
+            "titlePg missing: {}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains(r#""even_and_odd_headers":true"#),
+            "evenAndOddHeaders missing: {}",
+            sections.contents
+        );
+        assert!(
+            sections.contents.contains("2880") && sections.contents.contains("5760"),
+            "unequal w:col widths missing: {}",
+            sections.contents
+        );
+        let page_text = |index: usize| -> String {
+            ir.pages[index]
+                .blocks
+                .iter()
+                .filter_map(|block| match &block.kind {
+                    BlockKind::Text(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(
+            page_text(0).contains("BoxOne"),
+            "textbox should stay in section 1: page0={:?} page1={:?}",
+            page_text(0),
+            page_text(1)
+        );
+        assert!(
+            !page_text(1).contains("BoxOne"),
+            "textbox must not move to section 2: {:?}",
+            page_text(1)
+        );
+        let second = page_text(1);
+        for needle in [
+            r#"{{FLD:SEQ|SEQ Figure \* ARABIC|1}}"#,
+            r#"{{FLD:SEQ|SEQ Figure \* ARABIC|2}}"#,
+            r#"{{FLD:IF|IF 1=0 "Yes" "No"|No}}"#,
+            r#"{{FLD:DATE|DATE \@ "yyyy-MM-dd"|2026-12-31}}"#,
+        ] {
+            assert!(second.contains(needle), "missing {needle}: {second}");
+        }
+        assert!(
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "docx_field_cached"),
+            "DATE cached field loss missing: {:?}",
+            ir.losses.records
         );
     }
 }

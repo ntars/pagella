@@ -555,6 +555,133 @@ pub fn render_text_placeholders(text: &str) -> String {
     out
 }
 
+/// Running header/footer text and skipped auxiliary blocks for DOCX-derived
+/// IR, shared by non-PDF writers (PPTX/EPUB/OFD).
+#[derive(Debug, Clone, Default)]
+pub struct DocxRunningAux {
+    /// `(page index, block index)` pairs for auxiliary header/footer blocks
+    /// that should not be rendered in normal body flow.
+    pub skip_blocks: std::collections::HashSet<(usize, u32)>,
+    /// Running header text per IR page (empty when none).
+    pub headers: Vec<String>,
+    /// Running footer text per IR page (empty when none).
+    pub footers: Vec<String>,
+}
+
+fn is_header_footer_part(part: &str) -> bool {
+    let file = part.rsplit('/').next().unwrap_or(part);
+    file.starts_with("header") || file.starts_with("footer")
+}
+
+fn select_running_part(
+    references: &[(String, String)],
+    first_in_section: bool,
+    page_number: usize,
+) -> Option<&str> {
+    let find = |kind: &str| {
+        references
+            .iter()
+            .find(|(reference_type, _)| reference_type.eq_ignore_ascii_case(kind))
+            .map(|(_, part)| part.as_str())
+    };
+    if first_in_section && let Some(part) = find("first") {
+        return Some(part);
+    }
+    if page_number % 2 == 0
+        && let Some(part) = find("even")
+    {
+        return Some(part);
+    }
+    find("default")
+}
+
+/// Resolves DOCX running headers/footers and auxiliary skip blocks for
+/// writers that render one page/slide/chapter per IR page.
+#[must_use]
+pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
+    let mut aux = DocxRunningAux::default();
+    let section_count = document.pages.len().max(1);
+    let mut headers: Vec<Vec<(String, String)>> = vec![Vec::new(); section_count];
+    let mut footers: Vec<Vec<(String, String)>> = vec![Vec::new(); section_count];
+    for annotation in &document.annotations {
+        let Some(alt) = annotation.alt.as_deref() else {
+            continue;
+        };
+        let (kind, rest) = if let Some(rest) = alt.strip_prefix("docx-header-ref:") {
+            (0u8, rest)
+        } else if let Some(rest) = alt.strip_prefix("docx-footer-ref:") {
+            (1u8, rest)
+        } else {
+            continue;
+        };
+        let Some((section, reference_type)) = rest.split_once(':') else {
+            continue;
+        };
+        let Ok(section) = section.parse::<usize>() else {
+            continue;
+        };
+        if section >= section_count {
+            continue;
+        }
+        let entry = (reference_type.to_owned(), annotation.contents.clone());
+        if kind == 0 {
+            headers[section].push(entry);
+        } else {
+            footers[section].push(entry);
+        }
+    }
+    for index in 1..section_count {
+        if headers[index].is_empty() {
+            headers[index] = headers[index - 1].clone();
+        }
+        if footers[index].is_empty() {
+            footers[index] = footers[index - 1].clone();
+        }
+    }
+    let mut referenced_parts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (header_refs, footer_refs) in headers.iter().zip(footers.iter()) {
+        for (_, part) in header_refs.iter().chain(footer_refs.iter()) {
+            referenced_parts.insert(part.clone());
+        }
+    }
+    let mut paragraphs: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for annotation in &document.annotations {
+        let Some(alt) = annotation.alt.as_deref() else {
+            continue;
+        };
+        let Some(part) = alt.strip_prefix("docx-aux:") else {
+            continue;
+        };
+        paragraphs
+            .entry(part.to_owned())
+            .or_default()
+            .push(annotation.contents.clone());
+        if is_header_footer_part(part)
+            && referenced_parts.contains(part)
+            && let Some(block) = annotation.block
+        {
+            aux.skip_blocks.insert((annotation.page, block));
+        }
+    }
+    for page_index in 0..document.pages.len() {
+        let page_number = page_index + 1;
+        let header_part = select_running_part(&headers[page_index], true, page_number);
+        let footer_part = select_running_part(&footers[page_index], true, page_number);
+        let header = header_part
+            .and_then(|part| paragraphs.get(part))
+            .map(|items| items.join(" "))
+            .unwrap_or_default();
+        let footer = footer_part
+            .and_then(|part| paragraphs.get(part))
+            .map(|items| items.join(" "))
+            .unwrap_or_default();
+        aux.headers.push(header);
+        aux.footers.push(footer);
+    }
+    aux
+}
+
 /// Renders text placeholders and expands `{{PAGE}}`/`{{NUMPAGES}}` for
 /// writers that know the current page number and total page count.
 #[must_use]

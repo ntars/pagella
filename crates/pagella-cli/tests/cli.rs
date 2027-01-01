@@ -5744,6 +5744,7 @@ fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
     let bytes = std::fs::read(&out_pptx).expect("read pptx");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
     let mut slides = String::new();
+    let mut slide_texts = Vec::new();
     for name in ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"] {
         let mut slide = String::new();
         archive
@@ -5752,10 +5753,21 @@ fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
             .read_to_string(&mut slide)
             .expect("read slide");
         slides.push_str(&slide);
+        slide_texts.push(slide);
     }
     assert!(
         slides.contains("Page 2 of 2"),
         "pptx page placeholders not expanded: {slides}"
+    );
+    assert!(
+        slide_texts[0].contains("Page 1 of 2") && slide_texts[0].contains("Footer 1"),
+        "pptx slide1 running header/footer missing: {}",
+        slide_texts[0]
+    );
+    assert!(
+        slide_texts[1].contains("Page 2 of 2") && slide_texts[1].contains("Footer 2"),
+        "pptx slide2 running header/footer missing: {}",
+        slide_texts[1]
     );
     assert!(
         !slides.contains("{{PAGE}}") && !slides.contains("{{NUMPAGES}}"),
@@ -5777,6 +5789,7 @@ fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
     let bytes = std::fs::read(&out_epub).expect("read epub");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open epub");
     let mut chapters = String::new();
+    let mut chapter_texts = Vec::new();
     for name in ["OEBPS/chapter1.xhtml", "OEBPS/chapter2.xhtml"] {
         let mut chapter = String::new();
         archive
@@ -5785,10 +5798,21 @@ fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
             .read_to_string(&mut chapter)
             .expect("read chapter");
         chapters.push_str(&chapter);
+        chapter_texts.push(chapter);
     }
     assert!(
         chapters.contains("Page 2 of 2"),
         "epub page placeholders not expanded: {chapters}"
+    );
+    assert!(
+        chapter_texts[0].contains("Page 1 of 2") && chapter_texts[0].contains("Footer 1"),
+        "epub chapter1 running header/footer missing: {}",
+        chapter_texts[0]
+    );
+    assert!(
+        chapter_texts[1].contains("Page 2 of 2") && chapter_texts[1].contains("Footer 2"),
+        "epub chapter2 running header/footer missing: {}",
+        chapter_texts[1]
     );
     assert!(
         !chapters.contains("{{PAGE}}") && !chapters.contains("{{NUMPAGES}}"),
@@ -5810,6 +5834,7 @@ fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
     let bytes = std::fs::read(&out_ofd).expect("read ofd");
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open ofd");
     let mut pages = String::new();
+    let mut page_texts = Vec::new();
     for name in [
         "Doc_0/Pages/Page_0/Content.xml",
         "Doc_0/Pages/Page_1/Content.xml",
@@ -5821,10 +5846,21 @@ fn convert_docx_page_placeholders_in_pptx_epub_ofd() {
             .read_to_string(&mut page)
             .expect("read ofd page");
         pages.push_str(&page);
+        page_texts.push(page);
     }
     assert!(
         pages.contains("Page 2 of 2"),
         "ofd page placeholders not expanded: {pages}"
+    );
+    assert!(
+        page_texts[0].contains("Page 1 of 2") && page_texts[0].contains("Footer 1"),
+        "ofd page0 running header/footer missing: {}",
+        page_texts[0]
+    );
+    assert!(
+        page_texts[1].contains("Page 2 of 2") && page_texts[1].contains("Footer 2"),
+        "ofd page1 running header/footer missing: {}",
+        page_texts[1]
     );
     assert!(
         !pages.contains("{{PAGE}}") && !pages.contains("{{NUMPAGES}}"),

@@ -19,6 +19,21 @@ Version rules for this repository:
 
 ### Added
 
+- DOCX section layout phase 3 (round 67): `docx-sections` now records
+  `type` (`nextPage`/`continuous`/`evenPage`/`oddPage`), `title_pg`,
+  `even_and_odd_headers` (from `word/settings.xml`) and `col_items`
+  (`<w:col>` widths/spacing). The PDF writer continues `continuous`
+  sections on the same page, inserts blank pages for `evenPage`/`oddPage`,
+  honors unequal column widths and `w:sep` separators, balances short
+  multi-column sections on their final page, inherits header/footer
+  references across sections, and emits textboxes at their containing
+  paragraph/table position instead of appending them to the last section.
+  `pagella_ir::docx_running_aux` lets PPTX/EPUB/OFD skip auxiliary
+  header/footer blocks in body flow and render running headers/footers per
+  slide/chapter/page with `{{PAGE}}`/`{{NUMPAGES}}` expanded. SEQ fields
+  are renumbered per identifier (ARABIC/ROMAN/ALPHABET), IF conditions are
+  re-evaluated, and DATE fields keep their cached display while recording a
+  `docx_field_cached` loss.
 - XLSX formula phase 4 and multi-sheet memory (round 66): `TEXT` now
   formats time (`hh:mm`, `hh:mm:ss`, with `m` disambiguated as month or
   minute from adjacent `h`/`s`) and scientific notation (`0.00E+00`), and

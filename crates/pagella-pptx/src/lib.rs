@@ -474,12 +474,17 @@ fn slide_xml(
     total_pages: usize,
     page_index: usize,
     cell_styles: &HashMap<(usize, u32), Vec<CellStyleRow>>,
+    running: &pagella_ir::DocxRunningAux,
 ) -> String {
     let mut shapes = String::new();
     let mut next_id = 2usize;
     let blocks = &page.blocks;
     let mut index = 0usize;
     while index < blocks.len() {
+        if running.skip_blocks.contains(&(page_index, index as u32)) {
+            index += 1;
+            continue;
+        }
         let block = &blocks[index];
         let bbox = (
             block.bbox.x,
@@ -554,6 +559,47 @@ fn slide_xml(
             }
         }
     }
+    for (text, top) in [
+        (
+            running
+                .headers
+                .get(page_index)
+                .map(String::as_str)
+                .unwrap_or(""),
+            true,
+        ),
+        (
+            running
+                .footers
+                .get(page_index)
+                .map(String::as_str)
+                .unwrap_or(""),
+            false,
+        ),
+    ] {
+        if text.trim().is_empty() {
+            continue;
+        }
+        let content = pagella_ir::render_text_placeholders_for_page(text, page_number, total_pages);
+        let style = Style {
+            font_size: 10.0,
+            ..Style::default()
+        };
+        let y = if top {
+            16.0
+        } else {
+            (page.height - 32.0).max(0.0)
+        };
+        let bbox = (36.0, y, (page.width - 72.0).max(40.0), 16.0);
+        shapes.push_str(&text_shape(
+            next_id,
+            &content,
+            bbox,
+            &style,
+            style.text_align,
+        ));
+        next_id += 1;
+    }
     let width = emu(page.width.max(1.0));
     let height = emu(page.height.max(1.0));
     format!(
@@ -620,6 +666,7 @@ pub fn ir_to_pptx_with_images(
             }
         }
     }
+    let running = pagella_ir::docx_running_aux(document);
     let pages: Vec<&Page> = document.pages.iter().collect();
     let slides = pages.len().max(1);
     let mut content_types = String::from(CONTENT_TYPES_HEADER);
@@ -722,6 +769,7 @@ pub fn ir_to_pptx_with_images(
                     pages.len().max(1),
                     index,
                     &cell_styles,
+                    &running,
                 )
                 .as_bytes(),
             )?;
@@ -748,7 +796,7 @@ pub fn ir_to_pptx_with_images(
             };
             write_part(
                 "ppt/slides/slide1.xml",
-                slide_xml(&empty, &HashMap::new(), 1, 1, 0, &HashMap::new()).as_bytes(),
+                slide_xml(&empty, &HashMap::new(), 1, 1, 0, &HashMap::new(), &running).as_bytes(),
             )?;
             write_part(
                 "ppt/slides/_rels/slide1.xml.rels",
