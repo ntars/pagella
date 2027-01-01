@@ -1282,6 +1282,7 @@ fn emit_table(
                         .filter(|descendant| {
                             descendant.is_element() && descendant.tag_name().name() == "t"
                         })
+                        .filter(|descendant| !is_inside_textbox(*descendant, paragraph))
                         .filter_map(|text_node| text_node.text())
                         .collect::<String>()
                 })
@@ -1473,40 +1474,240 @@ pub fn docx_to_ir_with_warnings(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWar
     convert_docx(bytes)
 }
 
-fn textbox_anchor_offsets(textbox: roxmltree::Node<'_, '_>) -> Option<(f64, f64)> {
+#[derive(Debug, Clone)]
+struct TextboxPlacement {
+    anchor: bool,
+    pos_x: Option<f64>,
+    pos_y: Option<f64>,
+    align_h: Option<String>,
+    align_v: Option<String>,
+    relative_h: Option<String>,
+    relative_v: Option<String>,
+    extent: Option<(f64, f64)>,
+    page_width: f64,
+    page_height: f64,
+    margin_left: f64,
+    margin_right: f64,
+    margin_top: f64,
+    margin_bottom: f64,
+    loss: Option<String>,
+}
+
+impl Default for TextboxPlacement {
+    fn default() -> Self {
+        Self {
+            anchor: false,
+            pos_x: None,
+            pos_y: None,
+            align_h: None,
+            align_v: None,
+            relative_h: None,
+            relative_v: None,
+            extent: None,
+            page_width: 595.0,
+            page_height: 842.0,
+            margin_left: 72.0,
+            margin_right: 72.0,
+            margin_top: 72.0,
+            margin_bottom: 72.0,
+            loss: None,
+        }
+    }
+}
+
+fn parse_emu_points(value: Option<String>) -> Option<f64> {
+    value
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .map(|value| value / 12_700.0)
+}
+
+fn textbox_placement(textbox: roxmltree::Node<'_, '_>) -> TextboxPlacement {
+    let mut placement = TextboxPlacement::default();
+    let document = textbox.document();
+    for section in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "sectPr")
+    {
+        if let Some(page_size) = child_element(section, "pgSz") {
+            if let Some(width) = attr_value(page_size, "w")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+            {
+                placement.page_width = width / 20.0;
+            }
+            if let Some(height) = attr_value(page_size, "h")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+            {
+                placement.page_height = height / 20.0;
+            }
+        }
+        if let Some(margins) = child_element(section, "pgMar") {
+            for (name, target) in [
+                ("left", &mut placement.margin_left),
+                ("right", &mut placement.margin_right),
+                ("top", &mut placement.margin_top),
+                ("bottom", &mut placement.margin_bottom),
+            ] {
+                if let Some(value) = attr_value(margins, name)
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                {
+                    *target = value / 20.0;
+                }
+            }
+        }
+    }
     for ancestor in textbox.ancestors().filter(|node| node.is_element()) {
         match ancestor.tag_name().name() {
             "anchor" => {
-                let mut x = 0.0;
-                let mut y = 0.0;
-                let mut found = false;
+                placement.anchor = true;
+                if attr_value(ancestor, "behindDoc")
+                    .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+                {
+                    placement
+                        .loss
+                        .get_or_insert_with(|| "behindDoc layer".to_owned());
+                }
+                if attr_value(ancestor, "relativeHeight")
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .is_some_and(|value| value != 0)
+                {
+                    placement
+                        .loss
+                        .get_or_insert_with(|| "relativeHeight layer".to_owned());
+                }
                 for child in ancestor.children().filter(|node| node.is_element()) {
-                    let target = match child.tag_name().name() {
-                        "positionH" => Some(&mut x),
-                        "positionV" => Some(&mut y),
-                        _ => None,
-                    };
-                    let Some(target) = target else {
-                        continue;
-                    };
-                    if let Some(offset) = child
-                        .children()
-                        .find(|node| node.is_element() && node.tag_name().name() == "posOffset")
-                        .and_then(|node| node.text())
-                        .and_then(|text| text.trim().parse::<f64>().ok())
-                        .filter(|value| value.is_finite())
-                    {
-                        *target = offset / 12_700.0;
-                        found = true;
+                    match child.tag_name().name() {
+                        "positionH" => {
+                            placement.relative_h = attr_value(child, "relativeFrom");
+                            for option in child.children().filter(|node| node.is_element()) {
+                                match option.tag_name().name() {
+                                    "posOffset" => {
+                                        placement.pos_x =
+                                            parse_emu_points(option.text().map(str::to_owned));
+                                    }
+                                    "align" => {
+                                        placement.align_h = option
+                                            .text()
+                                            .map(|text| text.trim().to_owned())
+                                            .or_else(|| attr_value(option, "val"));
+                                    }
+                                    "pctPosHOffset" => {
+                                        placement
+                                            .loss
+                                            .get_or_insert_with(|| "pctPosHOffset".to_owned());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        "positionV" => {
+                            placement.relative_v = attr_value(child, "relativeFrom");
+                            for option in child.children().filter(|node| node.is_element()) {
+                                match option.tag_name().name() {
+                                    "posOffset" => {
+                                        placement.pos_y =
+                                            parse_emu_points(option.text().map(str::to_owned));
+                                    }
+                                    "align" => {
+                                        placement.align_v = option
+                                            .text()
+                                            .map(|text| text.trim().to_owned())
+                                            .or_else(|| attr_value(option, "val"));
+                                    }
+                                    "pctPosVOffset" => {
+                                        placement
+                                            .loss
+                                            .get_or_insert_with(|| "pctPosVOffset".to_owned());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        "extent" => {
+                            let width = parse_emu_points(attr_value(child, "cx"));
+                            let height = parse_emu_points(attr_value(child, "cy"));
+                            if let (Some(width), Some(height)) = (width, height) {
+                                placement.extent = Some((width, height));
+                            }
+                        }
+                        "wrapSquare" | "wrapTight" | "wrapThrough" | "wrapTopAndBottom" => {
+                            placement.loss.get_or_insert_with(|| "text wrap".to_owned());
+                        }
+                        _ => {}
                     }
                 }
-                return found.then_some((x, y));
+                break;
             }
-            "inline" | "drawing" | "pict" => return None,
+            "inline" => {
+                for child in ancestor.children().filter(|node| node.is_element()) {
+                    if child.tag_name().name() == "extent" {
+                        let width = parse_emu_points(attr_value(child, "cx"));
+                        let height = parse_emu_points(attr_value(child, "cy"));
+                        if let (Some(width), Some(height)) = (width, height) {
+                            placement.extent = Some((width, height));
+                        }
+                    }
+                }
+                break;
+            }
+            "drawing" | "pict" => break,
             _ => {}
         }
     }
-    None
+    placement
+}
+
+fn textbox_x(placement: &TextboxPlacement, text_width: f64) -> f64 {
+    let page_relative = placement.relative_h.as_deref() == Some("page");
+    let available = if page_relative {
+        placement.page_width
+    } else {
+        (placement.page_width - placement.margin_left - placement.margin_right).max(40.0)
+    };
+    let base = if page_relative {
+        0.0
+    } else {
+        placement.margin_left
+    };
+    if let Some(offset) = placement.pos_x {
+        return base + offset;
+    }
+    if let Some(align) = placement.align_h.as_deref() {
+        return match align.to_ascii_lowercase().as_str() {
+            "center" => base + (available - text_width).max(0.0) / 2.0,
+            "right" | "end" => base + (available - text_width).max(0.0),
+            _ => base,
+        };
+    }
+    72.0
+}
+
+fn textbox_y(placement: &TextboxPlacement, cursor_y: f64, height: f64) -> f64 {
+    let page_relative = placement.relative_v.as_deref() == Some("page");
+    let available = if page_relative {
+        placement.page_height
+    } else {
+        (placement.page_height - placement.margin_top - placement.margin_bottom).max(0.0)
+    };
+    let base = if page_relative {
+        0.0
+    } else {
+        placement.margin_top
+    };
+    if let Some(offset) = placement.pos_y {
+        return base + offset;
+    }
+    if let Some(align) = placement.align_v.as_deref() {
+        return match align.to_ascii_lowercase().as_str() {
+            "center" => base + (available - height).max(0.0) / 2.0,
+            "bottom" | "end" => base + (available - height).max(0.0),
+            _ => base,
+        };
+    }
+    if placement.anchor { 72.0 } else { cursor_y }
 }
 
 fn emit_textbox_blocks(
@@ -1515,14 +1716,25 @@ fn emit_textbox_blocks(
     resources: &mut Vec<ResourceRef>,
     blocks: &mut Vec<Block>,
     cursor_y_out: &mut f64,
+    losses: &mut Vec<(String, String, String)>,
 ) {
     let mut cursor_y = *cursor_y_out;
     for textbox in root
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "txbxContent")
     {
-        let anchor = textbox_anchor_offsets(textbox);
-        let (box_x, mut box_y) = anchor.unwrap_or((72.0, cursor_y));
+        let placement = textbox_placement(textbox);
+        if let Some(detail) = &placement.loss {
+            let entry = (
+                "docx_textbox_anchor_approximated".to_owned(),
+                "textbox anchor".to_owned(),
+                detail.clone(),
+            );
+            if !losses.contains(&entry) {
+                losses.push(entry);
+            }
+        }
+        let mut box_y = textbox_y(&placement, cursor_y, 0.0);
         for paragraph in textbox
             .children()
             .filter(|node| node.is_element() && node.tag_name().name() == "p")
@@ -1554,8 +1766,16 @@ fn emit_textbox_blocks(
                 .map(|value| value / 2.0)
                 .unwrap_or(12.0);
             let advance = font_size * 0.5;
-            let width = advance * text.chars().count() as f64;
-            let bbox = Rect::new(box_x, box_y, width, font_size);
+            let text_width = advance * text.chars().count() as f64;
+            let (width, height) = placement
+                .extent
+                .map(|(width, height)| (width.max(text_width), height.max(font_size)))
+                .unwrap_or((text_width, font_size));
+            let box_x = textbox_x(&placement, text_width);
+            if placement.pos_y.is_none() && placement.align_v.is_none() {
+                box_y = textbox_y(&placement, cursor_y, height);
+            }
+            let bbox = Rect::new(box_x, box_y, width, height);
             let font_resource = style
                 .font_family
                 .clone()
@@ -1598,8 +1818,8 @@ fn emit_textbox_blocks(
                 }],
                 reading_order: blocks.len() as u32,
             });
-            box_y += font_size * 1.2;
-            if anchor.is_none() {
+            box_y += height.max(font_size) + 2.0;
+            if !placement.anchor {
                 cursor_y = box_y;
             }
         }
@@ -1962,7 +2182,16 @@ fn current_utc_datetime() -> Option<(i64, u32, u32, u32, u32, u32)> {
     ))
 }
 
-fn format_date_pattern(pattern: &str) -> Option<String> {
+fn current_utc_weekday() -> Option<usize> {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    Some(((days + 4).rem_euclid(7)) as usize)
+}
+
+fn format_date_pattern_info(pattern: &str) -> Option<(String, bool)> {
     const MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -1980,19 +2209,33 @@ fn format_date_pattern(pattern: &str) -> Option<String> {
     const MONTHS_SHORT: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
+    const WEEKDAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const WEEKDAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     let (year, month, day, hour, minute, second) = current_utc_datetime()?;
+    let weekday = current_utc_weekday()?;
     let month_index = (month as usize).saturating_sub(1).min(11);
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
+    let mut used_time = false;
     let mut index = 0usize;
     while index < chars.len() {
         let rest: String = chars[index..].iter().collect();
         if rest.starts_with("AM/PM") || rest.starts_with("am/pm") {
+            used_time = true;
             out.push_str(if hour < 12 { "AM" } else { "PM" });
             index += 5;
             continue;
         }
         if rest.starts_with("A/P") || rest.starts_with("a/p") {
+            used_time = true;
             out.push_str(if hour < 12 { "A" } else { "P" });
             index += 3;
             continue;
@@ -2002,6 +2245,9 @@ fn format_date_pattern(pattern: &str) -> Option<String> {
             let mut run = 0usize;
             while index + run < chars.len() && chars[index + run] == ch {
                 run += 1;
+            }
+            if matches!(ch, 'H' | 'h' | 'm' | 's') {
+                used_time = true;
             }
             match ch {
                 'y' => {
@@ -2017,13 +2263,12 @@ fn format_date_pattern(pattern: &str) -> Option<String> {
                     2 => out.push_str(&format!("{month:02}")),
                     _ => out.push_str(&month.to_string()),
                 },
-                'd' => {
-                    if run >= 2 {
-                        out.push_str(&format!("{day:02}"));
-                    } else {
-                        out.push_str(&day.to_string());
-                    }
-                }
+                'd' => match run {
+                    4.. => out.push_str(WEEKDAYS[weekday]),
+                    3 => out.push_str(WEEKDAYS_SHORT[weekday]),
+                    2 => out.push_str(&format!("{day:02}")),
+                    _ => out.push_str(&day.to_string()),
+                },
                 'H' => {
                     if run >= 2 {
                         out.push_str(&format!("{hour:02}"));
@@ -2061,10 +2306,15 @@ fn format_date_pattern(pattern: &str) -> Option<String> {
             index += 1;
         }
     }
-    Some(out)
+    Some((out, used_time))
 }
 
-fn evaluate_date_field(instr: &str) -> Option<String> {
+#[cfg(test)]
+fn format_date_pattern(pattern: &str) -> Option<String> {
+    format_date_pattern_info(pattern).map(|(display, _)| display)
+}
+
+fn evaluate_date_field(instr: &str) -> Option<(String, bool)> {
     let pattern = if let Some(position) = instr.find("\\@") {
         let rest = instr[position + 2..].trim_start();
         let mut chars = rest.chars();
@@ -2093,7 +2343,7 @@ fn evaluate_date_field(instr: &str) -> Option<String> {
     } else {
         "yyyy-MM-dd".to_owned()
     };
-    format_date_pattern(&pattern)
+    format_date_pattern_info(&pattern)
 }
 
 fn evaluate_field_display(
@@ -2118,7 +2368,16 @@ fn evaluate_field_display(
             }
         },
         "DATE" => match evaluate_date_field(instr) {
-            Some(display) => display,
+            Some((display, used_time)) => {
+                if used_time {
+                    state.losses.push((
+                        "docx_date_timezone_utc".to_owned(),
+                        instr.to_owned(),
+                        "DATE time fields evaluated in UTC".to_owned(),
+                    ));
+                }
+                display
+            }
             None => {
                 state.record_cached(instr, cached);
                 cached.to_owned()
@@ -2229,7 +2488,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
         }
         if body_tag == "tbl" {
             emit_table(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
-            emit_textbox_blocks(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
+            emit_textbox_blocks(
+                node,
+                &styles,
+                &mut resources,
+                &mut blocks,
+                &mut cursor_y,
+                &mut field_state.losses,
+            );
             continue;
         }
         if body_tag != "p" {
@@ -2319,11 +2585,37 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             in_result: bool,
         }
         let mut field_stack: Vec<ActiveField> = Vec::new();
+        let mut skip_until = 0usize;
         for descendant in node
             .descendants()
             .filter(|descendant| descendant.is_element() && is_wordprocessingml(*descendant))
         {
-            match descendant.tag_name().name() {
+            if descendant.range().start < skip_until {
+                continue;
+            }
+            let name = descendant.tag_name().name();
+            if name == "fldSimple" && !field_stack.is_empty() {
+                let instr = attr_value(descendant, "instr").unwrap_or_default();
+                let cached = descendant_text(descendant);
+                let display = if let Some(kind) = field_kind_for(&instr) {
+                    evaluate_field_display(kind, &instr, &cached, &mut field_state)
+                } else {
+                    cached
+                };
+                if let Some(parent) = field_stack.last_mut() {
+                    if parent.in_result {
+                        parent.display.push_str(&display);
+                    } else {
+                        parent.instr.push_str(&display);
+                        if parent.kind.is_none() {
+                            parent.kind = field_kind_for(&parent.instr);
+                        }
+                    }
+                }
+                skip_until = descendant.range().end;
+                continue;
+            }
+            match name {
                 "fldChar" => match attr_value(descendant, "fldCharType").as_deref() {
                     Some("begin") => {
                         let start = ancestor_run(descendant)
@@ -2355,6 +2647,11 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                                 if let Some(parent) = field_stack.last_mut() {
                                     if parent.in_result {
                                         parent.display.push_str(&display);
+                                    } else {
+                                        parent.instr.push_str(&display);
+                                        if parent.kind.is_none() {
+                                            parent.kind = field_kind_for(&parent.instr);
+                                        }
                                     }
                                 } else {
                                     field_nodes.push((
@@ -2363,10 +2660,15 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                                         field_token(kind, frame.instr.trim(), &display),
                                     ));
                                 }
-                            } else if let Some(parent) = field_stack.last_mut()
-                                && parent.in_result
-                            {
-                                parent.display.push_str(&frame.display);
+                            } else if let Some(parent) = field_stack.last_mut() {
+                                if parent.in_result {
+                                    parent.display.push_str(&frame.display);
+                                } else {
+                                    parent.instr.push_str(&frame.display);
+                                    if parent.kind.is_none() {
+                                        parent.kind = field_kind_for(&parent.instr);
+                                    }
+                                }
                             }
                         }
                     }
@@ -2394,6 +2696,23 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                 _ => {}
             }
         }
+        let mut filtered_field_nodes = Vec::new();
+        for (index, (start, end, token)) in field_nodes.iter().enumerate() {
+            let nested =
+                field_nodes
+                    .iter()
+                    .enumerate()
+                    .any(|(other, (outer_start, outer_end, _))| {
+                        other != index
+                            && start >= outer_start
+                            && end <= outer_end
+                            && (outer_start < start || outer_end > end)
+                    });
+            if !nested {
+                filtered_field_nodes.push((*start, *end, token.clone()));
+            }
+        }
+        field_nodes = filtered_field_nodes;
         let mut keyed_runs: Vec<(usize, String, RunProps)> = node
             .descendants()
             .filter(|descendant| {
@@ -2446,7 +2765,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                         &mut blocks,
                         &mut cursor_y,
                     );
-                    emit_textbox_blocks(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
+                    emit_textbox_blocks(
+                        node,
+                        &styles,
+                        &mut resources,
+                        &mut blocks,
+                        &mut cursor_y,
+                        &mut field_state.losses,
+                    );
                     if let Some(sect_pr) = child_element(node, "pPr")
                         .and_then(|properties| child_element(properties, "sectPr"))
                     {
@@ -2563,7 +2889,14 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             &mut blocks,
             &mut cursor_y,
         );
-        emit_textbox_blocks(node, &styles, &mut resources, &mut blocks, &mut cursor_y);
+        emit_textbox_blocks(
+            node,
+            &styles,
+            &mut resources,
+            &mut blocks,
+            &mut cursor_y,
+            &mut field_state.losses,
+        );
         if let Some(sect_pr) =
             child_element(node, "pPr").and_then(|properties| child_element(properties, "sectPr"))
         {
@@ -4275,7 +4608,7 @@ mod tests {
 
     #[test]
     fn deduplicates_nested_textboxes_and_uses_anchor_coordinates() {
-        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:anchor><wp:positionH relativeFrom="page"><wp:posOffset>914400</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>1270000</wp:posOffset></wp:positionV><wp:extent cx="1828800" cy="457200"/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="228600"/><wp:docPr id="2" name="Inner"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p></w:body></w:document>"##;
+        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:anchor behindDoc="1" relativeHeight="2"><wp:positionH relativeFrom="margin"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>1270000</wp:posOffset></wp:positionV><wp:extent cx="1828800" cy="457200"/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Outer</w:t></w:r></w:p><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="228600"/><wp:docPr id="2" name="Inner"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"##;
         let bytes = docx_archive_extra(document, &[]);
         let ir = docx_to_ir(&bytes).expect("nested textbox docx");
         let blocks: Vec<&Block> = ir.pages[0]
@@ -4309,9 +4642,101 @@ mod tests {
             .find(|block| matches!(&block.kind, BlockKind::Text(text) if text == "Outer"))
             .expect("outer textbox block");
         assert!(
-            (outer.bbox.x - 72.0).abs() <= 1.0 && (outer.bbox.y - 100.0).abs() <= 1.0,
-            "anchor coordinates not applied: {:?}",
+            (outer.bbox.x - 282.65).abs() <= 1.0 && (outer.bbox.y - 100.0).abs() <= 1.0,
+            "anchor align/relativeFrom coordinates not applied: {:?}",
             outer.bbox
+        );
+        let inner = blocks
+            .iter()
+            .find(|block| matches!(&block.kind, BlockKind::Text(text) if text == "Inner"))
+            .expect("inner textbox block");
+        assert!(
+            (inner.bbox.width - 72.0).abs() <= 1.0 && (inner.bbox.height - 18.0).abs() <= 1.0,
+            "inline textbox extent not applied: {:?}",
+            inner.bbox
+        );
+        assert!(
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "docx_textbox_anchor_approximated"),
+            "anchor layer/wrap approximation loss missing: {:?}",
+            ir.losses.records
+        );
+    }
+
+    #[test]
+    fn evaluates_nested_fldsimple_and_instruction_fields() {
+        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Start </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> REF _RefX \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>A </w:t></w:r><w:r><w:fldSimple w:instr=" REF _RefY \h "><w:r><w:t>B</w:t></w:r></w:fldSimple></w:r><w:r><w:t> C</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> SEQ Cmd </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText> = 1 &quot;Yes&quot; &quot;No&quot; </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>No</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr/></w:body></w:document>"##;
+        let bytes = docx_archive_extra(document, &[]);
+        let ir = docx_to_ir(&bytes).expect("nested field docx");
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains(r#"{{FLD:REF|REF _RefX \h|A B C}}"#),
+            "nested fldSimple inside complex result missing: {text}"
+        );
+        assert!(
+            !text.contains("REF _RefY"),
+            "nested fldSimple token must not duplicate: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:IF|IF 1 = 1 "Yes" "No"|Yes}}"#),
+            "nested complex field in instruction not evaluated: {text}"
+        );
+    }
+
+    #[test]
+    fn extracts_table_cell_textbox_once_and_date_weekday() {
+        let document = r##"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body><w:tbl><w:tblGrid><w:gridCol w:w="2880"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellText</w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="228600"/><wp:docPr id="1" name="CellBox"/><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>BoxInCell</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:fldSimple w:instr=" DATE \@ &quot;dddd&quot; "><w:r><w:t>1999-01-01</w:t></w:r></w:fldSimple></w:r></w:p><w:sectPr/></w:body></w:document>"##;
+        let bytes = docx_archive_extra(document, &[]);
+        let ir = docx_to_ir(&bytes).expect("table textbox/date docx");
+        let texts: Vec<&str> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.contains("BoxInCell"))
+                .count(),
+            1,
+            "table cell textbox text must render once: {texts:?}"
+        );
+        assert!(
+            texts.contains(&"CellText"),
+            "table cell text must exclude textbox text: {texts:?}"
+        );
+        let days = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("epoch")
+            .as_secs() as i64
+            / 86_400;
+        let names = [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ];
+        let weekday = names[((days + 4).rem_euclid(7)) as usize];
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains(&format!(r#"{{{{FLD:DATE|DATE \@ "dddd"|{weekday}}}}}"#)),
+            "DATE weekday name missing: {joined}"
         );
     }
 }

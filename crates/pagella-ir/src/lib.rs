@@ -579,9 +579,14 @@ pub struct DocxOutputPage {
 struct DocxSectionMeta {
     section_type: String,
     columns: usize,
+    column_space: f64,
     column_widths: Vec<f64>,
     column_spaces: Vec<f64>,
     column_separator: bool,
+    margin_top: f64,
+    margin_right: f64,
+    margin_bottom: f64,
+    margin_left: f64,
     title_pg: bool,
     even_and_odd_headers: bool,
 }
@@ -591,9 +596,14 @@ impl Default for DocxSectionMeta {
         Self {
             section_type: "nextPage".to_owned(),
             columns: 1,
+            column_space: 36.0,
             column_widths: Vec::new(),
             column_spaces: Vec::new(),
             column_separator: false,
+            margin_top: 72.0,
+            margin_right: 72.0,
+            margin_bottom: 72.0,
+            margin_left: 72.0,
             title_pg: false,
             even_and_odd_headers: false,
         }
@@ -871,10 +881,34 @@ fn parse_section_metas(document: &Document) -> Vec<DocxSectionMeta> {
                         meta.columns = value.clamp(1, 4);
                     }
                 }
+                "space" => {
+                    if let Ok(value) = raw.parse::<f64>()
+                        && value.is_finite()
+                        && value > 0.0
+                    {
+                        meta.column_space = value / 20.0;
+                    }
+                }
                 "sep" => {
                     meta.column_separator = matches!(raw.as_str(), "1" | "true" | "True");
                 }
                 _ => {}
+            }
+        }
+        for (key, raw) in parse_attribute_pairs(section.get("pg_mar")) {
+            let key = key.strip_prefix("w:").unwrap_or(&key);
+            if let Ok(value) = raw.parse::<f64>()
+                && value.is_finite()
+                && value > 0.0
+            {
+                let points = value / 20.0;
+                match key {
+                    "top" => meta.margin_top = points,
+                    "right" => meta.margin_right = points,
+                    "bottom" => meta.margin_bottom = points,
+                    "left" => meta.margin_left = points,
+                    _ => {}
+                }
             }
         }
         if let Some(items) = section.get("col_items").and_then(MiniJson::as_array) {
@@ -905,20 +939,63 @@ fn parse_section_metas(document: &Document) -> Vec<DocxSectionMeta> {
     metas
 }
 
-fn section_layout_signature(meta: &DocxSectionMeta) -> (usize, Vec<f64>, Vec<f64>, bool) {
-    let columns = meta.columns.max(1).max(meta.column_widths.len().min(4));
-    (
-        columns,
-        meta.column_widths.clone(),
-        meta.column_spaces.clone(),
-        meta.column_separator,
-    )
+/// Section layout attributes that determine whether a continuous section can
+/// share the previous section's page in PDF and non-PDF outputs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DocxSectionMergeInfo {
+    /// Effective column count (1-4).
+    pub columns: usize,
+    /// Explicit column widths in points.
+    pub column_widths: Vec<f64>,
+    /// Per-column spacing in points (`-1.0` when not specified).
+    pub column_spaces: Vec<f64>,
+    /// Whether column separator lines are enabled.
+    pub column_separator: bool,
+}
+
+/// Shared continuous-section merge rule used by both the PDF layout writer
+/// and [`docx_output_pages`].
+#[must_use]
+pub fn docx_sections_can_merge(
+    previous: &DocxSectionMergeInfo,
+    next: &DocxSectionMergeInfo,
+) -> bool {
+    let previous_signature = (
+        previous
+            .columns
+            .max(1)
+            .max(previous.column_widths.len().min(4)),
+        previous.column_widths.clone(),
+        previous.column_spaces.clone(),
+        previous.column_separator,
+    );
+    let next_signature = (
+        next.columns.max(1).max(next.column_widths.len().min(4)),
+        next.column_widths.clone(),
+        next.column_spaces.clone(),
+        next.column_separator,
+    );
+    previous_signature == next_signature || (previous_signature.0 <= 1 && next_signature.0 > 1)
 }
 
 fn can_merge_sections(previous: &DocxSectionMeta, next: &DocxSectionMeta) -> bool {
-    let previous_signature = section_layout_signature(previous);
-    let next_signature = section_layout_signature(next);
-    previous_signature == next_signature || (previous_signature.0 <= 1 && next_signature.0 > 1)
+    let info = |meta: &DocxSectionMeta| DocxSectionMergeInfo {
+        columns: meta.columns,
+        column_widths: meta.column_widths.clone(),
+        column_spaces: meta.column_spaces.clone(),
+        column_separator: meta.column_separator,
+    };
+    docx_sections_can_merge(&info(previous), &info(next))
+}
+
+/// Shared parity rule for `evenPage`/`oddPage` section starts.
+#[must_use]
+pub fn docx_parity_blank_required(section_type: &str, next_page_number: usize) -> bool {
+    match section_type.to_ascii_lowercase().as_str() {
+        "evenpage" => next_page_number % 2 != 0,
+        "oddpage" => next_page_number % 2 == 0,
+        _ => false,
+    }
 }
 
 fn page_dimensions(page: &Page) -> (f64, f64) {
@@ -976,9 +1053,8 @@ pub fn docx_output_pages(document: &Document) -> Vec<DocxOutputPage> {
                 pages.push(finished);
             }
             if matches!(section_type.as_str(), "evenpage" | "oddpage") && !pages.is_empty() {
-                let want_even = section_type == "evenpage";
                 let next_number = pages.len() + 1;
-                if (next_number % 2 == 0) != want_even {
+                if docx_parity_blank_required(&section_type, next_number) {
                     let previous_section = page_index.saturating_sub(1);
                     let (blank_width, blank_height) = document
                         .pages
@@ -1032,6 +1108,264 @@ pub fn docx_output_pages(document: &Document) -> Vec<DocxOutputPage> {
     pages
 }
 
+fn meta_column_widths(meta: &DocxSectionMeta, width: f64) -> Vec<f64> {
+    let columns = meta.columns.max(1).max(meta.column_widths.len().min(4));
+    let max_width = (width - meta.margin_left - meta.margin_right).max(40.0);
+    let gaps: Vec<f64> = (0..columns)
+        .map(|index| {
+            if index + 1 >= columns {
+                return 0.0;
+            }
+            meta.column_spaces
+                .get(index)
+                .copied()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or_else(|| meta.column_space.max(0.0))
+        })
+        .collect();
+    let total_gap: f64 = gaps.iter().sum();
+    let equal = if columns > 1 {
+        ((max_width - total_gap) / columns as f64).max(20.0)
+    } else {
+        max_width
+    };
+    if meta.column_widths.len() == columns
+        && meta
+            .column_widths
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+    {
+        meta.column_widths.clone()
+    } else {
+        vec![equal; columns]
+    }
+}
+
+fn estimate_wrapped_line_count(text: &str, font_size: f64, max_width: f64) -> usize {
+    let char_width = |character: char| {
+        if character == ' ' {
+            font_size * 0.25
+        } else if character.is_ascii() {
+            font_size * 0.5
+        } else {
+            font_size
+        }
+    };
+    let space_width = char_width(' ');
+    let max_width = max_width.max(1.0);
+    let mut lines = 0usize;
+    let mut current = 0.0f64;
+    for word in text.split_whitespace() {
+        let word_width: f64 = word.chars().map(char_width).sum();
+        let separator = if current > 0.0 { space_width } else { 0.0 };
+        if current + separator + word_width <= max_width {
+            current += separator + word_width;
+            continue;
+        }
+        if current > 0.0 {
+            lines += 1;
+        }
+        if word_width <= max_width {
+            current = word_width;
+            continue;
+        }
+        let mut chunk = 0.0f64;
+        for character in word.chars() {
+            let width = char_width(character);
+            if chunk > 0.0 && chunk + width > max_width {
+                lines += 1;
+                chunk = 0.0;
+            }
+            chunk += width;
+        }
+        current = chunk;
+    }
+    if current > 0.0 || lines == 0 {
+        lines += 1;
+    }
+    lines
+}
+
+fn estimate_pdf_pages_for_output(
+    document: &Document,
+    output_page: &DocxOutputPage,
+    metas: &[DocxSectionMeta],
+) -> usize {
+    if output_page.blank || output_page.sources.is_empty() {
+        return 1;
+    }
+    let mut page_count = 1usize;
+    let mut column = 0usize;
+    let mut cursor_y = metas
+        .get(output_page.primary_section)
+        .map_or(72.0, |meta| meta.margin_top);
+    let mut has_content = false;
+    let mut previous_signature: Option<(usize, Vec<f64>, Vec<f64>, bool)> = None;
+    for (position, source) in output_page.sources.iter().enumerate() {
+        let Some(source_page) = document.pages.get(*source) else {
+            continue;
+        };
+        let meta = metas.get(*source).cloned().unwrap_or_default();
+        let (width, height) = page_dimensions(source_page);
+        let signature = (
+            meta.columns.max(1).max(meta.column_widths.len().min(4)),
+            meta.column_widths.clone(),
+            meta.column_spaces.clone(),
+            meta.column_separator,
+        );
+        if position > 0
+            && previous_signature
+                .as_ref()
+                .is_some_and(|prev| *prev != signature)
+        {
+            column = 0;
+        }
+        if position == 0 {
+            cursor_y = meta.margin_top;
+        }
+        previous_signature = Some(signature);
+        let columns = meta.columns.max(1).max(meta.column_widths.len().min(4));
+        let widths = meta_column_widths(&meta, width);
+        let bottom_limit = height - meta.margin_bottom;
+        let margin_top = meta.margin_top;
+        let advance = |page_count: &mut usize,
+                       column: &mut usize,
+                       cursor_y: &mut f64,
+                       has_content: &mut bool| {
+            if *column + 1 < columns {
+                *column += 1;
+                *cursor_y = margin_top;
+            } else {
+                *page_count += 1;
+                *column = 0;
+                *cursor_y = margin_top;
+                *has_content = false;
+            }
+        };
+        for block in &source_page.blocks {
+            match &block.kind {
+                BlockKind::Text(text) if block.lines.is_empty() => {
+                    let cleaned = render_text_placeholders(text.trim());
+                    let trimmed = cleaned.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let font_size = 12.0;
+                    let step = font_size * 1.2;
+                    let max_width = widths.get(column).copied().unwrap_or(451.0);
+                    let line_count = estimate_wrapped_line_count(trimmed, font_size, max_width);
+                    for _ in 0..line_count {
+                        if cursor_y + step > bottom_limit && has_content {
+                            advance(
+                                &mut page_count,
+                                &mut column,
+                                &mut cursor_y,
+                                &mut has_content,
+                            );
+                        }
+                        cursor_y += step;
+                        has_content = true;
+                    }
+                }
+                BlockKind::Text(_) => {
+                    for line in &block.lines {
+                        let cleaned = render_text_placeholders(line.text.trim());
+                        let trimmed = cleaned.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let font_size =
+                            if line.style.font_size.is_finite() && line.style.font_size > 0.0 {
+                                line.style.font_size
+                            } else {
+                                12.0
+                            };
+                        let line_height =
+                            if line.style.line_height.is_finite() && line.style.line_height > 0.0 {
+                                line.style.line_height
+                            } else {
+                                1.2
+                            };
+                        let step = font_size * line_height;
+                        let max_width = widths.get(column).copied().unwrap_or(451.0);
+                        let line_count = estimate_wrapped_line_count(trimmed, font_size, max_width);
+                        for _ in 0..line_count {
+                            if cursor_y + step > bottom_limit && has_content {
+                                advance(
+                                    &mut page_count,
+                                    &mut column,
+                                    &mut cursor_y,
+                                    &mut has_content,
+                                );
+                            }
+                            cursor_y += step;
+                            has_content = true;
+                        }
+                    }
+                }
+                BlockKind::Image { .. } => {
+                    let image_height = if block.bbox.height.is_finite() && block.bbox.height > 0.0 {
+                        block.bbox.height
+                    } else {
+                        80.0
+                    };
+                    if cursor_y + image_height > bottom_limit && has_content {
+                        advance(
+                            &mut page_count,
+                            &mut column,
+                            &mut cursor_y,
+                            &mut has_content,
+                        );
+                    }
+                    cursor_y += image_height + 12.0;
+                    has_content = true;
+                }
+                BlockKind::Formula(_) => {
+                    let total_height = 24.0;
+                    if cursor_y + total_height > bottom_limit && has_content {
+                        advance(
+                            &mut page_count,
+                            &mut column,
+                            &mut cursor_y,
+                            &mut has_content,
+                        );
+                    }
+                    cursor_y += total_height + 12.0;
+                    has_content = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    page_count
+}
+
+/// Estimates non-PDF page-mapping losses for a DOCX-derived document.
+///
+/// Non-PDF writers emit one slide/chapter/OFD page per output page, while the
+/// PDF layout writer can split a section across multiple pages when its
+/// content overflows. This returns `docx_page_mapping_approximated` records
+/// for output pages whose content is estimated to exceed one PDF page.
+#[must_use]
+pub fn docx_page_mapping_losses(document: &Document) -> Vec<crate::source::LossRecord> {
+    let output_pages = docx_output_pages(document);
+    let metas = parse_section_metas(document);
+    let mut losses = Vec::new();
+    for (index, output_page) in output_pages.iter().enumerate() {
+        let estimated = estimate_pdf_pages_for_output(document, output_page, &metas);
+        if estimated > 1 {
+            losses.push(crate::source::LossRecord {
+                kind: "docx_page_mapping_approximated".to_owned(),
+                path: Some(format!("docx-output-page:{}", index + 1)),
+                message: format!(
+                    "section content estimated to require {estimated} PDF pages; non-PDF output keeps one page per section (page numbers use output pages)"
+                ),
+            });
+        }
+    }
+    losses
+}
+
 /// Running header/footer text and skipped auxiliary blocks for DOCX-derived
 /// IR, shared by non-PDF writers (PPTX/EPUB/OFD).
 #[derive(Debug, Clone, Default)]
@@ -1045,6 +1379,9 @@ pub struct DocxRunningAux {
     pub footers: Vec<String>,
     /// Referenced footnote/endnote/comment texts per output page.
     pub notes: Vec<Vec<String>>,
+    /// Inline replacement text for `{{FN:id}}`/`{{EN:id}}`/`{{CM:id}}` markers
+    /// per output page (sequential footnote numbers and comment metadata).
+    pub inline_notes: Vec<std::collections::HashMap<(String, String), String>>,
 }
 
 fn is_header_footer_part(part: &str) -> bool {
@@ -1117,34 +1454,47 @@ fn annotation_json_string(contents: &str, key: &str) -> Option<String> {
 #[derive(Debug, Clone, Default)]
 struct NoteEntry {
     id: Option<String>,
+    number: Option<usize>,
     author: Option<String>,
     date: Option<String>,
     text: String,
 }
 
+fn comment_label(entry: &NoteEntry) -> Option<String> {
+    let mut metadata = Vec::new();
+    if let Some(id) = entry.id.as_deref().filter(|id| !id.is_empty()) {
+        metadata.push(format!("Comment {id}"));
+    }
+    if let Some(author) = entry.author.as_deref().filter(|author| !author.is_empty()) {
+        metadata.push(format!("by {author}"));
+    }
+    if let Some(date) = entry.date.as_deref().filter(|date| !date.is_empty()) {
+        metadata.push(format!("({date})"));
+    }
+    if metadata.is_empty() {
+        None
+    } else {
+        Some(format!("[{}]", metadata.join(" ")))
+    }
+}
+
 fn format_note(kind: &str, entry: &NoteEntry) -> String {
     match kind {
-        "FN" | "EN" => match entry.id.as_deref().filter(|id| !id.is_empty()) {
-            Some(id) => format!("[{id}] {}", entry.text),
-            None => entry.text.clone(),
-        },
-        "CM" => {
-            let mut metadata = Vec::new();
-            if let Some(id) = entry.id.as_deref().filter(|id| !id.is_empty()) {
-                metadata.push(format!("Comment {id}"));
-            }
-            if let Some(author) = entry.author.as_deref().filter(|author| !author.is_empty()) {
-                metadata.push(format!("by {author}"));
-            }
-            if let Some(date) = entry.date.as_deref().filter(|date| !date.is_empty()) {
-                metadata.push(format!("({date})"));
-            }
-            if metadata.is_empty() {
-                entry.text.clone()
-            } else {
-                format!("[{}] {}", metadata.join(" "), entry.text)
+        "FN" | "EN" => {
+            let label = entry
+                .number
+                .map(|number| number.to_string())
+                .or_else(|| entry.id.clone())
+                .filter(|value| !value.is_empty());
+            match label {
+                Some(label) => format!("[{label}] {}", entry.text),
+                None => entry.text.clone(),
             }
         }
+        "CM" => match comment_label(entry) {
+            Some(label) => format!("{label} {}", entry.text),
+            None => entry.text.clone(),
+        },
         _ => entry.text.clone(),
     }
 }
@@ -1246,6 +1596,29 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
             referenced_notes.insert(entry.clone());
         }
     }
+    let mut note_numbers: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let mut footnote_number = 0usize;
+    let mut endnote_number = 0usize;
+    for page_refs in &page_note_refs {
+        for (kind, id) in page_refs {
+            if note_numbers.contains_key(&(kind.clone(), id.clone())) {
+                continue;
+            }
+            let number = match kind.as_str() {
+                "FN" => {
+                    footnote_number += 1;
+                    footnote_number
+                }
+                "EN" => {
+                    endnote_number += 1;
+                    endnote_number
+                }
+                _ => continue,
+            };
+            note_numbers.insert((kind.clone(), id.clone()), number);
+        }
+    }
     let mut paragraphs: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     let mut notes: std::collections::HashMap<(String, String), NoteEntry> =
@@ -1279,6 +1652,9 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
                 let entry = notes.entry((kind.to_owned(), id.clone())).or_default();
                 if entry.id.is_none() {
                     entry.id = Some(id.clone());
+                }
+                if entry.number.is_none() {
+                    entry.number = note_numbers.get(&(kind.to_owned(), id.clone())).copied();
                 }
                 if entry.author.is_none() {
                     entry.author = author;
@@ -1343,6 +1719,7 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
         aux.footers.push(footer_texts.join(" "));
         let mut page_notes = Vec::new();
         let mut seen_notes = std::collections::HashSet::new();
+        let mut inline_notes = std::collections::HashMap::new();
         for source in &output_page.sources {
             let refs = page_note_refs
                 .get(*source)
@@ -1354,10 +1731,24 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
                 }
                 if let Some(entry) = notes.get(&(kind.clone(), id.clone())) {
                     page_notes.push(format_note(kind, entry));
+                    let inline = match kind.as_str() {
+                        "FN" | "EN" => entry
+                            .number
+                            .map(|number| number.to_string())
+                            .or_else(|| entry.id.clone())
+                            .map(|label| format!("[{label}]"))
+                            .unwrap_or_default(),
+                        "CM" => comment_label(entry).unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    if !inline.is_empty() {
+                        inline_notes.insert((kind.clone(), id.clone()), inline);
+                    }
                 }
             }
         }
         aux.notes.push(page_notes);
+        aux.inline_notes.push(inline_notes);
     }
     aux
 }
@@ -1373,6 +1764,49 @@ pub fn render_text_placeholders_for_page(
     render_text_placeholders(text)
         .replace("{{PAGE}}", &page_number.to_string())
         .replace("{{NUMPAGES}}", &total_pages.to_string())
+}
+
+/// Like [`render_text_placeholders_for_page`], but expands footnote, endnote
+/// and comment citation markers with the output page's inline note anchors
+/// (sequential footnote numbers and comment author/date labels).
+#[must_use]
+pub fn render_text_placeholders_for_page_with_aux(
+    text: &str,
+    page_number: usize,
+    total_pages: usize,
+    aux: &DocxRunningAux,
+    output_index: usize,
+) -> String {
+    let inline = aux.inline_notes.get(output_index);
+    let mut rendered = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(position) = rest.find("{{") {
+        rendered.push_str(&rest[..position]);
+        let after = &rest[position..];
+        let mut replaced = false;
+        for (prefix, kind) in [("{{FN:", "FN"), ("{{EN:", "EN"), ("{{CM:", "CM")] {
+            if let Some(body) = after.strip_prefix(prefix)
+                && let Some(end) = body.find("}}")
+            {
+                let id = body[..end].trim();
+                if let Some(marker) =
+                    inline.and_then(|map| map.get(&(kind.to_owned(), id.to_owned())))
+                {
+                    rendered.push_str(marker);
+                }
+                rest = &body[end + 2..];
+                replaced = true;
+                break;
+            }
+        }
+        if replaced {
+            continue;
+        }
+        rendered.push('{');
+        rest = &after[1..];
+    }
+    rendered.push_str(rest);
+    render_text_placeholders_for_page(&rendered, page_number, total_pages)
 }
 
 fn percent_decode(text: &str) -> String {

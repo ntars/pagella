@@ -778,10 +778,12 @@ fn slide_xml(
                             .collect::<Vec<_>>()
                             .join("\n")
                     };
-                    let content = pagella_ir::render_text_placeholders_for_page(
+                    let content = pagella_ir::render_text_placeholders_for_page_with_aux(
                         &content,
                         page_number,
                         total_pages,
+                        running,
+                        output_index,
                     );
                     shapes.push_str(&text_shape(next_id, &content, bbox, &style, align));
                     next_id += 1;

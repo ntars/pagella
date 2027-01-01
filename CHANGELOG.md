@@ -87,6 +87,24 @@ Version rules for this repository:
   are renumbered per identifier (ARABIC/ROMAN/ALPHABET), IF conditions are
   re-evaluated, and DATE fields keep their cached display while recording a
   `docx_field_cached` loss (superseded by round 71 date evaluation).
+- DOCX section layout phase 6, text box placement and page mapping losses
+  (round 73): PDF layout and the non-PDF page plan now share
+  `docx_sections_can_merge` and `docx_parity_blank_required` rules from
+  `pagella-ir`. `docx_page_mapping_losses` estimates overflowing section
+  content with the same column/line metrics and records
+  `docx_page_mapping_approximated` (CLI `convert` prints a warning for
+  non-PDF outputs while page numbers keep matching the emitted output pages).
+  Text boxes honor `wp:anchor` `align`/`relativeFrom` (`page`/`margin`),
+  `posOffset` and `wp:inline` `wp:extent` dimensions, and record
+  `docx_textbox_anchor_approximated` for `behindDoc`/`relativeHeight`/
+  `pctPos*`/text-wrap features that are not modeled. Table cell text no
+  longer swallows text box text, so cell text boxes render once. Complex
+  field stacks now fold nested `fldSimple` results and nested complex fields
+  in instructions, filtering contained tokens. DATE supports `dddd`/`ddd`
+  weekday names and records `docx_date_timezone_utc` when time fields are
+  evaluated in UTC. Non-PDF footnote/endnote numbering is sequential in
+  document order, and body text expands inline `[1]` footnote anchors and
+  `[Comment id by author (date)]` comment anchors.
 - DOCX section layout phase 5, nested fields and non-PDF page mapping
   (round 72): `pagella_ir::docx_output_pages` computes the non-PDF output
   page plan from `docx-sections` (continuous sections with compatible

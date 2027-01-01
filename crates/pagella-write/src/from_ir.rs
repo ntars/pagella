@@ -1440,9 +1440,8 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 push_layout_page(&mut pages, current, &layouts);
             }
             if matches!(section_type.as_str(), "evenpage" | "oddpage") && !pages.is_empty() {
-                let want_even = section_type == "evenpage";
                 let next_number = pages.len() + 1;
-                if (next_number % 2 == 0) != want_even {
+                if pagella_ir::docx_parity_blank_required(&section_type, next_number) {
                     let previous_section = page_index.saturating_sub(1);
                     let (blank_width, blank_height) = document
                         .pages
@@ -1470,21 +1469,16 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
             let previous_layout = page_index
                 .checked_sub(1)
                 .and_then(|index| layouts.get(index));
-            let signature = |layout: &SectionLayout| {
-                (
-                    layout.columns.max(1).max(layout.column_widths.len().min(4)),
-                    layout.column_widths.clone(),
-                    layout.column_spaces.clone(),
-                    layout.column_separator,
-                )
+            let merge_info = |layout: &SectionLayout| pagella_ir::DocxSectionMergeInfo {
+                columns: layout.columns.max(1).max(layout.column_widths.len().min(4)),
+                column_widths: layout.column_widths.clone(),
+                column_spaces: layout.column_spaces.clone(),
+                column_separator: layout.column_separator,
             };
             let layout_changed =
-                previous_layout.is_none_or(|previous| signature(previous) != signature(&layout));
+                previous_layout.is_none_or(|previous| merge_info(previous) != merge_info(&layout));
             let can_merge = previous_layout.is_none_or(|previous| {
-                let previous_signature = signature(previous);
-                let next_signature = signature(&layout);
-                previous_signature == next_signature
-                    || (previous_signature.0 <= 1 && next_signature.0 > 1)
+                pagella_ir::docx_sections_can_merge(&merge_info(previous), &merge_info(&layout))
             });
             if !can_merge {
                 push_layout_page(&mut pages, current, &layouts);

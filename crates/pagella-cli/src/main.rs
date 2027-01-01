@@ -3018,7 +3018,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    let (ir, images) = match extension.as_str() {
+    let (mut ir, images) = match extension.as_str() {
         "docx" => {
             let package = pagella_docx::DocxPackage::parse(&bytes).map_err(|error| {
                 CliError::Runtime(format!("DOCX package parsing failed: {error}"))
@@ -3125,6 +3125,12 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             )));
         }
     };
+    if ir.source_format == pagella_ir::source::SourceFormat::Docx && output_extension != "pdf" {
+        for loss in pagella_ir::docx_page_mapping_losses(&ir) {
+            eprintln!("warning: {}: {}", loss.kind, loss.message);
+            ir.losses.record(loss.kind, loss.path, loss.message);
+        }
+    }
     if Path::new(&output)
         .extension()
         .and_then(|extension| extension.to_str())

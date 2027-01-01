@@ -1205,8 +1205,13 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
                         .join(" "),
                     _ => String::new(),
                 };
-                let text =
-                    pagella_ir::render_text_placeholders_for_page(&text, page_number, total_pages);
+                let text = pagella_ir::render_text_placeholders_for_page_with_aux(
+                    &text,
+                    page_number,
+                    total_pages,
+                    &running,
+                    index,
+                );
                 if text.trim().is_empty() {
                     continue;
                 }
