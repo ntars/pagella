@@ -17,7 +17,7 @@ use std::io::{Cursor, Write};
 use pagella_ir::{Block, BlockKind, Document as IrDocument};
 
 use crate::XlsxError;
-use crate::meta::{META_PREFIX, SheetMeta};
+use crate::meta::{META_PREFIX, STYLES_ALT, SheetMeta};
 
 fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -197,9 +197,14 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
             let reference = cell_ref(row_index, col_index);
             let cell_meta = sheet.meta.cells.get(&(row_index, col_index));
             let style_attr = cell_meta
-                .and_then(|meta| meta.format.as_deref())
-                .and_then(|code| style_map.get(code))
-                .map(|index| format!(" s=\"{index}\""))
+                .and_then(|meta| meta.style_id)
+                .map(|id| format!(" s=\"{id}\""))
+                .or_else(|| {
+                    cell_meta
+                        .and_then(|meta| meta.format.as_deref())
+                        .and_then(|code| style_map.get(code))
+                        .map(|index| format!(" s=\"{index}\""))
+                })
                 .unwrap_or_default();
             if let Some(meta) = cell_meta
                 && let Some(formula) = &meta.formula
@@ -258,6 +263,9 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
         out.push_str("</row>");
     }
     out.push_str("</sheetData>");
+    if let Some(auto_filter) = &sheet.meta.auto_filter {
+        out.push_str(auto_filter);
+    }
     if !sheet.merges.is_empty() {
         out.push_str(&format!("<mergeCells count=\"{}\">", sheet.merges.len()));
         for &(r0, c0, r1, c1) in &sheet.merges {
@@ -268,6 +276,12 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
             ));
         }
         out.push_str("</mergeCells>");
+    }
+    for conditional in &sheet.meta.conditional_formats {
+        out.push_str(conditional);
+    }
+    for validation in &sheet.meta.data_validations {
+        out.push_str(validation);
     }
     if !sheet.meta.row_breaks.is_empty() {
         out.push_str(&format!(
@@ -454,7 +468,12 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
         .enumerate()
         .map(|(index, code)| (code.clone(), index + 1))
         .collect();
-    let styles = styles_xml(&format_codes);
+    let styles = document
+        .annotations
+        .iter()
+        .find(|annotation| annotation.alt.as_deref() == Some(STYLES_ALT))
+        .map(|annotation| annotation.contents.clone())
+        .unwrap_or_else(|| styles_xml(&format_codes));
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);

@@ -5222,3 +5222,84 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_xlsx_round_trip_preserves_visual_styles_and_validation() {
+    use std::io::{Read, Write as _};
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-style-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.xlsx");
+    let mut buf = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in [
+            (
+                "xl/workbook.xml",
+                r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Styled" sheetId="1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/styles.xml",
+                r##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><color rgb="FFFF0000"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"/></border></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><dxfs count="1"><dxf><font><b/></font></dxf></dxfs></styleSheet>"##,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1"><v>2</v></c></row></sheetData><autoFilter ref="A1:B1"/><conditionalFormatting sqref="B1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="B1"><formula1>"Yes,No"</formula1></dataValidation></dataValidations></worksheet>"#,
+            ),
+            (
+                "xl/drawings/drawing1.xml",
+                r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#,
+            ),
+        ] {
+            zip.start_file(name, options).expect("part");
+            zip.write_all(data.as_bytes()).expect("write part");
+        }
+    }
+    std::fs::write(&input, buf).expect("write input");
+    let out = dir.join("out.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out.to_str().expect("out"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out).expect("read out xlsx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open xlsx");
+    let mut styles = String::new();
+    archive
+        .by_name("xl/styles.xml")
+        .expect("styles")
+        .read_to_string(&mut styles)
+        .expect("read styles");
+    for needle in [
+        "<b/>",
+        "FFFF0000",
+        "FFFFFF00",
+        "horizontal=\"center\"",
+        "<dxfs count=\"1\">",
+    ] {
+        assert!(styles.contains(needle), "missing {needle}: {styles}");
+    }
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .expect("sheet1")
+        .read_to_string(&mut sheet)
+        .expect("read sheet");
+    assert!(sheet.contains(r#"<c r="A1" s="1""#), "{sheet}");
+    assert!(sheet.contains(r#"<autoFilter ref="A1:B1"/>"#), "{sheet}");
+    assert!(
+        sheet.contains(r#"<conditionalFormatting sqref="B1">"#),
+        "{sheet}"
+    );
+    assert!(sheet.contains(r#"<dataValidations count="1">"#), "{sheet}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

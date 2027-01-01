@@ -55,6 +55,14 @@ Version rules for this repository:
 
 ### Fixed
 
+- XLSX visual styles, conditional formatting, data validation and drawing
+  losses: XLSX reading now preserves raw `xl/styles.xml` in an `xlsx-styles`
+  annotation plus per-cell `style_id`, and keeps raw `conditionalFormatting`,
+  `dataValidations`, and `autoFilter` fragments in `xlsx-meta`; `ir_to_xlsx`
+  writes those back (fonts/bold/colors/fills/borders/alignment, dxfs, cell
+  `s=` ids, validation/filter XML). Workbooks containing `xl/drawings/*`
+  record an explicit `xlsx_drawing_omitted` `LossRecord` (and `xlsx_image_omitted`
+  for standalone media) instead of silently dropping them.
 - DOCX multi-section pagination and complex fields: `docx_to_ir` now splits
   body content into one IR page per `w:sectPr` section using each section's
   `w:pgSz` dimensions (portrait/landscape), and the PDF writer uses the

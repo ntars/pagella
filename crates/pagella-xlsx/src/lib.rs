@@ -9,7 +9,7 @@
 
 use pagella_ir::{
     Annotation, AnnotationKind, Block, BlockKind, Document as IrDocument, Line, Page, Rect, Style,
-    source::SourceFormat,
+    source::{ConversionLoss, SourceFormat},
 };
 use roxmltree::Document;
 use std::collections::BTreeMap;
@@ -349,6 +349,27 @@ fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<StyleForma
 pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|error| XlsxError::Zip(error.to_string()))?;
+    let archive_names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let mut losses = ConversionLoss::default();
+    let has_drawings = archive_names
+        .iter()
+        .any(|name| name.starts_with("xl/drawings/"));
+    for name in &archive_names {
+        if name.starts_with("xl/drawings/") && name.ends_with(".xml") {
+            losses.record(
+                "xlsx_drawing_omitted",
+                Some(name.clone()),
+                "XLSX drawing/chart anchors are not converted to IR yet",
+            );
+        } else if !has_drawings && name.starts_with("xl/media/") {
+            losses.record(
+                "xlsx_image_omitted",
+                Some(name.clone()),
+                "XLSX media is not converted to IR yet",
+            );
+        }
+    }
+    let preserved_styles_xml = read_part(&mut archive, "xl/styles.xml").ok();
     let workbook_xml = read_part(&mut archive, "xl/workbook.xml")?;
     let workbook =
         Document::parse(&workbook_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
@@ -424,6 +445,17 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
 
     let mut pages: Vec<Page> = Vec::new();
     let mut annotations: Vec<Annotation> = Vec::new();
+    if let Some(styles_xml) = preserved_styles_xml {
+        annotations.push(Annotation {
+            page: 0,
+            kind: AnnotationKind::Other,
+            rect: Rect::default(),
+            contents: styles_xml,
+            alt: Some(meta::STYLES_ALT.to_owned()),
+            block: None,
+            resource: None,
+        });
+    }
 
     for (sheet_index, sheet_name) in sheet_names.iter().enumerate() {
         // Find the sheet's part path via workbook.xml relationships.
@@ -441,6 +473,20 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         };
         let sheet_doc =
             Document::parse(&sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
+        let conditional_formats: Vec<String> = sheet_doc
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "conditionalFormatting")
+            .filter_map(|node| sheet_xml.get(node.range()).map(str::to_owned))
+            .collect();
+        let data_validations: Vec<String> = sheet_doc
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "dataValidations")
+            .filter_map(|node| sheet_xml.get(node.range()).map(str::to_owned))
+            .collect();
+        let auto_filter = sheet_doc
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "autoFilter")
+            .and_then(|node| sheet_xml.get(node.range()).map(str::to_owned));
         let freeze = sheet_doc
             .descendants()
             .find(|node| node.is_element() && node.tag_name().name() == "pane")
@@ -486,6 +532,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         let mut shared_dependents: Vec<((usize, usize), String)> = Vec::new();
         let mut cell_styles: BTreeMap<(usize, usize), (String, NumberFormat, Option<String>)> =
             BTreeMap::new();
+        let mut cell_style_ids: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut row_heights: BTreeMap<usize, String> = BTreeMap::new();
         let mut max_row = 0;
         let mut max_col = 0;
@@ -513,10 +560,11 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 };
                 max_col = max_col.max(col + 1);
                 let cell_type = cell.attribute("t").unwrap_or("n");
-                let style_index = cell
-                    .attribute("s")
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(0);
+                let style_attr = cell.attribute("s").and_then(|v| v.parse::<usize>().ok());
+                let style_index = style_attr.unwrap_or(0);
+                if let Some(style_id) = style_attr {
+                    cell_style_ids.insert((row_idx, col), style_id);
+                }
                 if let Some(formula_node) = cell
                     .descendants()
                     .find(|node| node.is_element() && node.tag_name().name() == "f")
@@ -675,6 +723,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                     .filter(|value| !value.is_empty());
             }
         }
+        for (pos, style_id) in cell_style_ids {
+            meta_cells.entry(pos).or_default().style_id = Some(style_id);
+        }
 
         // Parse merged cells into CEF-style ranges and a per-cell span grid
         // (row-major rows*columns: 0 = continuation, >1 = vertical span of a
@@ -726,6 +777,9 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
             row_breaks: breaks.clone(),
             row_heights,
             cells: meta_cells,
+            conditional_formats,
+            data_validations,
+            auto_filter,
         };
         let sheet_has_meta = !sheet_meta.is_empty();
         // The XML DOM is no longer needed; release it before building rows.
@@ -873,7 +927,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         resources: Vec::new(),
         annotations,
         source_format: SourceFormat::Xlsx,
-        losses: pagella_ir::source::ConversionLoss::default(),
+        losses,
     })
 }
 
@@ -1300,6 +1354,152 @@ mod write_roundtrip_tests {
                 .annotations
                 .iter()
                 .map(|annotation| annotation.contents.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod visual_style_tests {
+    use super::*;
+
+    pub(crate) fn styled_validation_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Styled" sheetId="1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    r##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><color rgb="FFFF0000"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"/><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><dxfs count="1"><dxf><font><b/></font></dxf></dxfs></styleSheet>"##,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1"><v>2</v></c></row></sheetData><autoFilter ref="A1:B1"/><conditionalFormatting sqref="B1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="B1"><formula1>"Yes,No"</formula1></dataValidation></dataValidations></worksheet>"#,
+                ),
+                (
+                    "xl/drawings/drawing1.xml",
+                    r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"/>"#,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn round_trips_visual_styles_conditional_validation_and_drawing_loss() {
+        let source = styled_validation_xlsx();
+        let first = xlsx_to_ir(&source).expect("read styled xlsx");
+        assert!(
+            first
+                .losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_drawing_omitted"
+                    && loss
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| path == "xl/drawings/drawing1.xml")),
+            "drawing loss missing: {:?}",
+            first.losses.records
+        );
+        let styles = first
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("xlsx-styles"))
+            .expect("xlsx-styles annotation");
+        assert!(styles.contents.contains("<b/>"), "{}", styles.contents);
+        assert!(styles.contents.contains("FFFF0000"), "{}", styles.contents);
+        assert!(styles.contents.contains("FFFFFF00"), "{}", styles.contents);
+        assert!(
+            styles.contents.contains("horizontal=\"center\""),
+            "{}",
+            styles.contents
+        );
+        let meta = first
+            .annotations
+            .iter()
+            .find(|annotation| {
+                annotation
+                    .alt
+                    .as_deref()
+                    .is_some_and(|alt| alt.starts_with("xlsx-meta:"))
+            })
+            .expect("xlsx-meta annotation");
+        assert!(
+            meta.contents.contains("\"style_id\":1"),
+            "{}",
+            meta.contents
+        );
+        assert!(
+            meta.contents.contains("conditional_formats"),
+            "{}",
+            meta.contents
+        );
+        assert!(
+            meta.contents.contains("data_validations"),
+            "{}",
+            meta.contents
+        );
+        assert!(meta.contents.contains("auto_filter"), "{}", meta.contents);
+
+        let written = crate::write::ir_to_xlsx(&first).expect("write xlsx");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(written)).expect("open xlsx");
+        use std::io::Read;
+        let mut out_styles = String::new();
+        archive
+            .by_name("xl/styles.xml")
+            .expect("styles")
+            .read_to_string(&mut out_styles)
+            .expect("read styles");
+        for needle in [
+            "<b/>",
+            "FFFF0000",
+            "FFFFFF00",
+            "horizontal=\"center\"",
+            "wrapText=\"1\"",
+            "<dxfs count=\"1\">",
+        ] {
+            assert!(
+                out_styles.contains(needle),
+                "missing {needle}: {out_styles}"
+            );
+        }
+        let mut sheet = String::new();
+        archive
+            .by_name("xl/worksheets/sheet1.xml")
+            .expect("sheet1")
+            .read_to_string(&mut sheet)
+            .expect("read sheet");
+        assert!(sheet.contains(r#"<c r="A1" s="1""#), "{sheet}");
+        assert!(sheet.contains(r#"<autoFilter ref="A1:B1"/>"#), "{sheet}");
+        assert!(
+            sheet.contains(r#"<conditionalFormatting sqref="B1">"#),
+            "{sheet}"
+        );
+        assert!(sheet.contains(r#"<dataValidations count="1">"#), "{sheet}");
+        let second =
+            xlsx_to_ir(&crate::write::ir_to_xlsx(&first).expect("write xlsx")).expect("read back");
+        assert_eq!(first.pages, second.pages);
+        assert_eq!(
+            first
+                .annotations
+                .iter()
+                .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
+                .collect::<Vec<_>>(),
+            second
+                .annotations
+                .iter()
+                .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
                 .collect::<Vec<_>>()
         );
     }
