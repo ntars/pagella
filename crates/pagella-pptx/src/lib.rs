@@ -872,6 +872,30 @@ fn slide_xml(
         ));
         next_id += 1;
     }
+    if let Some(notes) = running.notes.get(page_index) {
+        let mut y = (page.height - 52.0).max(0.0);
+        for note in notes {
+            let content =
+                pagella_ir::render_text_placeholders_for_page(note, page_number, total_pages);
+            if content.trim().is_empty() {
+                continue;
+            }
+            let style = Style {
+                font_size: 9.0,
+                ..Style::default()
+            };
+            let bbox = (36.0, y, (page.width - 72.0).max(40.0), 14.0);
+            shapes.push_str(&text_shape(
+                next_id,
+                &content,
+                bbox,
+                &style,
+                style.text_align,
+            ));
+            next_id += 1;
+            y = (y - 12.0).max(0.0);
+        }
+    }
     let width = emu(page.width.max(1.0));
     let height = emu(page.height.max(1.0));
     format!(

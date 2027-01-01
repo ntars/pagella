@@ -331,6 +331,9 @@ fn document_xml(
             }
         }
         let mut page = String::new();
+        if let Some(section_type) = &section.section_type {
+            page.push_str(&format!("<w:type w:val=\"{}\"/>", escape_xml(section_type)));
+        }
         if section.pg_sz.is_empty() {
             page.push_str("<w:pgSz w:w=\"11906\" w:h=\"16838\"/>");
         } else {
@@ -339,8 +342,21 @@ fn document_xml(
         if !section.pg_mar.is_empty() {
             page.push_str(&format!("<w:pgMar{}/>", attributes_xml(&section.pg_mar)));
         }
-        if !section.cols.is_empty() {
+        if !section.col_items.is_empty() {
+            let items: String = section
+                .col_items
+                .iter()
+                .map(|attributes| format!("<w:col{}/>", attributes_xml(attributes)))
+                .collect();
+            page.push_str(&format!(
+                "<w:cols{}>{items}</w:cols>",
+                attributes_xml(&section.cols)
+            ));
+        } else if !section.cols.is_empty() {
             page.push_str(&format!("<w:cols{}/>", attributes_xml(&section.cols)));
+        }
+        if section.title_pg {
+            page.push_str("<w:titlePg/>");
         }
         format!("<w:sectPr>{references}{page}</w:sectPr>")
     };
@@ -817,6 +833,9 @@ pub fn ir_to_docx_with_images(
         &effective_sections,
         &aux_rids,
     );
+    let even_and_odd_headers = effective_sections
+        .iter()
+        .any(|section| section.even_and_odd_headers);
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = zip::ZipWriter::new(&mut cursor);
@@ -835,6 +854,11 @@ pub fn ir_to_docx_with_images(
                 aux_content_type(part)
             ));
         }
+        if even_and_odd_headers {
+            overrides.push_str(
+                "<Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>",
+            );
+        }
         let content_types =
             CONTENT_TYPES.replace("</Types>", &format!("{defaults}{overrides}</Types>"));
         let mut document_rels = String::from(
@@ -852,6 +876,11 @@ pub fn ir_to_docx_with_images(
                 plan.rid, plan.rel_type
             ));
         }
+        if even_and_odd_headers {
+            document_rels.push_str(
+                "<Relationship Id=\"rIdSettings\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>",
+            );
+        }
         document_rels.push_str("</Relationships>");
         for (name, content) in [
             ("[Content_Types].xml", content_types.as_str()),
@@ -862,6 +891,13 @@ pub fn ir_to_docx_with_images(
             zip.start_file(name, options)
                 .map_err(|error| DocxError::Write(error.to_string()))?;
             zip.write_all(content.as_bytes())
+                .map_err(|error| DocxError::Write(error.to_string()))?;
+        }
+        if even_and_odd_headers {
+            let settings = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:evenAndOddHeaders/></w:settings>";
+            zip.start_file("word/settings.xml", options)
+                .map_err(|error| DocxError::Write(error.to_string()))?;
+            zip.write_all(settings.as_bytes())
                 .map_err(|error| DocxError::Write(error.to_string()))?;
         }
         for (part, _, data, _) in &media {
@@ -1585,5 +1621,75 @@ mod tests {
                 .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn preserves_section_type_title_pg_columns_and_even_odd_settings() {
+        let mut doc = docx_document();
+        doc.annotations.push(pagella_ir::Annotation {
+            page: 0,
+            kind: pagella_ir::AnnotationKind::Other,
+            rect: Rect::default(),
+            contents: serde_json::json!([{
+                "type": "continuous",
+                "title_pg": true,
+                "even_and_odd_headers": true,
+                "cols": [["w:num", "2"], ["w:space", "720"]],
+                "col_items": [
+                    [["w:w", "2880"], ["w:space", "720"]],
+                    [["w:w", "5760"], ["w:space", "0"]]
+                ]
+            }])
+            .to_string(),
+            alt: Some("docx-sections".to_owned()),
+            block: None,
+            resource: None,
+        });
+        let bytes = ir_to_docx(&doc).expect("write section docx");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).expect("open zip");
+        let mut document = String::new();
+        archive
+            .by_name("word/document.xml")
+            .expect("document")
+            .read_to_string(&mut document)
+            .expect("read document");
+        assert!(
+            document.contains("<w:type w:val=\"continuous\"/>"),
+            "section type lost: {document}"
+        );
+        assert!(
+            document.contains("<w:titlePg/>"),
+            "titlePg lost: {document}"
+        );
+        assert!(
+            document.contains("<w:col w:w=\"2880\" w:space=\"720\"/>")
+                && document.contains("<w:col w:w=\"5760\" w:space=\"0\"/>"),
+            "column items lost: {document}"
+        );
+        let mut settings = String::new();
+        archive
+            .by_name("word/settings.xml")
+            .expect("settings part")
+            .read_to_string(&mut settings)
+            .expect("read settings");
+        assert!(settings.contains("evenAndOddHeaders"), "{settings}");
+        let (round_trip, _) = crate::docx_to_ir_with_warnings(&bytes).expect("re-read docx");
+        let sections = round_trip
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
+            .expect("sections annotation");
+        for needle in [
+            r#""type":"continuous""#,
+            r#""title_pg":true"#,
+            r#""even_and_odd_headers":true"#,
+            r#""col_items""#,
+        ] {
+            assert!(
+                sections.contents.contains(needle),
+                "round trip lost {needle}: {}",
+                sections.contents
+            );
+        }
     }
 }

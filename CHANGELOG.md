@@ -86,7 +86,29 @@ Version rules for this repository:
   slide/chapter/page with `{{PAGE}}`/`{{NUMPAGES}}` expanded. SEQ fields
   are renumbered per identifier (ARABIC/ROMAN/ALPHABET), IF conditions are
   re-evaluated, and DATE fields keep their cached display while recording a
-  `docx_field_cached` loss.
+  `docx_field_cached` loss (superseded by round 71 date evaluation).
+- DOCX section layout phase 4 and non-PDF auxiliary content (round 71):
+  continuous sections sharing a page now select and render each section's
+  own header/footer (deduplicated), apply the second section's column
+  widths/spacing/separator, and start a new column/page when the column
+  layout changes mid-page. `col_items` per-column `w:space` drives column
+  coordinates; short-section balancing now includes table cell text and
+  images. `evenPage`/`oddPage` blank pages use the previous section's page
+  size and header/footer parity rules and are counted in
+  `{{PAGE}}`/`{{NUMPAGES}}`. `title_pg` and `even_and_odd_headers` now gate
+  `first`/`even` header and footer selection in both PDF layout and
+  `docx_running_aux`. PPTX/EPUB/OFD skip referenced footnote/endnote/comment
+  auxiliary blocks and render the referenced note text at the bottom of the
+  page/slide/chapter containing the reference, with page placeholders
+  matching the rendered page count. SEQ supports `\r` restart, `\c`
+  repeat and `\h` hidden display (`\s` and unknown switches fall back to
+  cached text with a `docx_field_switch_ignored` loss); IF supports
+  `AND`/`OR`/`NOT` and nested parentheses; DATE evaluates the current UTC
+  date using its `\@` pattern (TOC/REF/HYPERLINK keep cached text with a
+  `docx_field_cached` loss), and header/footer DATE/SEQ/IF fields are
+  evaluated too. The DOCX writer preserves `w:type`, `w:titlePg`,
+  `<w:col>` items and writes `word/settings.xml` for
+  `w:evenAndOddHeaders`.
 - XLSX formula phase 4 and multi-sheet memory (round 66): `TEXT` now
   formats time (`hh:mm`, `hh:mm:ss`, with `m` disambiguated as month or
   minute from adjacent `h`/`s`) and scientific notation (`0.00E+00`), and

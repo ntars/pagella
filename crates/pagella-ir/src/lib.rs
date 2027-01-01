@@ -559,13 +559,15 @@ pub fn render_text_placeholders(text: &str) -> String {
 /// IR, shared by non-PDF writers (PPTX/EPUB/OFD).
 #[derive(Debug, Clone, Default)]
 pub struct DocxRunningAux {
-    /// `(page index, block index)` pairs for auxiliary header/footer blocks
-    /// that should not be rendered in normal body flow.
+    /// `(page index, block index)` pairs for auxiliary header/footer and
+    /// referenced note blocks that should not be rendered in normal body flow.
     pub skip_blocks: std::collections::HashSet<(usize, u32)>,
     /// Running header text per IR page (empty when none).
     pub headers: Vec<String>,
     /// Running footer text per IR page (empty when none).
     pub footers: Vec<String>,
+    /// Referenced footnote/endnote/comment texts rendered at each page bottom.
+    pub notes: Vec<Vec<String>>,
 }
 
 fn is_header_footer_part(part: &str) -> bool {
@@ -573,10 +575,93 @@ fn is_header_footer_part(part: &str) -> bool {
     file.starts_with("header") || file.starts_with("footer")
 }
 
+fn note_kind_for_part(part: &str) -> Option<&'static str> {
+    if part.ends_with("footnotes.xml") {
+        Some("FN")
+    } else if part.ends_with("endnotes.xml") {
+        Some("EN")
+    } else if part.ends_with("comments.xml") {
+        Some("CM")
+    } else {
+        None
+    }
+}
+
+fn collect_note_refs(text: &str, refs: &mut Vec<(String, String)>) {
+    let mut rest = text;
+    loop {
+        let candidates = [("{{FN:", "FN"), ("{{EN:", "EN"), ("{{CM:", "CM")];
+        let mut next: Option<(usize, &str, &str)> = None;
+        for (prefix, kind) in candidates {
+            if let Some(position) = rest.find(prefix)
+                && next.is_none_or(|(best, _, _)| position < best)
+            {
+                next = Some((position, prefix, kind));
+            }
+        }
+        let Some((position, prefix, kind)) = next else {
+            break;
+        };
+        let after = &rest[position + prefix.len()..];
+        let Some(end) = after.find("}}") else {
+            break;
+        };
+        let id = after[..end].trim();
+        if !id.is_empty() {
+            let entry = (kind.to_owned(), id.to_owned());
+            if !refs.contains(&entry) {
+                refs.push(entry);
+            }
+        }
+        rest = &after[end + 2..];
+    }
+}
+
+fn annotation_json_id(contents: &str) -> Option<String> {
+    let key = "\"id\":\"";
+    let start = contents.find(key)? + key.len();
+    let rest = &contents[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+fn parse_section_flags(contents: &str) -> Vec<(bool, bool)> {
+    let bytes = contents.as_bytes();
+    let mut flags = Vec::new();
+    let mut depth = 0i32;
+    let mut start = None;
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'{' => {
+                depth += 1;
+                if depth == 1 {
+                    start = Some(index);
+                }
+            }
+            b'}' => {
+                if depth == 1
+                    && let Some(start) = start.take()
+                {
+                    let object = &contents[start..=index];
+                    flags.push((
+                        object.contains("\"title_pg\":true"),
+                        object.contains("\"even_and_odd_headers\":true"),
+                    ));
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    flags
+}
+
 fn select_running_part(
     references: &[(String, String)],
     first_in_section: bool,
     page_number: usize,
+    title_pg: bool,
+    even_and_odd_headers: bool,
 ) -> Option<&str> {
     let find = |kind: &str| {
         references
@@ -584,10 +669,14 @@ fn select_running_part(
             .find(|(reference_type, _)| reference_type.eq_ignore_ascii_case(kind))
             .map(|(_, part)| part.as_str())
     };
-    if first_in_section && let Some(part) = find("first") {
+    if first_in_section
+        && title_pg
+        && let Some(part) = find("first")
+    {
         return Some(part);
     }
-    if page_number % 2 == 0
+    if even_and_odd_headers
+        && page_number % 2 == 0
         && let Some(part) = find("even")
     {
         return Some(part);
@@ -595,12 +684,26 @@ fn select_running_part(
     find("default")
 }
 
-/// Resolves DOCX running headers/footers and auxiliary skip blocks for
-/// writers that render one page/slide/chapter per IR page.
+/// Resolves DOCX running headers/footers, referenced note texts, and
+/// auxiliary skip blocks for writers that render one page/slide/chapter per IR
+/// page.
 #[must_use]
 pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
     let mut aux = DocxRunningAux::default();
     let section_count = document.pages.len().max(1);
+    let mut section_flags = vec![(false, false); section_count];
+    if let Some(annotation) = document
+        .annotations
+        .iter()
+        .find(|annotation| annotation.alt.as_deref() == Some("docx-sections"))
+    {
+        let parsed = parse_section_flags(&annotation.contents);
+        for (index, flags) in parsed.into_iter().enumerate() {
+            if index < section_flags.len() {
+                section_flags[index] = flags;
+            }
+        }
+    }
     let mut headers: Vec<Vec<(String, String)>> = vec![Vec::new(); section_count];
     let mut footers: Vec<Vec<(String, String)>> = vec![Vec::new(); section_count];
     for annotation in &document.annotations {
@@ -644,7 +747,26 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
             referenced_parts.insert(part.clone());
         }
     }
+    let mut page_note_refs: Vec<Vec<(String, String)>> = vec![Vec::new(); document.pages.len()];
+    let mut referenced_notes: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    for (page_index, page) in document.pages.iter().enumerate() {
+        for block in &page.blocks {
+            let mut texts: Vec<&str> = block.lines.iter().map(|line| line.text.as_str()).collect();
+            if let BlockKind::Text(text) = &block.kind {
+                texts.push(text.as_str());
+            }
+            for text in texts {
+                collect_note_refs(text, &mut page_note_refs[page_index]);
+            }
+        }
+        for entry in &page_note_refs[page_index] {
+            referenced_notes.insert(entry.clone());
+        }
+    }
     let mut paragraphs: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut notes: std::collections::HashMap<(String, String), String> =
         std::collections::HashMap::new();
     for annotation in &document.annotations {
         let Some(alt) = annotation.alt.as_deref() else {
@@ -657,7 +779,28 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
             .entry(part.to_owned())
             .or_default()
             .push(annotation.contents.clone());
-        if is_header_footer_part(part)
+        let info_alt = format!("docx-aux-info:{part}");
+        let info = document.annotations.iter().find(|candidate| {
+            candidate.alt.as_deref() == Some(info_alt.as_str())
+                && candidate.page == annotation.page
+                && candidate.block == annotation.block
+        });
+        let id = info.and_then(|info| annotation_json_id(&info.contents));
+        if let Some(kind) = note_kind_for_part(part) {
+            if let Some(id) = id.clone() {
+                let entry = notes.entry((kind.to_owned(), id.clone())).or_default();
+                if !entry.is_empty() {
+                    entry.push(' ');
+                }
+                entry.push_str(&annotation.contents);
+            }
+            let referenced = id
+                .as_ref()
+                .is_some_and(|id| referenced_notes.contains(&(kind.to_owned(), id.clone())));
+            if referenced && let Some(block) = annotation.block {
+                aux.skip_blocks.insert((annotation.page, block));
+            }
+        } else if is_header_footer_part(part)
             && referenced_parts.contains(part)
             && let Some(block) = annotation.block
         {
@@ -666,8 +809,24 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
     }
     for page_index in 0..document.pages.len() {
         let page_number = page_index + 1;
-        let header_part = select_running_part(&headers[page_index], true, page_number);
-        let footer_part = select_running_part(&footers[page_index], true, page_number);
+        let (title_pg, even_and_odd_headers) = section_flags
+            .get(page_index)
+            .copied()
+            .unwrap_or((false, false));
+        let header_part = select_running_part(
+            &headers[page_index],
+            true,
+            page_number,
+            title_pg,
+            even_and_odd_headers,
+        );
+        let footer_part = select_running_part(
+            &footers[page_index],
+            true,
+            page_number,
+            title_pg,
+            even_and_odd_headers,
+        );
         let header = header_part
             .and_then(|part| paragraphs.get(part))
             .map(|items| items.join(" "))
@@ -678,6 +837,13 @@ pub fn docx_running_aux(document: &Document) -> DocxRunningAux {
             .unwrap_or_default();
         aux.headers.push(header);
         aux.footers.push(footer);
+        let mut page_notes = Vec::new();
+        for (kind, id) in &page_note_refs[page_index] {
+            if let Some(text) = notes.get(&(kind.clone(), id.clone())) {
+                page_notes.push(text.clone());
+            }
+        }
+        aux.notes.push(page_notes);
     }
     aux
 }

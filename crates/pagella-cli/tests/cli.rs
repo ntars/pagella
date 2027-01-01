@@ -5029,7 +5029,7 @@ fn convert_docx_round_trip_preserves_footnote_comment_sections_and_types() {
     let source = {
         let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
         let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink><w:r><w:t> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Ref456 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Section 1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Section one body </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r><w:fldSimple w:instr=" TOC \o &quot;1-3&quot; "><w:r><w:t>Table of Contents</w:t></w:r></w:fldSimple></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1200" w:bottom="1000" w:left="1200" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>Section two body </w:t></w:r><w:fldSimple w:instr=" REF _Ref123 \h "><w:r><w:t>Figure 1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:hyperlink r:id="rIdLink"><w:r><w:t>Example</w:t></w:r></w:hyperlink><w:r><w:t> </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Ref456 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Section 1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:footerReference w:type="first" r:id="rIdF2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/><w:titlePg/></w:sectPr></w:body></w:document>"#;
         let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdF2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer2.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rIdLink" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/doc" TargetMode="External"/></Relationships>"#;
         let header = |text: &str| {
             format!(
@@ -5544,7 +5544,7 @@ fn convert_docx_sections_place_table_image_and_columns() {
     let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#;
     let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
     let document = format!(
-        r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body><w:p><w:r><w:t>SectionOneBody</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>CellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Pic" descr="Tiny"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p>{columns}<w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>"#
+        r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body><w:p><w:r><w:t>SectionOneBody</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>CellA</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>CellB</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Pic" descr="Tiny"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p>{columns}<w:sectPr><w:headerReference w:type="first" r:id="rIdH2"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/><w:cols w:num="2" w:space="720"/><w:titlePg/></w:sectPr></w:body></w:document>"#
     );
     let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header2.xml"/><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/pic.png"/></Relationships>"#;
     let header = |text: &str| {
@@ -5946,8 +5946,34 @@ fn convert_docx_seq_date_if_fields_round_trip() {
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect();
+    let date_marker = "DATE \\@ &quot;yyyy-MM-dd&quot;";
+    let date_position = document
+        .find(date_marker)
+        .unwrap_or_else(|| panic!("DATE instruction missing: {document}"));
+    let after_date = &document[date_position..];
+    let text_start = after_date
+        .find("<w:t")
+        .and_then(|position| {
+            after_date[position..]
+                .find('>')
+                .map(|end| position + end + 1)
+        })
+        .expect("DATE cached text start");
+    let text_end = after_date[text_start..]
+        .find("</w:t>")
+        .map(|offset| text_start + offset)
+        .expect("DATE cached text end");
+    let date_text: String = after_date[text_start..text_end]
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert_eq!(date_text.len(), 10, "DATE display: {date_text}");
     assert!(
-        plain.contains("Fig1") && plain.contains("2026-12-31") && plain.contains("Yes"),
+        date_text.as_bytes().get(4) == Some(&b'-') && date_text.as_bytes().get(7) == Some(&b'-'),
+        "DATE display format: {date_text}"
+    );
+    assert!(
+        plain.contains("Fig1") && plain.contains(&date_text) && plain.contains("Yes"),
         "field display text missing: {plain}"
     );
     assert!(!plain.contains("{{FLD:"), "field token leaked: {plain}");
@@ -6470,6 +6496,173 @@ fn convert_xlsx_dynamic_array_external_cache_and_text_time() {
         .collect();
     for needle in ["42", "12:00", "ab", "59"] {
         assert!(plain.contains(needle), "PDF text missing {needle}: {plain}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn convert_docx_non_pdf_aux_notes_and_page_numbers() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-docx-auxnotes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("aux.docx");
+    let content_types = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#;
+    let root_rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>SectionOneBody </w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t> end </w:t></w:r><w:r><w:commentReference w:id="2"/></w:r></w:p><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:footerReference w:type="default" r:id="rIdF1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>SectionTwoBody</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="600" w:footer="600" w:gutter="0"/></w:sectPr></w:body></w:document>"#;
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdFn" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/><Relationship Id="rIdCm" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#;
+    let header = r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Page {{PAGE}} of {{NUMPAGES}}</w:t></w:r></w:p></w:hdr>"#;
+    let footer = r#"<?xml version="1.0"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Footer {{PAGE}}</w:t></w:r></w:p></w:ftr>"#;
+    let footnotes = r#"<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Footnote body</w:t></w:r></w:p></w:footnote></w:footnotes>"#;
+    let comments = r#"<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="2" w:author="Alice" w:date="2026-01-02T03:04:05Z" w:initials="A"><w:p><w:r><w:t>Comment body</w:t></w:r></w:p></w:comment></w:comments>"#;
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/header1.xml", header.as_bytes()),
+        ("word/footer1.xml", footer.as_bytes()),
+        ("word/footnotes.xml", footnotes.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+    ]);
+    std::fs::write(&input, bytes).expect("write input");
+    let out_pptx = dir.join("aux.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let mut slide_texts = Vec::new();
+    for name in ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml"] {
+        let mut slide = String::new();
+        archive
+            .by_name(name)
+            .expect("slide")
+            .read_to_string(&mut slide)
+            .expect("read slide");
+        slide_texts.push(slide);
+    }
+    let slides = slide_texts.join("\n");
+    assert!(
+        slide_texts[0].contains("Footnote body") && slide_texts[0].contains("Comment body"),
+        "pptx slide1 must render referenced notes at bottom: {}",
+        slide_texts[0]
+    );
+    assert!(
+        !slide_texts[1].contains("Footnote body") && !slide_texts[1].contains("Comment body"),
+        "pptx slide2 must not leak note body blocks: {}",
+        slide_texts[1]
+    );
+    assert!(
+        slide_texts[0].contains("Page 1 of 2") && slide_texts[1].contains("Page 2 of 2"),
+        "pptx page numbers must match slide count: {slides}"
+    );
+    for literal in ["{{FN:1}}", "{{CM:2}}", "{{PAGE}}", "{{NUMPAGES}}"] {
+        assert!(!slides.contains(literal), "pptx leaked {literal}: {slides}");
+    }
+    let out_epub = dir.join("aux.epub");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_epub.to_str().expect("epub"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_epub).expect("read epub");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open epub");
+    let mut chapters = Vec::new();
+    for name in ["OEBPS/chapter1.xhtml", "OEBPS/chapter2.xhtml"] {
+        let mut chapter = String::new();
+        archive
+            .by_name(name)
+            .expect("chapter")
+            .read_to_string(&mut chapter)
+            .expect("read chapter");
+        chapters.push(chapter);
+    }
+    let epub_all = chapters.join("\n");
+    assert!(
+        chapters[0].contains("Footnote body") && chapters[0].contains("Comment body"),
+        "epub chapter1 must render referenced notes: {}",
+        chapters[0]
+    );
+    assert!(
+        !chapters[1].contains("Footnote body") && !chapters[1].contains("Comment body"),
+        "epub chapter2 must not leak note body blocks: {}",
+        chapters[1]
+    );
+    assert!(
+        chapters[0].contains("Page 1 of 2") && chapters[1].contains("Page 2 of 2"),
+        "epub page numbers must match chapter count: {epub_all}"
+    );
+    for literal in ["{{FN:1}}", "{{CM:2}}", "{{PAGE}}", "{{NUMPAGES}}"] {
+        assert!(
+            !epub_all.contains(literal),
+            "epub leaked {literal}: {epub_all}"
+        );
+    }
+    let out_ofd = dir.join("aux.ofd");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_ofd.to_str().expect("ofd"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_ofd).expect("read ofd");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open ofd");
+    let mut ofd_pages = Vec::new();
+    for name in [
+        "Doc_0/Pages/Page_0/Content.xml",
+        "Doc_0/Pages/Page_1/Content.xml",
+    ] {
+        let mut page = String::new();
+        archive
+            .by_name(name)
+            .expect("ofd page")
+            .read_to_string(&mut page)
+            .expect("read ofd page");
+        ofd_pages.push(page);
+    }
+    let ofd_all = ofd_pages.join("\n");
+    assert!(
+        ofd_pages[0].contains("Footnote body") && ofd_pages[0].contains("Comment body"),
+        "ofd page0 must render referenced notes: {}",
+        ofd_pages[0]
+    );
+    assert!(
+        !ofd_pages[1].contains("Footnote body") && !ofd_pages[1].contains("Comment body"),
+        "ofd page1 must not leak note body blocks: {}",
+        ofd_pages[1]
+    );
+    assert!(
+        ofd_pages[0].contains("Page 1 of 2") && ofd_pages[1].contains("Page 2 of 2"),
+        "ofd page numbers must match page count: {ofd_all}"
+    );
+    for literal in ["{{FN:1}}", "{{CM:2}}", "{{PAGE}}", "{{NUMPAGES}}"] {
+        assert!(
+            !ofd_all.contains(literal),
+            "ofd leaked {literal}: {ofd_all}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

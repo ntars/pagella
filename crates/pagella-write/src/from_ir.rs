@@ -25,6 +25,7 @@ struct LayoutPage {
     links: Vec<LayoutLink>,
     source_page: usize,
     first_in_section: bool,
+    page_sections: Vec<(usize, bool)>,
     note_refs: Vec<(String, String)>,
 }
 
@@ -66,6 +67,7 @@ impl LayoutPage {
             links: Vec::new(),
             source_page,
             first_in_section,
+            page_sections: vec![(source_page, first_in_section)],
             note_refs: Vec::new(),
         }
     }
@@ -891,8 +893,11 @@ struct SectionLayout {
     columns: usize,
     column_space: f64,
     column_widths: Vec<f64>,
+    column_spaces: Vec<f64>,
     column_separator: bool,
     section_type: String,
+    title_pg: bool,
+    even_and_odd_headers: bool,
     header_distance: f64,
     footer_distance: f64,
     headers: Vec<(String, String)>,
@@ -906,8 +911,11 @@ impl Default for SectionLayout {
             columns: 1,
             column_space: 36.0,
             column_widths: Vec::new(),
+            column_spaces: Vec::new(),
             column_separator: false,
             section_type: "nextPage".to_owned(),
+            title_pg: false,
+            even_and_odd_headers: false,
             header_distance: 36.0,
             footer_distance: 36.0,
             headers: Vec::new(),
@@ -999,24 +1007,36 @@ fn parse_section_layouts(document: &IrDocument) -> Vec<SectionLayout> {
                 for item in items {
                     let pairs = parse_attribute_pairs(Some(item));
                     let mut width = None;
+                    let mut space = None;
                     for (key, raw) in pairs {
                         let key = key.strip_prefix("w:").unwrap_or(&key);
-                        if key == "w"
-                            && let Ok(value) = raw.parse::<f64>()
+                        if let Ok(value) = raw.parse::<f64>()
                             && value.is_finite()
-                            && value > 0.0
                         {
-                            width = Some(value / 20.0);
+                            if key == "w" && value > 0.0 {
+                                width = Some(value / 20.0);
+                            } else if key == "space" && value >= 0.0 {
+                                space = Some(value / 20.0);
+                            }
                         }
                     }
                     if let Some(width) = width {
                         layout.column_widths.push(width);
+                        layout.column_spaces.push(space.unwrap_or(f64::NAN));
                     }
                 }
             }
             if let Some(section_type) = section.get("type").and_then(serde_json::Value::as_str) {
                 layout.section_type = section_type.to_owned();
             }
+            layout.title_pg = section
+                .get("title_pg")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            layout.even_and_odd_headers = section
+                .get("even_and_odd_headers")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             layout.headers = parse_attribute_pairs(section.get("headers"));
             layout.footers = parse_attribute_pairs(section.get("footers"));
             layout
@@ -1194,6 +1214,8 @@ fn select_header_footer(
     references: &[(String, String)],
     first_in_section: bool,
     page_number: usize,
+    title_pg: bool,
+    even_and_odd_headers: bool,
 ) -> Option<&str> {
     let find = |kind: &str| {
         references
@@ -1201,10 +1223,14 @@ fn select_header_footer(
             .find(|(reference_type, _)| reference_type.eq_ignore_ascii_case(kind))
             .map(|(_, part)| part.as_str())
     };
-    if first_in_section && let Some(part) = find("first") {
+    if first_in_section
+        && title_pg
+        && let Some(part) = find("first")
+    {
         return Some(part);
     }
-    if page_number % 2 == 0
+    if even_and_odd_headers
+        && page_number % 2 == 0
         && let Some(part) = find("even")
     {
         return Some(part);
@@ -1212,17 +1238,30 @@ fn select_header_footer(
     find("default")
 }
 
-fn column_metrics(layout: &SectionLayout, width: f64, height: f64) -> (Vec<f64>, Vec<f64>, f64) {
+fn column_metrics(
+    layout: &SectionLayout,
+    width: f64,
+    height: f64,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let margin = layout.margins;
     let max_width = (width - margin.left - margin.right).max(40.0);
     let columns = layout.columns.max(1).max(layout.column_widths.len().min(4));
-    let space = if columns > 1 {
-        layout.column_space.max(0.0)
-    } else {
-        0.0
-    };
+    let gaps: Vec<f64> = (0..columns)
+        .map(|index| {
+            if index + 1 >= columns {
+                return 0.0;
+            }
+            layout
+                .column_spaces
+                .get(index)
+                .copied()
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or_else(|| layout.column_space.max(0.0))
+        })
+        .collect();
+    let total_gap: f64 = gaps.iter().sum();
     let equal = if columns > 1 {
-        ((max_width - space * (columns as f64 - 1.0)) / columns as f64).max(20.0)
+        ((max_width - total_gap) / columns as f64).max(20.0)
     } else {
         max_width
     };
@@ -1238,19 +1277,18 @@ fn column_metrics(layout: &SectionLayout, width: f64, height: f64) -> (Vec<f64>,
     };
     let mut xs = Vec::with_capacity(columns);
     let mut x = margin.left;
-    for column_width in &widths {
+    for (index, column_width) in widths.iter().enumerate() {
         xs.push(x);
-        x += *column_width + space;
+        x += *column_width + gaps.get(index).copied().unwrap_or(0.0);
     }
     let _ = height;
-    (widths, xs, space)
+    (widths, xs, gaps)
 }
 
 fn balance_page_columns(current: &mut LayoutPage, layout: &SectionLayout) {
     let columns = layout.columns.max(1).max(layout.column_widths.len().min(4));
     if columns <= 1
         || current.lines.is_empty()
-        || !current.images.is_empty()
         || !current.rects.is_empty()
         || !current.formulas.is_empty()
         || !current.styled_lines.is_empty()
@@ -1258,38 +1296,64 @@ fn balance_page_columns(current: &mut LayoutPage, layout: &SectionLayout) {
         return;
     }
     let (_, column_xs, _) = column_metrics(layout, current.width, current.height);
-    if column_xs.len() < 2
-        || current
-            .lines
+    if column_xs.len() < 2 {
+        return;
+    }
+    let all_first_column = current
+        .lines
+        .iter()
+        .all(|line| line.bbox.x < column_xs[1] - 1.0)
+        && current
+            .images
             .iter()
-            .any(|line| line.bbox.x >= column_xs[1] - 1.0)
-    {
+            .all(|image| image.x < column_xs[1] - 1.0);
+    if !all_first_column {
         return;
     }
-    let total = current.lines.len();
-    if total < 2 {
+    let mut items: Vec<(f64, bool, usize)> = Vec::new();
+    for (index, line) in current.lines.iter().enumerate() {
+        items.push((line.bbox.y, false, index));
+    }
+    for (index, image) in current.images.iter().enumerate() {
+        items.push((image.y, true, index));
+    }
+    if items.len() < 2 {
         return;
     }
+    items.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(left.1.cmp(&right.1))
+            .then(left.2.cmp(&right.2))
+    });
     let margin = layout.margins;
-    let per_column = total.div_ceil(columns);
-    let lines = std::mem::take(&mut current.lines);
+    let per_column = items.len().div_ceil(columns);
     let mut next_y = vec![margin.top; columns];
-    for (index, mut line) in lines.into_iter().enumerate() {
-        let column = (index / per_column).min(columns - 1);
-        let font_size = sanitize_dimension(line.style.font_size, 12.0);
+    for (order, (_, is_image, index)) in items.into_iter().enumerate() {
+        let column = (order / per_column).min(columns - 1);
+        let x = column_xs[column];
         let y = next_y[column];
-        let dx = column_xs[column] - line.bbox.x;
-        line.bbox.x += dx;
-        line.bbox.y = y;
-        line.baseline = y + font_size * 0.8;
-        for glyph in &mut line.glyphs {
-            glyph.bbox.x += dx;
-            glyph.bbox.y = y;
-            glyph.origin.x += dx;
-            glyph.origin.y = line.baseline;
+        if is_image {
+            let image = &mut current.images[index];
+            image.x = x;
+            image.y = y;
+            next_y[column] += image.height + 12.0;
+        } else {
+            let line = &mut current.lines[index];
+            let font_size = sanitize_dimension(line.style.font_size, 12.0);
+            let dx = x - line.bbox.x;
+            line.bbox.x += dx;
+            line.bbox.y = y;
+            line.baseline = y + font_size * 0.8;
+            for glyph in &mut line.glyphs {
+                glyph.bbox.x += dx;
+                glyph.bbox.y = y;
+                glyph.origin.x += dx;
+                glyph.origin.y = line.baseline;
+            }
+            next_y[column] += font_size * 1.2;
         }
-        next_y[column] += font_size * 1.2;
-        current.lines.push(line);
     }
 }
 
@@ -1298,10 +1362,11 @@ fn add_column_separators(current: &mut LayoutPage, layout: &SectionLayout) {
     if !layout.column_separator || columns <= 1 {
         return;
     }
-    let (_, column_xs, space) = column_metrics(layout, current.width, current.height);
+    let (_, column_xs, gaps) = column_metrics(layout, current.width, current.height);
     let height = (current.height - layout.margins.top - layout.margins.bottom).max(0.0);
-    for column_x in column_xs.iter().skip(1) {
-        let x = column_x - space / 2.0;
+    for (index, column_x) in column_xs.iter().enumerate().skip(1) {
+        let gap = gaps.get(index - 1).copied().unwrap_or(layout.column_space);
+        let x = column_x - gap / 2.0;
         current.rects.push(LayoutRect {
             x: x - 0.25,
             y: layout.margins.top,
@@ -1318,8 +1383,20 @@ fn push_layout_page(
     mut current: LayoutPage,
     layouts: &[SectionLayout],
 ) {
-    if let Some(layout) = layouts.get(current.source_page) {
-        balance_page_columns(&mut current, layout);
+    if current.page_sections.len() <= 1 {
+        let section = current
+            .page_sections
+            .first()
+            .map_or(current.source_page, |(section, _)| *section);
+        if let Some(layout) = layouts.get(section) {
+            balance_page_columns(&mut current, layout);
+        }
+    }
+    let separator_section = current
+        .page_sections
+        .last()
+        .map_or(current.source_page, |(section, _)| *section);
+    if let Some(layout) = layouts.get(separator_section) {
         add_column_separators(&mut current, layout);
     }
     pages.push(current);
@@ -1366,13 +1443,61 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 let want_even = section_type == "evenpage";
                 let next_number = pages.len() + 1;
                 if (next_number % 2 == 0) != want_even {
-                    pages.push(LayoutPage::new(width, height, page_index, false));
+                    let previous_section = page_index.saturating_sub(1);
+                    let (blank_width, blank_height) = document
+                        .pages
+                        .get(previous_section)
+                        .map(|page| {
+                            (
+                                sanitize_dimension(page.width, 595.0),
+                                sanitize_dimension(page.height, 842.0),
+                            )
+                        })
+                        .unwrap_or((width, height));
+                    pages.push(LayoutPage::new(
+                        blank_width,
+                        blank_height,
+                        previous_section,
+                        false,
+                    ));
                 }
             }
             current = LayoutPage::new(width, height, page_index, true);
             has_current = true;
             column = 0;
             cursor_y = margin.top;
+        } else {
+            let previous_layout = page_index
+                .checked_sub(1)
+                .and_then(|index| layouts.get(index));
+            let signature = |layout: &SectionLayout| {
+                (
+                    layout.columns.max(1).max(layout.column_widths.len().min(4)),
+                    layout.column_widths.clone(),
+                    layout.column_spaces.clone(),
+                    layout.column_separator,
+                )
+            };
+            let layout_changed =
+                previous_layout.is_none_or(|previous| signature(previous) != signature(&layout));
+            if layout_changed && column > 0 {
+                push_layout_page(&mut pages, current, &layouts);
+                current = LayoutPage::new(width, height, page_index, true);
+                has_current = true;
+                column = 0;
+                cursor_y = margin.top;
+            } else {
+                if layout_changed {
+                    column = 0;
+                }
+                if !current
+                    .page_sections
+                    .iter()
+                    .any(|(section, _)| *section == page_index)
+                {
+                    current.page_sections.push((page_index, true));
+                }
+            }
         }
         let mut block_index = 0usize;
         while block_index < source_page.blocks.len() {
@@ -1876,57 +2001,89 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
     let total_pages = pages.len();
     for (index, page) in pages.iter_mut().enumerate() {
         let page_number = index + 1;
-        let source_page = page.source_page;
-        let layout = layouts.get(source_page).cloned().unwrap_or_default();
-        let first_in_section = page.first_in_section;
-        let header_part = select_header_footer(&layout.headers, first_in_section, page_number);
-        let footer_part = select_header_footer(&layout.footers, first_in_section, page_number);
+        let sections: Vec<(usize, bool)> = if page.page_sections.is_empty() {
+            vec![(page.source_page, page.first_in_section)]
+        } else {
+            page.page_sections.clone()
+        };
         let mut extra_lines: Vec<Line> = Vec::new();
-        if let Some(part) = header_part
-            && let Some(paragraphs) = aux.paragraphs.get(part)
-        {
-            let text = paragraphs.join(" ");
-            if !text.trim().is_empty() {
-                let style = Style {
-                    font_size: 10.0,
-                    ..Style::default()
-                };
-                let y = layout.header_distance.max(6.0);
-                let width = text_width(&text, 10.0);
-                extra_lines.push(Line {
-                    bbox: Rect::new(layout.margins.left, y, width, 10.0),
-                    baseline: y + 8.0,
-                    glyphs: Vec::new(),
-                    text,
-                    style,
-                });
+        let mut seen_headers: HashSet<String> = HashSet::new();
+        let mut seen_footers: HashSet<String> = HashSet::new();
+        let mut header_offset = 0usize;
+        let mut footer_offset = 0usize;
+        for (section, first_in_section) in &sections {
+            let layout = layouts.get(*section).cloned().unwrap_or_default();
+            let header_part = select_header_footer(
+                &layout.headers,
+                *first_in_section,
+                page_number,
+                layout.title_pg,
+                layout.even_and_odd_headers,
+            );
+            if let Some(part) = header_part
+                && seen_headers.insert(part.to_owned())
+                && let Some(paragraphs) = aux.paragraphs.get(part)
+            {
+                let text = pagella_ir::render_text_placeholders(&paragraphs.join(" "));
+                if !text.trim().is_empty() {
+                    let style = Style {
+                        font_size: 10.0,
+                        ..Style::default()
+                    };
+                    let y = layout.header_distance.max(6.0) + header_offset as f64 * 12.0;
+                    let width = text_width(&text, 10.0);
+                    extra_lines.push(Line {
+                        bbox: Rect::new(layout.margins.left, y, width, 10.0),
+                        baseline: y + 8.0,
+                        glyphs: Vec::new(),
+                        text,
+                        style,
+                    });
+                    header_offset += 1;
+                }
+            }
+            let footer_part = select_header_footer(
+                &layout.footers,
+                *first_in_section,
+                page_number,
+                layout.title_pg,
+                layout.even_and_odd_headers,
+            );
+            if let Some(part) = footer_part
+                && seen_footers.insert(part.to_owned())
+                && let Some(paragraphs) = aux.paragraphs.get(part)
+            {
+                let text = pagella_ir::render_text_placeholders(&paragraphs.join(" "));
+                if !text.trim().is_empty() {
+                    let style = Style {
+                        font_size: 10.0,
+                        ..Style::default()
+                    };
+                    let y =
+                        (page.height - layout.footer_distance - 10.0 - footer_offset as f64 * 12.0)
+                            .max(0.0);
+                    let width = text_width(&text, 10.0);
+                    extra_lines.push(Line {
+                        bbox: Rect::new(layout.margins.left, y, width, 10.0),
+                        baseline: y + 8.0,
+                        glyphs: Vec::new(),
+                        text,
+                        style,
+                    });
+                    footer_offset += 1;
+                }
             }
         }
-        if let Some(part) = footer_part
-            && let Some(paragraphs) = aux.paragraphs.get(part)
-        {
-            let text = paragraphs.join(" ");
-            if !text.trim().is_empty() {
-                let style = Style {
-                    font_size: 10.0,
-                    ..Style::default()
-                };
-                let y = (page.height - layout.footer_distance - 10.0).max(0.0);
-                let width = text_width(&text, 10.0);
-                extra_lines.push(Line {
-                    bbox: Rect::new(layout.margins.left, y, width, 10.0),
-                    baseline: y + 8.0,
-                    glyphs: Vec::new(),
-                    text,
-                    style,
-                });
-            }
-        }
+        let note_layout = sections
+            .last()
+            .and_then(|(section, _)| layouts.get(*section))
+            .cloned()
+            .unwrap_or_default();
         let refs = page.note_refs.clone();
         let mut note_texts: Vec<String> = Vec::new();
         for (kind, id) in refs {
             if let Some(text) = aux.notes.get(&(kind, id)) {
-                note_texts.push(text.clone());
+                note_texts.push(pagella_ir::render_text_placeholders(text));
             }
         }
         let count = note_texts.len();
@@ -1935,11 +2092,12 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 font_size: 9.0,
                 ..Style::default()
             };
-            let y = (page.height - layout.margins.bottom - (count - offset) as f64 * 12.0 - 2.0)
-                .max(layout.margins.top);
+            let y =
+                (page.height - note_layout.margins.bottom - (count - offset) as f64 * 12.0 - 2.0)
+                    .max(note_layout.margins.top);
             let width = text_width(&text, 9.0);
             extra_lines.push(Line {
-                bbox: Rect::new(layout.margins.left, y, width, 9.0),
+                bbox: Rect::new(note_layout.margins.left, y, width, 9.0),
                 baseline: y + 7.0,
                 glyphs: Vec::new(),
                 text,
@@ -3991,6 +4149,405 @@ mod tests {
         assert!(
             !text.contains("1000.000 re f"),
             "merged rect overflowed page: {text}"
+        );
+    }
+
+    fn docx_aux_annotation(part: &str, text: &str) -> Annotation {
+        Annotation {
+            page: 0,
+            kind: AnnotationKind::Other,
+            rect: Rect::default(),
+            contents: text.to_owned(),
+            alt: Some(format!("docx-aux:{part}")),
+            block: None,
+            resource: None,
+        }
+    }
+
+    #[test]
+    fn continuous_section_switches_header_footer_and_columns_on_shared_page() {
+        let blocks: Vec<Block> = (0..60)
+            .map(|index| simple_text_block(&format!("SecTwoFlow{index:02}")))
+            .collect();
+        let sections = serde_json::json!([
+            {
+                "pg_mar": [
+                    ["w:top", "1000"],
+                    ["w:right", "1000"],
+                    ["w:bottom", "1000"],
+                    ["w:left", "1000"]
+                ],
+                "cols": [["w:num", "1"]],
+                "headers": [["default", "word/header1.xml"]],
+                "footers": [["default", "word/footer1.xml"]]
+            },
+            {
+                "type": "continuous",
+                "pg_mar": [
+                    ["w:top", "1000"],
+                    ["w:right", "1000"],
+                    ["w:bottom", "1000"],
+                    ["w:left", "1000"]
+                ],
+                "cols": [["w:num", "2"], ["w:space", "720"], ["w:sep", "1"]],
+                "headers": [["default", "word/header2.xml"]],
+                "footers": [["default", "word/footer2.xml"]]
+            }
+        ])
+        .to_string();
+        let document = IrDocument {
+            pages: vec![
+                Page {
+                    width: 595.0,
+                    height: 842.0,
+                    blocks: vec![simple_text_block("SecOne")],
+                    reading_order: Vec::new(),
+                },
+                Page {
+                    width: 595.0,
+                    height: 842.0,
+                    blocks,
+                    reading_order: Vec::new(),
+                },
+            ],
+            resources: Vec::new(),
+            annotations: vec![
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: sections,
+                    alt: Some("docx-sections".to_owned()),
+                    block: None,
+                    resource: None,
+                },
+                docx_aux_annotation("word/header1.xml", "HdrOne {{PAGE}}/{{NUMPAGES}}"),
+                docx_aux_annotation("word/header2.xml", "HdrTwo {{PAGE}}/{{NUMPAGES}}"),
+                docx_aux_annotation("word/footer1.xml", "FtrOne {{PAGE}}/{{NUMPAGES}}"),
+                docx_aux_annotation("word/footer2.xml", "FtrTwo {{PAGE}}/{{NUMPAGES}}"),
+            ],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let pages = layout_pages(&document, &HashMap::new());
+        assert_eq!(pages.len(), 1, "continuous section must share the page");
+        let texts: Vec<&str> = pages[0]
+            .lines
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        let joined = texts.join("|");
+        for needle in [
+            "SecOne",
+            "SecTwoFlow00",
+            "SecTwoFlow59",
+            "HdrOne 1/1",
+            "HdrTwo 1/1",
+            "FtrOne 1/1",
+            "FtrTwo 1/1",
+        ] {
+            assert!(joined.contains(needle), "missing {needle}: {joined}");
+        }
+        assert!(
+            !joined.contains("{{PAGE}}") && !joined.contains("{{NUMPAGES}}"),
+            "placeholder leaked: {joined}"
+        );
+        let flow: Vec<(f64, &str)> = pages[0]
+            .lines
+            .iter()
+            .filter(|line| line.text.starts_with("SecTwoFlow"))
+            .map(|line| (line.bbox.x, line.text.as_str()))
+            .collect();
+        assert!(
+            flow.iter().any(|(x, _)| *x < 150.0) && flow.iter().any(|(x, _)| *x > 300.0),
+            "second continuous section must use both columns: {flow:?}"
+        );
+        assert!(
+            !pages[0].rects.is_empty(),
+            "w:sep separator should be drawn for the second section"
+        );
+    }
+
+    #[test]
+    fn title_pg_and_even_and_odd_headers_gate_selection() {
+        let sections = serde_json::json!([
+            {
+                "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+                "headers": [
+                    ["first", "word/hfirst.xml"],
+                    ["even", "word/heven.xml"],
+                    ["default", "word/hdefault.xml"]
+                ],
+                "even_and_odd_headers": true
+            },
+            {
+                "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+                "headers": [
+                    ["first", "word/hfirst.xml"],
+                    ["even", "word/heven.xml"],
+                    ["default", "word/hdefault.xml"]
+                ],
+                "even_and_odd_headers": true
+            },
+            {
+                "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+                "headers": [
+                    ["first", "word/hfirst.xml"],
+                    ["even", "word/heven.xml"],
+                    ["default", "word/hdefault.xml"]
+                ]
+            },
+            {
+                "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+                "title_pg": true,
+                "headers": [
+                    ["first", "word/hfirst.xml"],
+                    ["even", "word/heven.xml"],
+                    ["default", "word/hdefault.xml"]
+                ],
+                "even_and_odd_headers": true
+            }
+        ])
+        .to_string();
+        let pages: Vec<Page> = (0..4)
+            .map(|index| Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![simple_text_block(&format!("Body{index}"))],
+                reading_order: Vec::new(),
+            })
+            .collect();
+        let document = IrDocument {
+            pages,
+            resources: Vec::new(),
+            annotations: vec![
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: sections,
+                    alt: Some("docx-sections".to_owned()),
+                    block: None,
+                    resource: None,
+                },
+                docx_aux_annotation("word/hfirst.xml", "FirstHdr"),
+                docx_aux_annotation("word/heven.xml", "EvenHdr"),
+                docx_aux_annotation("word/hdefault.xml", "DefaultHdr"),
+            ],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let laid_out = layout_pages(&document, &HashMap::new());
+        assert_eq!(laid_out.len(), 4);
+        let page_text = |index: usize| -> String {
+            laid_out[index]
+                .lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        assert!(
+            page_text(0).contains("DefaultHdr")
+                && !page_text(0).contains("FirstHdr")
+                && !page_text(0).contains("EvenHdr"),
+            "titlePg off must ignore first header: {}",
+            page_text(0)
+        );
+        assert!(
+            page_text(1).contains("EvenHdr") && !page_text(1).contains("DefaultHdr"),
+            "even page with evenAndOddHeaders must use even header: {}",
+            page_text(1)
+        );
+        assert!(
+            page_text(2).contains("DefaultHdr") && !page_text(2).contains("EvenHdr"),
+            "evenAndOddHeaders off must ignore even header: {}",
+            page_text(2)
+        );
+        assert!(
+            page_text(3).contains("FirstHdr"),
+            "titlePg on must use first header: {}",
+            page_text(3)
+        );
+    }
+
+    #[test]
+    fn odd_page_blank_uses_previous_section_header_and_page_numbers() {
+        let sections = serde_json::json!([
+            {
+                "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+                "headers": [
+                    ["default", "word/h1.xml"],
+                    ["even", "word/he.xml"]
+                ],
+                "even_and_odd_headers": true
+            },
+            {
+                "type": "oddPage",
+                "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+                "headers": [["default", "word/h2.xml"]]
+            }
+        ])
+        .to_string();
+        let document = IrDocument {
+            pages: vec![
+                Page {
+                    width: 595.0,
+                    height: 842.0,
+                    blocks: vec![simple_text_block("SecOneBody")],
+                    reading_order: Vec::new(),
+                },
+                Page {
+                    width: 595.0,
+                    height: 842.0,
+                    blocks: vec![simple_text_block("SecTwoBody")],
+                    reading_order: Vec::new(),
+                },
+            ],
+            resources: Vec::new(),
+            annotations: vec![
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: sections,
+                    alt: Some("docx-sections".to_owned()),
+                    block: None,
+                    resource: None,
+                },
+                docx_aux_annotation("word/h1.xml", "OneDefault {{PAGE}}/{{NUMPAGES}}"),
+                docx_aux_annotation("word/he.xml", "OneEven {{PAGE}}/{{NUMPAGES}}"),
+                docx_aux_annotation("word/h2.xml", "TwoHdr {{PAGE}}/{{NUMPAGES}}"),
+            ],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let laid_out = layout_pages(&document, &HashMap::new());
+        assert_eq!(laid_out.len(), 3, "oddPage must insert one blank page");
+        let page_text = |index: usize| -> String {
+            laid_out[index]
+                .lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("|")
+        };
+        assert!(
+            page_text(0).contains("SecOneBody") && page_text(0).contains("OneDefault 1/3"),
+            "first page: {}",
+            page_text(0)
+        );
+        assert!(
+            page_text(1).contains("OneEven 2/3") && !page_text(1).contains("TwoHdr"),
+            "blank parity page must use previous section even header and page number: {}",
+            page_text(1)
+        );
+        assert!(
+            !page_text(1).contains("SecOneBody") && !page_text(1).contains("SecTwoBody"),
+            "blank page must not contain body content: {}",
+            page_text(1)
+        );
+        assert!(
+            page_text(2).contains("SecTwoBody") && page_text(2).contains("TwoHdr 3/3"),
+            "second section page: {}",
+            page_text(2)
+        );
+    }
+
+    #[test]
+    fn balances_columns_with_table_image_and_per_column_space() {
+        let mut blocks = vec![Block {
+            bbox: Rect::new(50.0, 50.0, 200.0, 40.0),
+            kind: BlockKind::Table {
+                rows: 2,
+                columns: 2,
+                row_spans: vec![1, 1, 1, 1],
+                column_widths: vec![100.0, 100.0],
+            },
+            lines: Vec::new(),
+            reading_order: 0,
+        }];
+        for text in ["CellA", "CellB", "CellC", "CellD", "TailA", "TailB"] {
+            blocks.push(simple_text_block(text));
+        }
+        blocks.push(Block {
+            bbox: Rect::new(50.0, 200.0, 120.0, 80.0),
+            kind: BlockKind::Image {
+                resource: Some(pagella_ir::ResourceRef {
+                    kind: pagella_ir::ResourceKind::Image,
+                    name: "word/media/pic.png".to_owned(),
+                }),
+                alt: Some("Tiny".to_owned()),
+            },
+            lines: Vec::new(),
+            reading_order: 7,
+        });
+        let sections = serde_json::json!([{
+            "pg_mar": [["w:top", "1000"], ["w:right", "1000"], ["w:bottom", "1000"], ["w:left", "1000"]],
+            "cols": [["w:num", "2"], ["w:space", "720"]],
+            "col_items": [
+                [["w:w", "4000"], ["w:space", "1440"]],
+                [["w:w", "6000"]]
+            ]
+        }])
+        .to_string();
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: Vec::new(),
+            }],
+            resources: Vec::new(),
+            annotations: vec![Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: sections,
+                alt: Some("docx-sections".to_owned()),
+                block: None,
+                resource: None,
+            }],
+            source_format: pagella_ir::source::SourceFormat::Docx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let mut image_indices = HashMap::new();
+        image_indices.insert("word/media/pic.png".to_owned(), 0usize);
+        let laid_out = layout_pages(&document, &image_indices);
+        assert_eq!(laid_out.len(), 1);
+        let lines: Vec<(&str, f64)> = laid_out[0]
+            .lines
+            .iter()
+            .filter(|line| {
+                matches!(
+                    line.text.as_str(),
+                    "CellA" | "CellB" | "CellC" | "CellD" | "TailA" | "TailB"
+                )
+            })
+            .map(|line| (line.text.as_str(), line.bbox.x))
+            .collect();
+        assert_eq!(
+            lines.len(),
+            6,
+            "all table and tail lines must render: {lines:?}"
+        );
+        let left: Vec<_> = lines.iter().filter(|(_, x)| *x < 200.0).collect();
+        let right: Vec<_> = lines.iter().filter(|(_, x)| *x >= 200.0).collect();
+        assert!(
+            !left.is_empty() && !right.is_empty(),
+            "short section with table/image must balance across columns: {lines:?}"
+        );
+        assert!(
+            right.iter().all(|(_, x)| (*x - 322.0).abs() <= 1.0),
+            "per-column w:space=1440twips must place second column at 50+200+72=322: {lines:?}"
+        );
+        assert_eq!(laid_out[0].images.len(), 1);
+        let image = &laid_out[0].images[0];
+        assert!(
+            (image.x - 322.0).abs() <= 1.0,
+            "image must move with balanced right column: x={} y={}",
+            image.x,
+            image.y
         );
     }
 }

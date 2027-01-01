@@ -2,17 +2,17 @@
 
 ## 测试分布（2027-01-01）
 
-`cargo test --workspace`：**67 个 `test result: ok` 块，980 tests，0 失败**（2027-01-01 第 70 轮实测）。
+`cargo test --workspace`：**67 个 `test result: ok` 块，987 tests，0 失败**（2027-01-01 第 71 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
 | pagella-pdf | 214 | lexer/parser/content/filters/images/fonts/geom |
-| pagella-cli | 158 | 集成测试（CLI 全命令） |
-| pagella-write | 138 | PDF 写、签名、PDF/UA、validate |
+| pagella-cli | 159 | 集成测试（CLI 全命令） |
+| pagella-write | 142 | PDF 写、签名、PDF/UA、validate |
 | pagella-render | 111 | 光栅化、diff、type1/image |
 | pagella-typeset | 72 | clreq/禁则/ruby/gongwen/math/vertical |
 | pagella-understand | 59 | OCR、layout、tensor |
-| pagella-docx | 39 | OOXML 读/写 |
+| pagella-docx | 41 | OOXML 读/写 |
 | pagella-bench | 20 | bench/corpus |
 | pagella-ofd | 14 | 读/写/签章/验证 |
 | pagella-epub | 14 | container/OPF/css/write |

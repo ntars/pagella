@@ -1269,6 +1269,32 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
             ));
             next_id += 1;
         }
+        if let Some(notes) = running.notes.get(index) {
+            let mut note_y = (page.height - 52.0).max(0.0);
+            for note in notes {
+                let text =
+                    pagella_ir::render_text_placeholders_for_page(note, index + 1, total_pages);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let boundary = format!(
+                    "{:.2} {:.2} {:.2} {:.2}",
+                    pt_to_mm(36.0),
+                    pt_to_mm(note_y),
+                    pt_to_mm((page.width - 72.0).max(40.0)),
+                    pt_to_mm(14.0)
+                );
+                text_objects.push_str(&format!(
+                    "    <ofd:TextObject ID=\"{id}\" Boundary=\"{boundary}\" Font=\"1\" Size=\"9.00\"><ofd:TextCode X=\"{x:.2}\" Y=\"{y:.2}\">{escaped}</ofd:TextCode></ofd:TextObject>\n",
+                    id = next_id,
+                    x = pt_to_mm(36.0),
+                    y = pt_to_mm(note_y),
+                    escaped = ofd_xml_escape(&text),
+                ));
+                next_id += 1;
+                note_y = (note_y - 12.0).max(0.0);
+            }
+        }
         let footer = running.footers.get(index).cloned().unwrap_or_default();
         if !footer.trim().is_empty() {
             let text =

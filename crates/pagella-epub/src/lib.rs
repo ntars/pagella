@@ -1210,6 +1210,18 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
             body.push_str(&xml_escape(&text));
             body.push_str("</p>\n");
         }
+        if let Some(notes) = running.notes.get(index) {
+            for note in notes {
+                let text =
+                    pagella_ir::render_text_placeholders_for_page(note, index + 1, total_pages);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                body.push_str("<p class=\"docx-note\">");
+                body.push_str(&xml_escape(&text));
+                body.push_str("</p>\n");
+            }
+        }
         let footer = running.footers.get(index).cloned().unwrap_or_default();
         if !footer.trim().is_empty() {
             let text =

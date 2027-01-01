@@ -185,30 +185,20 @@ impl DocxPackage {
 
     /// Extracts auxiliary paragraphs together with footnote/comment metadata.
     pub(crate) fn auxiliary_paragraphs_with_meta(&self) -> Vec<AuxParagraph> {
+        let mut losses = Vec::new();
+        self.auxiliary_paragraphs_with_meta_recording(&mut losses)
+    }
+
+    pub(crate) fn auxiliary_paragraphs_with_meta_recording(
+        &self,
+        losses: &mut Vec<(String, String, String)>,
+    ) -> Vec<AuxParagraph> {
         let mut paragraphs = Vec::new();
-        let mut parse_paragraphs = |part: &DocxPart, info: Option<DocxAuxInfo>| {
-            let Ok(xml) = roxmltree::Document::parse(&part.xml) else {
-                return;
-            };
-            for paragraph in xml
-                .descendants()
-                .filter(|node| node.is_element() && node.tag_name().name() == "p")
-            {
-                let text = auxiliary_paragraph_text(paragraph);
-                if !text.is_empty() {
-                    paragraphs.push(AuxParagraph {
-                        part: part.name.clone(),
-                        text,
-                        info: info.clone(),
-                    });
-                }
-            }
-        };
         for part in &self.headers {
-            parse_paragraphs(part, None);
+            paragraphs.extend(extract_aux_paragraphs(part, None, losses));
         }
         for part in &self.footers {
-            parse_paragraphs(part, None);
+            paragraphs.extend(extract_aux_paragraphs(part, None, losses));
         }
         for (part, container_tag) in [
             (self.footnotes.as_ref(), "footnote"),
@@ -218,34 +208,7 @@ impl DocxPackage {
             let Some(part) = part else {
                 continue;
             };
-            let Ok(xml) = roxmltree::Document::parse(&part.xml) else {
-                continue;
-            };
-            for container in xml
-                .descendants()
-                .filter(|node| node.is_element() && node.tag_name().name() == container_tag)
-            {
-                let info = DocxAuxInfo {
-                    id: attr_value(container, "id"),
-                    author: attr_value(container, "author"),
-                    date: attr_value(container, "date"),
-                    initials: attr_value(container, "initials"),
-                };
-                let info = (!info.is_empty()).then_some(info);
-                for paragraph in container
-                    .descendants()
-                    .filter(|node| node.is_element() && node.tag_name().name() == "p")
-                {
-                    let text = auxiliary_paragraph_text(paragraph);
-                    if !text.is_empty() {
-                        paragraphs.push(AuxParagraph {
-                            part: part.name.clone(),
-                            text,
-                            info: info.clone(),
-                        });
-                    }
-                }
-            }
+            paragraphs.extend(extract_aux_paragraphs(part, Some(container_tag), losses));
         }
         paragraphs
     }
@@ -378,40 +341,126 @@ fn field_marker(instr: &str) -> Option<&'static str> {
     }
 }
 
-fn auxiliary_paragraph_text(paragraph: roxmltree::Node<'_, '_>) -> String {
-    let mut out = String::new();
-    let mut skip_complex_result = false;
-    for node in paragraph.descendants().filter(|node| node.is_element()) {
-        let name = node.tag_name().name();
-        let inside_simple = node
-            .ancestors()
-            .skip(1)
-            .any(|ancestor| ancestor.is_element() && ancestor.tag_name().name() == "fldSimple");
-        match name {
-            "fldSimple" => {
-                let instr = attr_value(node, "instr").unwrap_or_default();
-                if let Some(marker) = field_marker(&instr) {
-                    out.push_str(marker);
+fn extract_aux_paragraphs(
+    part: &DocxPart,
+    container_tag: Option<&str>,
+    losses: &mut Vec<(String, String, String)>,
+) -> Vec<AuxParagraph> {
+    let Ok(xml) = roxmltree::Document::parse(&part.xml) else {
+        return Vec::new();
+    };
+    let mut state = FieldEvalState::default();
+    let mut paragraphs = Vec::new();
+    match container_tag {
+        None => {
+            for paragraph in xml
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "p")
+            {
+                let text = auxiliary_paragraph_text_with_state(paragraph, &mut state);
+                if !text.is_empty() {
+                    paragraphs.push(AuxParagraph {
+                        part: part.name.clone(),
+                        text,
+                        info: None,
+                    });
                 }
             }
-            "instrText" => {
-                if let Some(text) = node.text()
-                    && field_marker(text).is_some()
+        }
+        Some(container_tag) => {
+            for container in xml
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == container_tag)
+            {
+                let info = DocxAuxInfo {
+                    id: attr_value(container, "id"),
+                    author: attr_value(container, "author"),
+                    date: attr_value(container, "date"),
+                    initials: attr_value(container, "initials"),
+                };
+                let info = (!info.is_empty()).then_some(info);
+                for paragraph in container
+                    .descendants()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "p")
                 {
-                    out.push_str(field_marker(text).unwrap_or(""));
-                    skip_complex_result = false;
+                    let text = auxiliary_paragraph_text_with_state(paragraph, &mut state);
+                    if !text.is_empty() {
+                        paragraphs.push(AuxParagraph {
+                            part: part.name.clone(),
+                            text,
+                            info: info.clone(),
+                        });
+                    }
                 }
             }
+        }
+    }
+    losses.extend(state.losses);
+    paragraphs
+}
+
+fn evaluate_aux_field(instr: &str, cached: &str, state: &mut FieldEvalState) -> String {
+    let trimmed = instr.trim();
+    if let Some(marker) = field_marker(trimmed) {
+        return marker.to_owned();
+    }
+    if let Some(kind) = field_kind_for(trimmed) {
+        return evaluate_field_token(kind, trimmed, cached, state);
+    }
+    cached.to_owned()
+}
+
+fn auxiliary_paragraph_text_with_state(
+    paragraph: roxmltree::Node<'_, '_>,
+    state: &mut FieldEvalState,
+) -> String {
+    let mut out = String::new();
+    let mut skip_until = 0usize;
+    let mut active: Option<(String, String, bool)> = None;
+    for node in paragraph.descendants().filter(|node| node.is_element()) {
+        if node.range().start < skip_until {
+            continue;
+        }
+        let name = node.tag_name().name();
+        if name == "fldSimple" {
+            let instr = attr_value(node, "instr").unwrap_or_default();
+            let display = descendant_text(node);
+            out.push_str(&evaluate_aux_field(&instr, &display, state));
+            skip_until = node.range().end;
+            continue;
+        }
+        match name {
             "fldChar" => match attr_value(node, "fldCharType").as_deref() {
-                Some("separate") => skip_complex_result = true,
-                Some("end") => skip_complex_result = false,
+                Some("begin") => {
+                    active = Some((String::new(), String::new(), false));
+                }
+                Some("separate") => {
+                    if let Some(entry) = &mut active {
+                        entry.2 = true;
+                    }
+                }
+                Some("end") => {
+                    if let Some((instr, display, _)) = active.take() {
+                        out.push_str(&evaluate_aux_field(&instr, &display, state));
+                    }
+                }
                 _ => {}
             },
-            "t" => {
-                if inside_simple || skip_complex_result {
-                    continue;
+            "instrText" => {
+                if let Some(entry) = &mut active
+                    && let Some(text) = node.text()
+                {
+                    entry.0.push_str(text);
                 }
-                if let Some(text) = node.text() {
+            }
+            "t" => {
+                if let Some(entry) = &mut active {
+                    if entry.2
+                        && let Some(text) = node.text()
+                    {
+                        entry.1.push_str(text);
+                    }
+                } else if let Some(text) = node.text() {
                     out.push_str(text);
                 }
             }
@@ -1479,64 +1528,203 @@ fn emit_textbox_blocks(
     *cursor_y_out = cursor_y;
 }
 
-fn parse_quoted_strings(text: &str) -> Vec<String> {
+#[derive(Default)]
+struct FieldEvalState {
+    seq_counters: HashMap<String, usize>,
+    losses: Vec<(String, String, String)>,
+}
+
+impl FieldEvalState {
+    fn record_cached(&mut self, instr: &str, cached: &str) {
+        self.losses.push((
+            "docx_field_cached".to_owned(),
+            instr.to_owned(),
+            cached.to_owned(),
+        ));
+    }
+
+    fn record_switch(&mut self, instr: &str, detail: &str) {
+        self.losses.push((
+            "docx_field_switch_ignored".to_owned(),
+            instr.to_owned(),
+            detail.to_owned(),
+        ));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum IfToken {
+    Quoted(String),
+    Word(String),
+    Op(String),
+    LParen,
+    RParen,
+}
+
+fn tokenize_if(text: &str) -> Option<Vec<IfToken>> {
     let chars: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
+    let mut tokens = Vec::new();
     let mut index = 0usize;
     while index < chars.len() {
-        if chars[index] != '"' {
+        let ch = chars[index];
+        if ch.is_whitespace() {
             index += 1;
             continue;
         }
-        index += 1;
-        let mut value = String::new();
-        while index < chars.len() {
-            if chars[index] == '"' {
-                if index + 1 < chars.len() && chars[index + 1] == '"' {
-                    value.push('"');
-                    index += 2;
+        if ch == '"' {
+            index += 1;
+            let mut value = String::new();
+            let mut closed = false;
+            while index < chars.len() {
+                if chars[index] == '"' {
+                    if index + 1 < chars.len() && chars[index + 1] == '"' {
+                        value.push('"');
+                        index += 2;
+                    } else {
+                        index += 1;
+                        closed = true;
+                        break;
+                    }
                 } else {
+                    value.push(chars[index]);
                     index += 1;
-                    break;
                 }
-            } else {
-                value.push(chars[index]);
-                index += 1;
+            }
+            if !closed {
+                return None;
+            }
+            tokens.push(IfToken::Quoted(value));
+            continue;
+        }
+        if ch == '(' {
+            tokens.push(IfToken::LParen);
+            index += 1;
+            continue;
+        }
+        if ch == ')' {
+            tokens.push(IfToken::RParen);
+            index += 1;
+            continue;
+        }
+        let rest: String = chars[index..].iter().collect();
+        let mut matched_op = None;
+        for operator in ["<=", ">=", "<>", "!=", "=", "<", ">"] {
+            if rest.starts_with(operator) {
+                matched_op = Some(operator);
+                break;
             }
         }
-        out.push(value);
+        if let Some(operator) = matched_op {
+            tokens.push(IfToken::Op(operator.to_owned()));
+            index += operator.chars().count();
+            continue;
+        }
+        let start = index;
+        while index < chars.len() {
+            let c = chars[index];
+            if c.is_whitespace() || matches!(c, '(' | ')' | '"' | '=' | '<' | '>') {
+                break;
+            }
+            index += 1;
+        }
+        if index == start {
+            return None;
+        }
+        tokens.push(IfToken::Word(chars[start..index].iter().collect()));
     }
-    out
+    Some(tokens)
 }
 
-fn evaluate_if_condition(condition: &str) -> Option<bool> {
-    let operators = ["<=", ">=", "<>", "=", "<", ">"];
-    for operator in operators {
-        if let Some((left, right)) = condition.split_once(operator) {
-            let left = left.trim();
-            let right = right.trim();
-            let left_num = left.parse::<f64>().ok();
-            let right_num = right.parse::<f64>().ok();
-            let ordering = if let (Some(a), Some(b)) = (left_num, right_num) {
-                a.partial_cmp(&b)?
-            } else {
-                left.trim_matches('"')
-                    .to_lowercase()
-                    .cmp(&right.trim_matches('"').to_lowercase())
-            };
-            let matched = match operator {
-                "=" => ordering == std::cmp::Ordering::Equal,
-                "<>" => ordering != std::cmp::Ordering::Equal,
-                "<" => ordering == std::cmp::Ordering::Less,
-                ">" => ordering == std::cmp::Ordering::Greater,
-                "<=" => ordering != std::cmp::Ordering::Greater,
-                ">=" => ordering != std::cmp::Ordering::Less,
-                _ => false,
-            };
-            return Some(matched);
-        }
+struct IfParser {
+    tokens: Vec<IfToken>,
+    pos: usize,
+}
+
+impl IfParser {
+    fn peek(&self) -> Option<&IfToken> {
+        self.tokens.get(self.pos)
     }
-    None
+
+    fn next(&mut self) -> Option<IfToken> {
+        let token = self.tokens.get(self.pos).cloned()?;
+        self.pos += 1;
+        Some(token)
+    }
+
+    fn peek_word(&self, word: &str) -> bool {
+        matches!(self.peek(), Some(IfToken::Word(value)) if value.eq_ignore_ascii_case(word))
+    }
+
+    fn parse_expr(&mut self) -> Option<bool> {
+        self.parse_or()
+    }
+
+    fn parse_or(&mut self) -> Option<bool> {
+        let mut value = self.parse_and()?;
+        while self.peek_word("OR") {
+            self.next();
+            let right = self.parse_and()?;
+            value = value || right;
+        }
+        Some(value)
+    }
+
+    fn parse_and(&mut self) -> Option<bool> {
+        let mut value = self.parse_not()?;
+        while self.peek_word("AND") {
+            self.next();
+            let right = self.parse_not()?;
+            value = value && right;
+        }
+        Some(value)
+    }
+
+    fn parse_not(&mut self) -> Option<bool> {
+        if self.peek_word("NOT") {
+            self.next();
+            return Some(!self.parse_not()?);
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Option<bool> {
+        if matches!(self.peek(), Some(IfToken::LParen)) {
+            self.next();
+            let value = self.parse_expr()?;
+            if !matches!(self.next(), Some(IfToken::RParen)) {
+                return None;
+            }
+            return Some(value);
+        }
+        let left = match self.next()? {
+            IfToken::Quoted(value) | IfToken::Word(value) => value,
+            _ => return None,
+        };
+        let operator = match self.next()? {
+            IfToken::Op(operator) => operator,
+            _ => return None,
+        };
+        let right = match self.next()? {
+            IfToken::Quoted(value) | IfToken::Word(value) => value,
+            _ => return None,
+        };
+        let left_num = left.parse::<f64>().ok();
+        let right_num = right.parse::<f64>().ok();
+        let ordering = if let (Some(a), Some(b)) = (left_num, right_num) {
+            a.partial_cmp(&b)?
+        } else {
+            left.to_lowercase().cmp(&right.to_lowercase())
+        };
+        Some(match operator.as_str() {
+            "=" => ordering == std::cmp::Ordering::Equal,
+            "<>" | "!=" => ordering != std::cmp::Ordering::Equal,
+            "<" => ordering == std::cmp::Ordering::Less,
+            ">" => ordering == std::cmp::Ordering::Greater,
+            "<=" => ordering != std::cmp::Ordering::Greater,
+            ">=" => ordering != std::cmp::Ordering::Less,
+            _ => return None,
+        })
+    }
 }
 
 fn evaluate_if_field(instr: &str) -> Option<String> {
@@ -1544,67 +1732,261 @@ fn evaluate_if_field(instr: &str) -> Option<String> {
     let rest = trimmed
         .strip_prefix("IF")
         .or_else(|| trimmed.strip_prefix("if"))?;
-    let quote_start = rest.find('"')?;
-    let condition = rest[..quote_start].trim();
-    let quoted = parse_quoted_strings(&rest[quote_start..]);
-    if quoted.len() < 2 {
+    let tokens = tokenize_if(rest)?;
+    let mut parser = IfParser { tokens, pos: 0 };
+    let result = parser.parse_expr()?;
+    let mut results = Vec::new();
+    while let Some(token) = parser.next() {
+        match token {
+            IfToken::Quoted(value) => results.push(value),
+            _ => return None,
+        }
+    }
+    if results.len() != 2 {
         return None;
     }
-    let result = evaluate_if_condition(condition)?;
     Some(if result {
-        quoted[0].clone()
+        results[0].clone()
     } else {
-        quoted[1].clone()
+        results[1].clone()
     })
 }
 
-fn evaluate_seq_field(instr: &str, counters: &mut HashMap<String, usize>) -> Option<String> {
+fn evaluate_seq_field(instr: &str, state: &mut FieldEvalState) -> Option<String> {
     let mut parts = instr.split_whitespace();
     let head = parts.next()?;
     if !head.eq_ignore_ascii_case("SEQ") {
         return None;
     }
     let identifier = parts.next()?.trim_matches('"').to_ascii_lowercase();
-    let count = counters.entry(identifier).or_insert(0);
-    *count += 1;
-    let value = *count;
-    let upper = instr.to_ascii_uppercase();
-    Some(if upper.contains("\\* ROMAN") {
+    let mut reset = None;
+    let mut roman = false;
+    let mut alphabet = false;
+    let mut hidden = false;
+    let mut repeat = false;
+    let mut unsupported = false;
+    while let Some(token) = parts.next() {
+        match token.to_ascii_lowercase().as_str() {
+            "\\*" => match parts.next()?.to_ascii_uppercase().as_str() {
+                "ARABIC" => {}
+                "ROMAN" => roman = true,
+                "ALPHABET" => alphabet = true,
+                _ => unsupported = true,
+            },
+            "\\r" => {
+                let value = parts.next()?;
+                match value.parse::<usize>() {
+                    Ok(number) if number > 0 => reset = Some(number),
+                    _ => return None,
+                }
+            }
+            "\\s" => {
+                let _ = parts.next();
+                state.record_switch(instr, "SEQ heading-level reset (\\s) is not evaluated");
+                unsupported = true;
+            }
+            "\\h" => hidden = true,
+            "\\c" => repeat = true,
+            "\\n" => {}
+            _ => {
+                state.record_switch(instr, "unsupported SEQ field switch");
+                unsupported = true;
+            }
+        }
+    }
+    if unsupported {
+        return None;
+    }
+    let value = if repeat {
+        *state.seq_counters.get(&identifier).unwrap_or(&1)
+    } else {
+        let entry = state.seq_counters.entry(identifier).or_insert(0);
+        if let Some(reset) = reset {
+            *entry = reset.saturating_sub(1);
+        }
+        *entry += 1;
+        *entry
+    };
+    Some(if hidden {
+        String::new()
+    } else if roman {
         to_roman(value as u64)
-    } else if upper.contains("\\* ALPHABET") {
+    } else if alphabet {
         to_letters(value as u64)
     } else {
         value.to_string()
     })
 }
 
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+fn current_utc_datetime() -> Option<(i64, u32, u32, u32, u32, u32)> {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let day_seconds = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    Some((
+        year,
+        month,
+        day,
+        (day_seconds / 3600) as u32,
+        ((day_seconds % 3600) / 60) as u32,
+        (day_seconds % 60) as u32,
+    ))
+}
+
+fn format_date_pattern(pattern: &str) -> Option<String> {
+    let (year, month, day, hour, minute, second) = current_utc_datetime()?;
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if matches!(ch, 'y' | 'M' | 'd' | 'H' | 'h' | 'm' | 's') {
+            let mut run = 0usize;
+            while index + run < chars.len() && chars[index + run] == ch {
+                run += 1;
+            }
+            match ch {
+                'y' => {
+                    if run >= 4 {
+                        out.push_str(&format!("{year:04}"));
+                    } else {
+                        out.push_str(&format!("{:02}", year.rem_euclid(100)));
+                    }
+                }
+                'M' => {
+                    if run >= 2 {
+                        out.push_str(&format!("{month:02}"));
+                    } else {
+                        out.push_str(&month.to_string());
+                    }
+                }
+                'd' => {
+                    if run >= 2 {
+                        out.push_str(&format!("{day:02}"));
+                    } else {
+                        out.push_str(&day.to_string());
+                    }
+                }
+                'H' => {
+                    if run >= 2 {
+                        out.push_str(&format!("{hour:02}"));
+                    } else {
+                        out.push_str(&hour.to_string());
+                    }
+                }
+                'h' => {
+                    let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+                    if run >= 2 {
+                        out.push_str(&format!("{hour12:02}"));
+                    } else {
+                        out.push_str(&hour12.to_string());
+                    }
+                }
+                'm' => {
+                    if run >= 2 {
+                        out.push_str(&format!("{minute:02}"));
+                    } else {
+                        out.push_str(&minute.to_string());
+                    }
+                }
+                's' => {
+                    if run >= 2 {
+                        out.push_str(&format!("{second:02}"));
+                    } else {
+                        out.push_str(&second.to_string());
+                    }
+                }
+                _ => {}
+            }
+            index += run;
+        } else {
+            out.push(ch);
+            index += 1;
+        }
+    }
+    Some(out)
+}
+
+fn evaluate_date_field(instr: &str) -> Option<String> {
+    let pattern = if let Some(position) = instr.find("\\@") {
+        let rest = instr[position + 2..].trim_start();
+        let mut chars = rest.chars();
+        if chars.next()? != '"' {
+            return None;
+        }
+        let mut pattern = String::new();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '"' {
+                if chars.clone().next() == Some('"') {
+                    pattern.push('"');
+                    chars.next();
+                } else {
+                    closed = true;
+                    break;
+                }
+            } else {
+                pattern.push(ch);
+            }
+        }
+        if !closed {
+            return None;
+        }
+        pattern
+    } else {
+        "yyyy-MM-dd".to_owned()
+    };
+    format_date_pattern(&pattern)
+}
+
 fn evaluate_field_token(
     kind: &str,
     instr: &str,
     cached: &str,
-    seq_counters: &mut HashMap<String, usize>,
-    field_losses: &mut Vec<(String, String)>,
+    state: &mut FieldEvalState,
 ) -> String {
     let display = match kind {
-        "SEQ" => match evaluate_seq_field(instr, seq_counters) {
+        "SEQ" => match evaluate_seq_field(instr, state) {
             Some(display) => display,
             None => {
-                field_losses.push((instr.to_owned(), cached.to_owned()));
+                state.record_cached(instr, cached);
                 cached.to_owned()
             }
         },
         "IF" => match evaluate_if_field(instr) {
             Some(display) => display,
             None => {
-                field_losses.push((instr.to_owned(), cached.to_owned()));
+                state.record_cached(instr, cached);
                 cached.to_owned()
             }
         },
-        "DATE" => {
-            field_losses.push((instr.to_owned(), cached.to_owned()));
+        "DATE" => match evaluate_date_field(instr) {
+            Some(display) => display,
+            None => {
+                state.record_cached(instr, cached);
+                cached.to_owned()
+            }
+        },
+        _ => {
+            state.record_cached(instr, cached);
             cached.to_owned()
         }
-        _ => cached.to_owned(),
     };
     field_token(kind, instr.trim(), &display)
 }
@@ -1637,8 +2019,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
     let mut annotations: Vec<Annotation> = Vec::new();
     let mut warnings: Vec<DocxWarning> = Vec::new();
     let mut list_counters = HashMap::new();
-    let mut seq_counters: HashMap<String, usize> = HashMap::new();
-    let mut field_losses: Vec<(String, String)> = Vec::new();
+    let mut field_state = FieldEvalState::default();
     let mut cursor_y = 72.0;
     let existing_aux_parts: HashSet<String> = package
         .headers
@@ -1746,13 +2127,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                     field_nodes.push((
                         descendant.range().start,
                         descendant.range().end,
-                        evaluate_field_token(
-                            kind,
-                            &instr,
-                            &display,
-                            &mut seq_counters,
-                            &mut field_losses,
-                        ),
+                        evaluate_field_token(kind, &instr, &display, &mut field_state),
                     ));
                 }
             } else if name == "hyperlink" {
@@ -1802,13 +2177,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
                             field_nodes.push((
                                 start,
                                 end,
-                                evaluate_field_token(
-                                    kind,
-                                    &instr,
-                                    &display,
-                                    &mut seq_counters,
-                                    &mut field_losses,
-                                ),
+                                evaluate_field_token(kind, &instr, &display, &mut field_state),
                             ));
                         }
                     }
@@ -2117,7 +2486,7 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
     // Auxiliary WordprocessingML parts (headers, footers, footnotes, endnotes,
     // comments) are appended in part order so their text is preserved in the
     // IR and reaches PDF/plain-text extraction.
-    for auxiliary in package.auxiliary_paragraphs_with_meta() {
+    for auxiliary in package.auxiliary_paragraphs_with_meta_recording(&mut field_state.losses) {
         let part_name = auxiliary.part;
         let text = auxiliary.text;
         let font_size = 12.0;
@@ -2223,12 +2592,13 @@ fn convert_docx(bytes: &[u8]) -> Result<(IrDocument, Vec<DocxWarning>), DocxErro
             source_format: pagella_ir::source::SourceFormat::Docx,
             losses: {
                 let mut losses = pagella_ir::source::ConversionLoss::default();
-                for (instr, cached) in field_losses {
-                    losses.record(
-                        "docx_field_cached",
-                        Some("word/document.xml"),
-                        format!("field kept cached display: {instr} => {cached}"),
-                    );
+                for (kind, instr, cached) in field_state.losses {
+                    let message = if kind == "docx_field_cached" {
+                        format!("field kept cached display: {instr} => {cached}")
+                    } else {
+                        format!("{cached}: {instr}")
+                    };
+                    losses.record(&kind, Some("word/document.xml"), message);
                 }
                 losses
             },
@@ -3472,8 +3842,9 @@ mod tests {
             text.contains(r#"{{FLD:SEQ|SEQ Figure \* ARABIC|1}}"#),
             "SEQ field: {text}"
         );
+        let today = format_date_pattern("yyyy-MM-dd").expect("current UTC date");
         assert!(
-            text.contains(r#"{{FLD:DATE|DATE \@ "yyyy-MM-dd"|2026-12-31}}"#),
+            text.contains(&format!(r#"{{{{FLD:DATE|DATE \@ "yyyy-MM-dd"|{today}}}}}"#)),
             "DATE field: {text}"
         );
         assert!(
@@ -3482,9 +3853,7 @@ mod tests {
         );
         let rendered = pagella_ir::render_text_placeholders(&text);
         assert!(
-            rendered.contains("Fig 1")
-                && rendered.contains("2026-12-31")
-                && rendered.contains("Yes"),
+            rendered.contains("Fig 1") && rendered.contains(&today) && rendered.contains("Yes"),
             "rendered: {rendered}"
         );
     }
@@ -3547,21 +3916,103 @@ mod tests {
             page_text(1)
         );
         let second = page_text(1);
+        let today = format_date_pattern("yyyy-MM-dd").expect("current UTC date");
         for needle in [
-            r#"{{FLD:SEQ|SEQ Figure \* ARABIC|1}}"#,
-            r#"{{FLD:SEQ|SEQ Figure \* ARABIC|2}}"#,
-            r#"{{FLD:IF|IF 1=0 "Yes" "No"|No}}"#,
-            r#"{{FLD:DATE|DATE \@ "yyyy-MM-dd"|2026-12-31}}"#,
+            r#"{{FLD:SEQ|SEQ Figure \* ARABIC|1}}"#.to_owned(),
+            r#"{{FLD:SEQ|SEQ Figure \* ARABIC|2}}"#.to_owned(),
+            r#"{{FLD:IF|IF 1=0 "Yes" "No"|No}}"#.to_owned(),
+            format!(r#"{{{{FLD:DATE|DATE \@ "yyyy-MM-dd"|{today}}}}}"#),
         ] {
-            assert!(second.contains(needle), "missing {needle}: {second}");
+            assert!(second.contains(&needle), "missing {needle}: {second}");
         }
+        assert!(
+            !ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "docx_field_cached"),
+            "evaluated DATE/SEQ/IF must not record cached losses: {:?}",
+            ir.losses.records
+        );
+    }
+
+    #[test]
+    fn evaluates_section_switches_nested_if_and_date_fields() {
+        let document = r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fig </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \r 5 "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Figure \* ARABIC "><w:r><w:t>9</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Secret \h "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Hidden \s 1 "><w:r><w:t>3</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF (1=1) AND (2=2) &quot;Yes&quot; &quot;No&quot; "><w:r><w:t>No</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" IF NOT (1=2) &quot;Good&quot; &quot;Bad&quot; "><w:r><w:t>Bad</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2000-01-01</w:t></w:r></w:fldSimple></w:p><w:sectPr/></w:body></w:document>"#;
+        let header = r#"<?xml version="1.0"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header </w:t></w:r><w:fldSimple w:instr=" DATE \@ &quot;yyyy-MM-dd&quot; "><w:r><w:t>2000-01-01</w:t></w:r></w:fldSimple><w:r><w:t> </w:t></w:r><w:fldSimple w:instr=" SEQ Hdr "><w:r><w:t>4</w:t></w:r></w:fldSimple></w:p></w:hdr>"#;
+        let bytes = docx_archive_extra(document, &[("word/header1.xml", header)]);
+        let ir = docx_to_ir(&bytes).expect("fields docx");
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains(r#"{{FLD:SEQ|SEQ Figure \r 5|5}}"#),
+            "SEQ restart missing: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:SEQ|SEQ Figure \* ARABIC|6}}"#),
+            "SEQ after restart missing: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:SEQ|SEQ Secret \h|}}"#),
+            "SEQ hidden switch missing: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:SEQ|SEQ Hidden \s 1|3}}"#),
+            "SEQ heading switch fallback missing: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:IF|IF (1=1) AND (2=2) "Yes" "No"|Yes}}"#),
+            "nested IF AND condition missing: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:IF|IF NOT (1=2) "Good" "Bad"|Good}}"#),
+            "nested IF NOT condition missing: {text}"
+        );
+        assert!(
+            !text.contains("|2000-01-01}}"),
+            "DATE must not keep cached display: {text}"
+        );
+        let date_token = text
+            .split("{{FLD:DATE|")
+            .nth(1)
+            .and_then(|rest| rest.split("}}").next())
+            .expect("DATE token");
+        let display = date_token.rsplit('|').next().unwrap_or("");
+        assert!(
+            display.len() == 10
+                && display.as_bytes().get(4) == Some(&b'-')
+                && display.as_bytes().get(7) == Some(&b'-')
+                && display.chars().filter(|ch| ch.is_ascii_digit()).count() == 8,
+            "DATE display must be evaluated yyyy-MM-dd: {display}"
+        );
+        assert!(
+            text.contains(&format!(
+                r#"{{{{FLD:DATE|DATE \@ "yyyy-MM-dd"|{display}}}}}"#
+            )),
+            "header DATE field not evaluated: {text}"
+        );
+        assert!(
+            text.contains(r#"{{FLD:SEQ|SEQ Hdr|1}}"#),
+            "header SEQ field missing: {text}"
+        );
         assert!(
             ir.losses
                 .records
                 .iter()
-                .any(|loss| loss.kind == "docx_field_cached"),
-            "DATE cached field loss missing: {:?}",
+                .any(|loss| loss.kind == "docx_field_switch_ignored"),
+            "SEQ heading switch loss missing: {:?}",
             ir.losses.records
+        );
+        let rendered = pagella_ir::render_text_placeholders(&text);
+        assert!(
+            rendered.contains("Fig 5 6") && rendered.contains("Yes") && rendered.contains("Good"),
+            "rendered fields wrong: {rendered}"
         );
     }
 }
