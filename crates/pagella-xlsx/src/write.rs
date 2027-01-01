@@ -256,21 +256,25 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
             {
                 let formula = formula.trim_start_matches('=');
                 let cached = meta.raw.as_deref().unwrap_or(value.as_str());
+                let formula_open = match &meta.array {
+                    Some(array_ref) => format!("<f t=\"array\" ref=\"{}\">", escape_xml(array_ref)),
+                    None => "<f>".to_owned(),
+                };
                 if cached.starts_with('#') {
                     out.push_str(&format!(
-                        "<c r=\"{reference}\"{style_attr} t=\"e\"><f>{}</f><v>{}</v></c>",
+                        "<c r=\"{reference}\"{style_attr} t=\"e\">{formula_open}{}</f><v>{}</v></c>",
                         escape_xml(formula),
                         escape_xml(cached)
                     ));
                 } else if cached.trim().parse::<f64>().is_ok_and(|n| n.is_finite()) {
                     out.push_str(&format!(
-                        "<c r=\"{reference}\"{style_attr}><f>{}</f><v>{}</v></c>",
+                        "<c r=\"{reference}\"{style_attr}>{formula_open}{}</f><v>{}</v></c>",
                         escape_xml(formula),
                         escape_xml(cached.trim())
                     ));
                 } else {
                     out.push_str(&format!(
-                        "<c r=\"{reference}\"{style_attr} t=\"str\"><f>{}</f><v>{}</v></c>",
+                        "<c r=\"{reference}\"{style_attr} t=\"str\">{formula_open}{}</f><v>{}</v></c>",
                         escape_xml(formula),
                         escape_xml(cached)
                     ));

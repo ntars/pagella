@@ -346,6 +346,97 @@ fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<StyleForma
     formats
 }
 
+/// Iterates over the text bodies of `<f>` formula elements in worksheet XML.
+fn formula_text_bodies(xml: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<f") {
+        let after = &rest[start + 2..];
+        let Some(open) = after.find('>') else {
+            break;
+        };
+        let tag = &after[..open];
+        if tag.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+            rest = &after[open + 1..];
+            continue;
+        }
+        if tag.trim_end().ends_with('/') {
+            rest = &after[open + 1..];
+            continue;
+        }
+        let body = &after[open + 1..];
+        let Some(end) = body.find("</f>") else {
+            break;
+        };
+        out.push(&body[..end]);
+        rest = &body[end + 4..];
+    }
+    out
+}
+
+/// Returns the sheet indices referenced by cross-sheet formulas in `xml`.
+/// `None` means an unrecognised reference was found, so every sheet should
+/// be pre-scanned.
+fn formula_sheet_references(xml: &str, sheet_names: &[String]) -> Option<Vec<usize>> {
+    let upper: Vec<String> = sheet_names
+        .iter()
+        .map(|name| name.to_ascii_uppercase())
+        .collect();
+    let mut refs = Vec::new();
+    let mut all = false;
+    for formula in formula_text_bodies(xml) {
+        for (index, _) in formula.match_indices('!') {
+            let before = &formula[..index];
+            if before.contains('[') && before.contains(']') {
+                continue;
+            }
+            let qualifier = if let Some(inner) = before.strip_suffix('\'') {
+                match inner.rfind('\'') {
+                    Some(quote) => &inner[quote + 1..],
+                    None => inner,
+                }
+            } else {
+                let start = before
+                    .rfind(|ch: char| {
+                        !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | ' '))
+                    })
+                    .map(|position| position + 1)
+                    .unwrap_or(0);
+                &before[start..]
+            };
+            let qualifier = qualifier.trim();
+            if qualifier.is_empty() {
+                continue;
+            }
+            if let Some((first, second)) = qualifier.split_once(':') {
+                let a = first.trim().to_ascii_uppercase();
+                let b = second.trim().to_ascii_uppercase();
+                let ia = upper.iter().position(|name| *name == a);
+                let ib = upper.iter().position(|name| *name == b);
+                if let (Some(ia), Some(ib)) = (ia, ib) {
+                    let (lo, hi) = if ia <= ib { (ia, ib) } else { (ib, ia) };
+                    refs.extend(lo..=hi);
+                } else {
+                    all = true;
+                }
+            } else {
+                let key = qualifier.to_ascii_uppercase();
+                if let Some(found) = upper.iter().position(|name| *name == key) {
+                    refs.push(found);
+                } else {
+                    all = true;
+                }
+            }
+        }
+    }
+    if all {
+        return None;
+    }
+    refs.sort_unstable();
+    refs.dedup();
+    Some(refs)
+}
+
 /// Collects raw cell values and formula texts for one worksheet so
 /// cross-sheet formulas can be evaluated with a workbook-wide context.
 fn collect_sheet_raw_data(xml: &str, shared_strings: &[String]) -> Option<formula::SheetData> {
@@ -786,6 +877,15 @@ pub fn xlsx_to_ir_with_images(
     if sheet_names.is_empty() {
         return Err(XlsxError::NoSheets);
     }
+    let sheet_order: Vec<String> = sheet_names
+        .iter()
+        .map(|name| name.to_ascii_uppercase())
+        .collect();
+    let date_1904 = workbook
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "workbookPr")
+        .and_then(|node| node.attribute("date1904"))
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
     // Resolve each sheet's part path through workbook.xml relationships
     // (falling back to positional `sheetN.xml` when rels are absent).
     let workbook_rels = read_part(&mut archive, "xl/_rels/workbook.xml.rels")
@@ -851,18 +951,77 @@ pub fn xlsx_to_ir_with_images(
         });
     }
 
-    // Cross-sheet formula evaluation needs every sheet's raw values and
-    // formulas. Single-sheet workbooks skip this extra pass so large sheets
-    // stay single-parse.
+    // Read every worksheet XML once; the pre-scan and the main parse share
+    // the same in-memory copies.
+    let sheet_xmls: Vec<Option<String>> = sheet_paths
+        .iter()
+        .map(|path| read_part(&mut archive, path).ok())
+        .collect();
+
+    // Cross-sheet formula evaluation needs the raw values and formulas of
+    // the sheets it references. Skip the pre-scan entirely when no formula
+    // references another sheet, and otherwise pre-scan only the referenced
+    // sheets (transitively).
     let mut workbook_sheets: BTreeMap<String, formula::SheetData> = BTreeMap::new();
     if sheet_names.len() > 1 {
-        for (sheet_index, sheet_name) in sheet_names.iter().enumerate() {
-            let Some(sheet_path) = sheet_paths.get(sheet_index) else {
+        let mut needed = vec![false; sheet_names.len()];
+        let mut any_cross = false;
+        let mut scan_all = false;
+        let mut per_sheet_refs: Vec<Vec<usize>> = Vec::with_capacity(sheet_names.len());
+        for xml in &sheet_xmls {
+            let Some(xml) = xml.as_deref() else {
+                per_sheet_refs.push(Vec::new());
                 continue;
             };
-            if let Ok(xml) = read_part(&mut archive, sheet_path)
-                && let Some(data) = collect_sheet_raw_data(&xml, &shared_strings)
-            {
+            match formula_sheet_references(xml, &sheet_names) {
+                Some(refs) => {
+                    if !refs.is_empty() {
+                        any_cross = true;
+                        for referenced in &refs {
+                            needed[*referenced] = true;
+                        }
+                    }
+                    per_sheet_refs.push(refs);
+                }
+                None => {
+                    any_cross = true;
+                    scan_all = true;
+                    per_sheet_refs.push(Vec::new());
+                }
+            }
+        }
+        if scan_all {
+            needed.fill(true);
+        } else if any_cross {
+            loop {
+                let mut changed = false;
+                for (index, refs) in per_sheet_refs.iter().enumerate() {
+                    if !needed[index] {
+                        continue;
+                    }
+                    for referenced in refs {
+                        if !needed[*referenced] {
+                            needed[*referenced] = true;
+                            changed = true;
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+        for (sheet_index, is_needed) in needed.iter().enumerate() {
+            if !*is_needed {
+                continue;
+            }
+            let Some(sheet_name) = sheet_names.get(sheet_index) else {
+                continue;
+            };
+            let Some(xml) = sheet_xmls.get(sheet_index).and_then(|xml| xml.as_deref()) else {
+                continue;
+            };
+            if let Some(data) = collect_sheet_raw_data(xml, &shared_strings) {
                 workbook_sheets.insert(sheet_name.to_ascii_uppercase(), data);
             }
         }
@@ -873,12 +1032,12 @@ pub fn xlsx_to_ir_with_images(
         let Some(sheet_path) = sheet_paths.get(sheet_index).cloned() else {
             continue;
         };
-        let sheet_xml = match read_part(&mut archive, &sheet_path) {
-            Ok(xml) => xml,
-            Err(_) => continue,
+        let sheet_xml = match sheet_xmls.get(sheet_index).and_then(|xml| xml.as_deref()) {
+            Some(xml) => xml,
+            None => continue,
         };
         let sheet_doc =
-            Document::parse(&sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
+            Document::parse(sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
         let drawing_path = sheet_doc
             .descendants()
             .find(|node| node.is_element() && node.tag_name().name() == "drawing")
@@ -951,6 +1110,9 @@ pub fn xlsx_to_ir_with_images(
             BTreeMap::new();
         let mut cell_style_ids: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut row_heights: BTreeMap<usize, String> = BTreeMap::new();
+        let mut has_array_formula = false;
+        let mut has_external_reference = false;
+        let mut array_formula_refs: BTreeMap<(usize, usize), String> = BTreeMap::new();
         let mut max_row = 0;
         let mut max_col = 0;
         for row in sheet_doc
@@ -986,12 +1148,26 @@ pub fn xlsx_to_ir_with_images(
                     .descendants()
                     .find(|node| node.is_element() && node.tag_name().name() == "f")
                 {
+                    if formula_node.attribute("t") == Some("array") {
+                        has_array_formula = true;
+                        let array_ref = formula_node
+                            .attribute("ref")
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| cell_reference(row_idx, col));
+                        array_formula_refs.insert((row_idx, col), array_ref);
+                    }
                     let shared = formula_node.attribute("t") == Some("shared");
                     let formula_text = formula_node
                         .text()
                         .map(str::trim)
                         .filter(|text| !text.is_empty());
                     if let Some(formula_text) = formula_text {
+                        if formula_text.contains('[')
+                            && formula_text.contains(']')
+                            && formula_text.contains('!')
+                        {
+                            has_external_reference = true;
+                        }
                         if shared && let Some(si) = formula_node.attribute("si") {
                             shared_masters
                                 .insert(si.to_owned(), ((row_idx, col), formula_text.to_owned()));
@@ -1070,6 +1246,20 @@ pub fn xlsx_to_ir_with_images(
                 formulas.insert(pos, expanded);
             }
         }
+        if has_array_formula {
+            losses.record(
+                "xlsx_array_formula_approximated",
+                Some(sheet_path.clone()),
+                "XLSX array formula is evaluated as a single cell value",
+            );
+        }
+        if has_external_reference {
+            losses.record(
+                "xlsx_external_reference_omitted",
+                Some(sheet_path.clone()),
+                "XLSX external workbook reference is evaluated as #REF!",
+            );
+        }
 
         // Evaluate formula cells; both numeric and text/error results are kept,
         // and raw numeric values feed formulas even when display formatting
@@ -1088,7 +1278,9 @@ pub fn xlsx_to_ir_with_images(
                 } else {
                     Some(&workbook_sheets)
                 },
+                sheet_order: Some(sheet_order.as_slice()),
                 sheet: Some(sheet_name.as_str()),
+                date_1904,
             };
             let mut evaluated: Vec<((usize, usize), String)> = Vec::new();
             for (pos, formula_text) in &formulas {
@@ -1136,6 +1328,9 @@ pub fn xlsx_to_ir_with_images(
         for (pos, formula) in &formulas {
             let entry = meta_cells.entry(*pos).or_default();
             entry.formula = Some(formula.clone());
+            if let Some(array_ref) = array_formula_refs.get(pos) {
+                entry.array = Some(array_ref.clone());
+            }
             if let Some(raw) = evaluated_raw.get(pos) {
                 entry.raw = Some(raw.clone());
             } else if entry.raw.is_none() {
@@ -1709,6 +1904,73 @@ mod formula_tests {
         assert!(pages[1].contains("Sheet: First"), "{pages:?}");
         assert!(pages[1].contains("FirstCell"), "{pages:?}");
         assert!(pages[1].contains("42"), "{pages:?}");
+    }
+
+    #[test]
+    fn evaluates_array_text_3d_1904_and_external_formula_sheets() {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zip.start_file("xl/workbook.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><workbookPr date1904="1"/><sheets><sheet name="Sheet1" sheetId="1"/><sheet name="Sheet2" sheetId="2"/><sheet name="Sheet3" sheetId="3"/></sheets></workbook>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+            zip.write_all(
+                br###"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>TEXT(DATE(2026,12,31),"yyyy-mm-dd")</f><v>0</v></c><c r="C1"><f>SUM(Sheet1:Sheet3!A1)</f><v>0</v></c><c r="D1"><f>COUNTBLANK(E1:G1)</f><v>0</v></c></row><row r="2"><c r="A2"><f t="array" ref="A2">SUM({1,2,3})</f><v>0</v></c><c r="B2"><f>TEXT(1234.567,"#,##0.00")</f><v>0</v></c><c r="C2"><f>[Book1.xlsx]Sheet1!A1+1</f><v>0</v></c></row></sheetData></worksheet>"###,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet2.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+            zip.start_file("xl/worksheets/sheet3.xml", options).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>3</v></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+        }
+        let ir = xlsx_to_ir(&buf).expect("formula phase 3 xlsx");
+        let sheet1_text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            sheet1_text.contains("1\t2026-12-31\t6\t3"),
+            "sheet1 row1: {sheet1_text}"
+        );
+        assert!(
+            sheet1_text.contains("6\t1,234.57\t#REF!"),
+            "sheet1 row2: {sheet1_text}"
+        );
+        assert!(
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_array_formula_approximated"
+                    && loss.path.as_deref() == Some("xl/worksheets/sheet1.xml")),
+            "array formula loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_external_reference_omitted"
+                    && loss.path.as_deref() == Some("xl/worksheets/sheet1.xml")),
+            "external reference loss: {:?}",
+            ir.losses.records
+        );
     }
 }
 

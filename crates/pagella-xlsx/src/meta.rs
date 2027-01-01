@@ -16,6 +16,7 @@ pub(crate) const STYLES_ALT: &str = "xlsx-styles";
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CellMeta {
     pub(crate) formula: Option<String>,
+    pub(crate) array: Option<String>,
     pub(crate) raw: Option<String>,
     pub(crate) format: Option<String>,
     pub(crate) style_id: Option<usize>,
@@ -80,6 +81,9 @@ impl SheetMeta {
                 if let Some(formula) = &cell.formula {
                     object.insert("formula".to_owned(), json!(formula));
                 }
+                if let Some(array) = &cell.array {
+                    object.insert("array".to_owned(), json!(array));
+                }
                 if let Some(raw) = &cell.raw {
                     object.insert("raw".to_owned(), json!(raw));
                 }
@@ -142,6 +146,9 @@ impl SheetMeta {
                 let mut cell = CellMeta::default();
                 if let Some(formula) = cell_object.get("formula").and_then(Value::as_str) {
                     cell.formula = Some(formula.to_owned());
+                }
+                if let Some(array) = cell_object.get("array").and_then(Value::as_str) {
+                    cell.array = Some(array.to_owned());
                 }
                 if let Some(raw) = cell_object.get("raw").and_then(Value::as_str) {
                     cell.raw = Some(raw.to_owned());

@@ -212,6 +212,86 @@ def build_xlsx(rows: int) -> bytes:
     return buf.getvalue()
 
 
+def build_multisheet_xlsx(sheets: int, rows_per_sheet: int) -> bytes:
+    """Minimal multi-sheet XLSX (xlsx_multisheet_100k_rows).
+
+    Sheet1 carries one 3D cross-sheet formula so the workbook exercises the
+    referenced-sheet pre-scan path, while the remaining rows stay plain text.
+    """
+    import io
+    import zipfile
+
+    sheet_xmls = []
+    for sheet_index in range(1, sheets + 1):
+        rows = [
+            f'<row r="1"><c r="A1"><v>1</v></c>'
+            + (f'<c r="B1"><f>SUM(Sheet1:Sheet{sheets}!A1)</f><v>0</v></c>'
+               if sheet_index == 1 else "")
+            + "</row>"
+        ]
+        rows.extend(
+            f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>row{i}</t></is></c>'
+            f'<c r="B{i}" t="inlineStr"><is><t>value{i}</t></is></c></row>'
+            for i in range(2, rows_per_sheet + 1)
+        )
+        sheet_xmls.append(
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"<sheetData>{''.join(rows)}</sheetData></worksheet>"
+        )
+    overrides = "".join(
+        f'<Override PartName="/xl/worksheets/sheet{i}.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for i in range(1, sheets + 1)
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        f"{overrides}</Types>"
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/></Relationships>'
+    )
+    sheet_entries = "".join(
+        f'<sheet name="Sheet{i}" sheetId="{i}" r:id="rId{i}"/>'
+        for i in range(1, sheets + 1)
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f"<sheets>{sheet_entries}</sheets></workbook>"
+    )
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(
+            f'<Relationship Id="rId{i}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{i}.xml"/>'
+            for i in range(1, sheets + 1)
+        )
+        + "</Relationships>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("xl/workbook.xml", workbook)
+        z.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        for i, sheet in enumerate(sheet_xmls, start=1):
+            z.writestr(f"xl/worksheets/sheet{i}.xml", sheet)
+    return buf.getvalue()
+
+
 def serve_concurrent_case(pagella_bin: str, concurrency: int = 20, requests: int = 1000) -> dict:
     """Start `pagella serve` on a free port and issue `requests` /health GETs."""
     import socket
@@ -291,6 +371,11 @@ def run_scale(bin_path: str, args: argparse.Namespace) -> int:
         xlsx.write_bytes(build_xlsx(100_000))
         cases.append(run_case("xlsx_100k_rows", [bin_path, "convert", str(xlsx), "-o", str(tdir / "x.pdf")]))
         xlsx.unlink()
+        # xlsx_multisheet_100k_rows
+        multi = tdir / "scale-multisheet.xlsx"
+        multi.write_bytes(build_multisheet_xlsx(4, 25_000))
+        cases.append(run_case("xlsx_multisheet_100k_rows", [bin_path, "convert", str(multi), "-o", str(tdir / "m.pdf")]))
+        multi.unlink()
         # docx_2000_pages
         docx = tdir / "scale-2000.docx"
         docx.write_bytes(build_docx(2000))

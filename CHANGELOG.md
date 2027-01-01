@@ -19,6 +19,22 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX formula phase 3 (round 64): the formula engine now supports array
+  constants (`{1,2;3,4}`), 3D sheet ranges (`Sheet1:Sheet3!A1`,
+  `Sheet1:Sheet3!A1:B1`, quoted `'Sheet1:Sheet3'!A1`), `TEXT` (numeric,
+  percent, y/m/d date and `@` text formats), `COUNTBLANK`, and `COUNTA`
+  (58 functions total). External workbook references evaluate to `#REF!`.
+  Workbooks using `<workbookPr date1904="1">` evaluate `DATE`, `YEAR`,
+  `MONTH`, `DAY`, and `TEXT` in the 1904 date system. Array formulas
+  (`<f t="array" ref="..">`) are evaluated as single-cell values, preserve
+  their `array` metadata in `xlsx-meta`, and round-trip as
+  `<f t="array" ref="..">`, while recording
+  `xlsx_array_formula_approximated`; external references record
+  `xlsx_external_reference_omitted`. Multi-sheet workbooks read each sheet
+  XML once, skip the cross-sheet pre-scan when no formula references another
+  sheet, and otherwise pre-scan only the transitively referenced sheets.
+  The scale gate gains `xlsx_multisheet_100k_rows` (4 sheets, 100k rows,
+  3D formula).
 - XLSX charts, pivot/VBA losses and cross-format visual styles (round 63):
   chart anchors now resolve `xl/charts/chart*.xml` (title, chart type, series
   count) and emit a `Chart: <title> (<type>, N series)` text placeholder block

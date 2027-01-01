@@ -6033,3 +6033,84 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_xlsx_formula_text_3d_1904_and_array_to_pdf_and_xlsx() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-f3-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("formula3.xlsx");
+    let xlsx = zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><workbookPr date1904="1"/><sheets><sheet name="Sheet1" sheetId="1"/><sheet name="Sheet2" sheetId="2"/><sheet name="Sheet3" sheetId="3"/></sheets></workbook>"#.as_slice(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br###"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>TEXT(DATE(2026,12,31),"yyyy-mm-dd")</f><v>0</v></c><c r="C1"><f>SUM(Sheet1:Sheet3!A1)</f><v>0</v></c><c r="D1"><f>COUNTBLANK(E1:G1)</f><v>0</v></c></row><row r="2"><c r="A2"><f t="array" ref="A2">SUM({1,2,3})</f><v>0</v></c><c r="B2"><f>TEXT(1234.567,"#,##0.00")</f><v>0</v></c><c r="C2"><f>[Book1.xlsx]Sheet1!A1+1</f><v>0</v></c></row></sheetData></worksheet>"###.as_slice(),
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>"#.as_slice(),
+        ),
+        (
+            "xl/worksheets/sheet3.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>3</v></c></row></sheetData></worksheet>"#.as_slice(),
+        ),
+    ]);
+    std::fs::write(&input, xlsx).expect("write input");
+    let out_xlsx = dir.join("out.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_xlsx.to_str().expect("xlsx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_xlsx).expect("read out xlsx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open xlsx");
+    let mut sheet1 = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .expect("sheet1")
+        .read_to_string(&mut sheet1)
+        .expect("read sheet1");
+    for needle in [
+        "<f>TEXT(DATE(2026,12,31),&quot;yyyy-mm-dd&quot;)</f><v>2026-12-31</v>",
+        "<f>SUM(Sheet1:Sheet3!A1)</f><v>6</v>",
+        "<f>COUNTBLANK(E1:G1)</f><v>3</v>",
+        "<f t=\"array\" ref=\"A2\">SUM({1,2,3})</f><v>6</v>",
+        "<f>TEXT(1234.567,&quot;#,##0.00&quot;)</f><v>1,234.57</v>",
+        "<f>[Book1.xlsx]Sheet1!A1+1</f><v>#REF!</v>",
+    ] {
+        assert!(sheet1.contains(needle), "missing {needle}: {sheet1}");
+    }
+    let pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    for needle in ["2026-12-31", "1,234.57", "6", "3", "#REF!"] {
+        assert!(plain.contains(needle), "PDF text missing {needle}: {plain}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

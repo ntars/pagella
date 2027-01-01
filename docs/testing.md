@@ -2,24 +2,24 @@
 
 ## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**66 个 `test result: ok` 块，951 tests，0 失败**（2027-01-01 第 63 轮实测）。
+`cargo test --workspace`：**66 个 `test result: ok` 块，955 tests，0 失败**（2027-01-01 第 64 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
-| pagella-pdf | 213 | lexer/parser/content/filters/images/fonts/geom |
-| pagella-cli | 131 | 集成测试（CLI 全命令） |
-| pagella-write | 130 | PDF 写、签名、PDF/UA、validate |
+| pagella-pdf | 214 | lexer/parser/content/filters/images/fonts/geom |
+| pagella-cli | 155 | 集成测试（CLI 全命令） |
+| pagella-write | 133 | PDF 写、签名、PDF/UA、validate |
 | pagella-render | 111 | 光栅化、diff、type1/image |
 | pagella-typeset | 72 | clreq/禁则/ruby/gongwen/math/vertical |
 | pagella-understand | 59 | OCR、layout、tensor |
-| pagella-docx | 26 | OOXML 读/写 |
+| pagella-docx | 38 | OOXML 读/写 |
 | pagella-bench | 20 | bench/corpus |
 | pagella-ofd | 14 | 读/写/签章/验证 |
 | pagella-epub | 14 | container/OPF/css/write |
-| pagella-ir | 13 | IR/golden/source/spec |
+| pagella-ir | 16 | IR/golden/source/spec |
 | pagella-gm | 12 | SM3/SM4/SM2/CMS |
-| oracle | 9 | report/diff/adapters |
-| pagella-xlsx | 8 | 读 + 公式 |
+| pagella-oracle | 11 | report/diff/adapters |
+| pagella-xlsx | 30 | 读 + 公式 |
 | pagella-encoding | 8 | GB18030 全码点表 |
 | pagella-doc | 6 | Word97 |
 | pagella-wps | 4 | UOF/WPS |
@@ -29,10 +29,10 @@
 | pagella-caj | 4 | CAJ1 合成容器 |
 | pagella-wasm | 3 | base64 / WASM 导出 |
 | pagella-license | 3 | 证照字段 |
-| pagella-interop | 3 | 交换矩阵 |
+| pagella-interop | 4 | 交换矩阵 |
 | pagella-cfb | 3 | CFB 容器 |
 | pagella-xls | 2 | BIFF8 |
-| pagella-pptx | 2 | PresentationML |
+| pagella-pptx | 7 | PresentationML |
 
 ## 覆盖率门禁
 
