@@ -19,6 +19,22 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX charts, rich text runs and conditional formatting (round 68): charts
+  with numeric series are now rasterized by a pure-Rust PNG encoder into
+  bar/line/scatter/pie images (`chart:<path>` image resources) alongside
+  the existing text summary, so PDF embeds `/Subtype /Image` XObjects and
+  PPTX embeds `<p:pic>` pictures (chartsheets included; charts without
+  numeric caches keep the text placeholder). Inline and shared rich text
+  runs are carried in `xlsx-rich-text:<sheet>` annotations and rendered as
+  run-level bold/italic/color/size runs in PDF and PPTX, and preserved as
+  `<is><r><rPr>` runs on XLSX writeback. Cell styles now carry per-side
+  border colors, vertical alignment and `ht` row heights; PDF draws
+  per-side borders and respects row heights/vertical alignment and clamps
+  merged rectangles to the page, PPTX writes per-side lines, row heights,
+  vertical anchors and run-level rich text. Simple `cellIs` conditional
+  formatting dxf rules are applied to cell styles for PDF/PPTX, hyperlinks
+  record `xlsx_hyperlink_omitted`, and style losses are split into
+  feature-level messages (wrap/font/pattern/diagonal/dxf/gradient).
 - DOCX section layout phase 3 (round 67): `docx-sections` now records
   `type` (`nextPage`/`continuous`/`evenPage`/`oddPage`), `title_pg`,
   `even_and_odd_headers` (from `word/settings.xml`) and `col_items`

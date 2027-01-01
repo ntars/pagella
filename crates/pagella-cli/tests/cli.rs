@@ -5972,11 +5972,11 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         ),
         (
             "xl/styles.xml",
-            br##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><i/><sz val="14"/><color rgb="FFFF0000"/><name val="Arial"/></font><font><sz val="12"/><color theme="4"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF000000"/></left><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1"/></cellXfs></styleSheet>"##.as_slice(),
+            br##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><i/><sz val="14"/><color rgb="FFFF0000"/><name val="Arial"/></font><font><sz val="12"/><color theme="4"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF000000"/></left><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1"/></cellXfs><dxfs count="1"><dxf><font><b/><color rgb="FFFF00FF"/></font><fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs></styleSheet>"##.as_slice(),
         ),
         (
             "xl/worksheets/sheet1.xml",
-            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Theme</t></is></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c></row><row r="2"><c r="B2" s="1" t="inlineStr"><is><t>Merged</t></is></c><c r="C2" s="1" t="inlineStr"><is><t></t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells><drawing r:id="rIdDraw1"/></worksheet>"#.as_slice(),
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Theme</t></is></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c></row><row r="2"><c r="B2" s="1" t="inlineStr"><is><t>Merged</t></is></c><c r="C2" s="1" t="inlineStr"><is><t></t></is></c></row><row r="1"><c r="D1"><v>5</v></c><c r="E1" t="inlineStr"><is><r><rPr><b/><color rgb="FF00B0F0"/></rPr><t>Rich</t></r><r><t> Text</t></r></is></c></row></sheetData><conditionalFormatting sqref="D1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>0</formula></cfRule></conditionalFormatting><mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells><drawing r:id="rIdDraw1"/></worksheet>"#.as_slice(),
         ),
         (
             "xl/worksheets/_rels/sheet1.xml.rels",
@@ -6016,6 +6016,10 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
     );
     let pdf_bytes = std::fs::read(&pdf).expect("read pdf");
     let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(
+        pdf_text.contains("/Subtype /Image"),
+        "chart image XObject missing in PDF"
+    );
     assert!(pdf_text.contains("2 Tr"), "bold render mode missing in PDF");
     assert!(
         pdf_text.contains("1.000 0.000 0.000 rg"),
@@ -6044,6 +6048,7 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         "Theme",
         "Plain",
         "Merged",
+        "RichText",
     ] {
         assert!(plain.contains(needle), "PDF text missing {needle}: {plain}");
     }
@@ -6068,6 +6073,10 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         .expect("slide1")
         .read_to_string(&mut slide)
         .expect("read slide");
+    assert!(
+        slide.contains("<p:pic"),
+        "chart picture missing in PPTX: {slide}"
+    );
     for needle in [
         "Chart: Sales (bar, 2 series)",
         "Series: North: 10, 20",
@@ -6080,6 +6089,10 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         "algn=\"ctr\"",
         "<a:t>Styled</a:t>",
         "<a:t>Theme</a:t>",
+        "<a:t>Rich</a:t>",
+        "00FF00",
+        "FF00FF",
+        "00B0F0",
     ] {
         assert!(slide.contains(needle), "PPTX missing {needle}: {slide}");
     }

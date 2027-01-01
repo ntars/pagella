@@ -11,6 +11,25 @@ use std::collections::BTreeMap;
 
 use roxmltree::Document;
 
+/// Resolved per-side border colors.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct BorderSides {
+    pub(crate) left: Option<[u8; 3]>,
+    pub(crate) right: Option<[u8; 3]>,
+    pub(crate) top: Option<[u8; 3]>,
+    pub(crate) bottom: Option<[u8; 3]>,
+}
+
+impl BorderSides {
+    fn any(&self) -> bool {
+        self.left.is_some() || self.right.is_some() || self.top.is_some() || self.bottom.is_some()
+    }
+
+    fn first(&self) -> Option<[u8; 3]> {
+        self.left.or(self.right).or(self.top).or(self.bottom)
+    }
+}
+
 /// Resolved visual style for one cell.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ResolvedStyle {
@@ -20,7 +39,9 @@ pub(crate) struct ResolvedStyle {
     pub(crate) font_size: Option<f64>,
     pub(crate) fill: Option<[u8; 3]>,
     pub(crate) border: Option<[u8; 3]>,
+    pub(crate) border_sides: Option<BorderSides>,
     pub(crate) align: Option<&'static str>,
+    pub(crate) vertical: Option<&'static str>,
 }
 
 impl ResolvedStyle {
@@ -32,7 +53,9 @@ impl ResolvedStyle {
             || self.font_size.is_some()
             || self.fill.is_some()
             || self.border.is_some()
+            || self.border_sides.is_some()
             || self.align.is_some()
+            || self.vertical.is_some()
     }
 
     /// Encodes the non-default attributes as a JSON object.
@@ -56,20 +79,48 @@ impl ResolvedStyle {
         if let Some([red, green, blue]) = self.border {
             map.insert("border".to_owned(), serde_json::json!([red, green, blue]));
         }
+        if let Some(sides) = &self.border_sides {
+            let mut object = serde_json::Map::new();
+            for (name, color) in [
+                ("left", sides.left),
+                ("right", sides.right),
+                ("top", sides.top),
+                ("bottom", sides.bottom),
+            ] {
+                if let Some([red, green, blue]) = color {
+                    object.insert(name.to_owned(), serde_json::json!([red, green, blue]));
+                }
+            }
+            if !object.is_empty() {
+                map.insert("border_sides".to_owned(), serde_json::Value::Object(object));
+            }
+        }
         if let Some(align) = self.align {
             map.insert("align".to_owned(), serde_json::json!(align));
         }
+        if let Some(vertical) = self.vertical {
+            map.insert("vertical".to_owned(), serde_json::json!(vertical));
+        }
         serde_json::Value::Object(map)
     }
+}
+
+/// Resolved differential formatting (conditional format) entry.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct DxfStyle {
+    pub(crate) fill: Option<[u8; 3]>,
+    pub(crate) color: Option<[u8; 3]>,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
 }
 
 /// Resolved cell styles indexed by `cellXfs` style id.
 #[derive(Default)]
 pub(crate) struct StyleTable {
     pub(crate) styles: Vec<ResolvedStyle>,
-    /// Style features that flow formats still do not render (wrap text,
-    /// vertical alignment, dxf conditional formats, gradient fills).
-    pub(crate) unrendered_features: bool,
+    pub(crate) dxfs: Vec<DxfStyle>,
+    /// Style features that flow formats still do not render.
+    pub(crate) unrendered_features: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -226,7 +277,7 @@ fn parse_fills(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<Op
         .collect()
 }
 
-fn parse_borders(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<Option<[u8; 3]>> {
+fn parse_borders(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<BorderSides> {
     let Some(borders_node) = document
         .descendants()
         .find(|node| node.is_element() && node.tag_name().name() == "borders")
@@ -236,14 +287,16 @@ fn parse_borders(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<
     borders_node
         .children()
         .filter(|node| node.is_element() && node.tag_name().name() == "border")
-        .map(|border| -> Option<[u8; 3]> {
+        .map(|border| {
+            let mut sides = BorderSides::default();
             for side in border.children().filter(|node| node.is_element()) {
-                if !matches!(
-                    side.tag_name().name(),
-                    "left" | "right" | "top" | "bottom" | "start" | "end"
-                ) {
-                    continue;
-                }
+                let target = match side.tag_name().name() {
+                    "left" | "start" => &mut sides.left,
+                    "right" | "end" => &mut sides.right,
+                    "top" => &mut sides.top,
+                    "bottom" => &mut sides.bottom,
+                    _ => continue,
+                };
                 let style = side.attribute("style").unwrap_or("none");
                 if style.is_empty() || style == "none" {
                     continue;
@@ -253,11 +306,72 @@ fn parse_borders(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<
                     .find(|node| node.is_element() && node.tag_name().name() == "color")
                     .and_then(|node| resolve_color(node, theme))
                     .unwrap_or([0, 0, 0]);
-                return Some(color);
+                *target = Some(color);
             }
-            None
+            sides
         })
         .collect()
+}
+
+fn parse_dxfs(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<DxfStyle> {
+    let Some(dxfs_node) = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "dxfs")
+    else {
+        return Vec::new();
+    };
+    dxfs_node
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "dxf")
+        .map(|dxf| {
+            let mut style = DxfStyle::default();
+            if let Some(fill) = dxf
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "patternFill")
+            {
+                let solid = matches!(
+                    fill.attribute("patternType"),
+                    None | Some("solid") | Some("gray125")
+                );
+                if solid {
+                    style.fill = fill
+                        .children()
+                        .find(|node| {
+                            node.is_element()
+                                && matches!(node.tag_name().name(), "fgColor" | "bgColor")
+                        })
+                        .and_then(|node| resolve_color(node, theme));
+                }
+            }
+            if let Some(font) = dxf
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "font")
+            {
+                for child in font.children().filter(|node| node.is_element()) {
+                    match child.tag_name().name() {
+                        "b" => style.bold = flag_enabled(child),
+                        "i" => style.italic = flag_enabled(child),
+                        "color" => style.color = resolve_color(child, theme),
+                        _ => {}
+                    }
+                }
+            }
+            style
+        })
+        .collect()
+}
+
+/// Parses a theme part's color scheme for reuse by rich-text run parsing.
+pub(crate) fn parse_theme_colors(theme_xml: Option<&str>) -> [Option<[u8; 3]>; 12] {
+    theme_xml.map(parse_theme).unwrap_or([None; 12])
+}
+
+/// Resolves a `<color>` element against a parsed theme.
+pub(crate) fn resolve_color_node(
+    node: roxmltree::Node<'_, '_>,
+    theme: &[Option<[u8; 3]>; 12],
+) -> Option<[u8; 3]> {
+    resolve_color(node, theme)
 }
 
 /// Returns `true` when any custom number format uses a color token such as
@@ -329,7 +443,12 @@ pub(crate) fn load(styles_xml: &str, theme_xml: Option<&str>) -> StyleTable {
                 style.font_size = font.size;
             }
             style.fill = fills.get(fill_id).copied().flatten();
-            style.border = borders.get(border_id).copied().flatten();
+            if let Some(sides) = borders.get(border_id)
+                && sides.any()
+            {
+                style.border = sides.first();
+                style.border_sides = Some(sides.clone());
+            }
             if let Some(alignment) = xf
                 .children()
                 .find(|node| node.is_element() && node.tag_name().name() == "alignment")
@@ -340,28 +459,40 @@ pub(crate) fn load(styles_xml: &str, theme_xml: Option<&str>) -> StyleTable {
                     Some("left") | Some("justify") => Some("left"),
                     _ => None,
                 };
+                style.vertical = match alignment.attribute("vertical") {
+                    Some("center") => Some("middle"),
+                    Some("bottom") => Some("bottom"),
+                    Some("top") => Some("top"),
+                    _ => None,
+                };
             }
             styles.push(style);
         }
     }
-    let mut unrendered_features = false;
+    let mut unrendered_features: Vec<&'static str> = Vec::new();
+    let mut push_feature = |feature: &'static str| {
+        if !unrendered_features.contains(&feature) {
+            unrendered_features.push(feature);
+        }
+    };
     for node in document.descendants().filter(|node| node.is_element()) {
         match node.tag_name().name() {
-            "dxf" | "gradientFill" => unrendered_features = true,
+            "dxf" => push_feature("dxf"),
+            "gradientFill" => push_feature("gradient_fill"),
             "patternFill"
                 if !matches!(
                     node.attribute("patternType"),
                     None | Some("none") | Some("solid")
                 ) =>
             {
-                unrendered_features = true;
+                push_feature("pattern_fill");
             }
             "diagonal"
                 if node
                     .attribute("style")
                     .is_some_and(|style| !style.is_empty() && style != "none") =>
             {
-                unrendered_features = true;
+                push_feature("diagonal_border");
             }
             "name"
                 if node.parent().is_some_and(|parent| {
@@ -370,21 +501,22 @@ pub(crate) fn load(styles_xml: &str, theme_xml: Option<&str>) -> StyleTable {
                     !value.is_empty() && !value.eq_ignore_ascii_case("Calibri")
                 }) =>
             {
-                unrendered_features = true;
+                push_feature("font_family");
             }
             "alignment"
                 if node
                     .attribute("wrapText")
-                    .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-                    || node.attribute("vertical").is_some() =>
+                    .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true")) =>
             {
-                unrendered_features = true;
+                push_feature("wrap_text");
             }
             _ => {}
         }
     }
+    let dxfs = parse_dxfs(&document, &theme);
     StyleTable {
         styles,
+        dxfs,
         unrendered_features,
     }
 }

@@ -282,6 +282,56 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
                 continue;
             }
             if let Some(meta) = cell_meta
+                && let Some(rich) = &meta.rich
+            {
+                let runs: Vec<crate::meta::RichRun> = rich
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(crate::meta::RichRun::from_json)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !runs.is_empty() {
+                    let mut inner = String::from("<is>");
+                    for run in runs {
+                        let mut rpr = String::new();
+                        if run.bold {
+                            rpr.push_str("<b/>");
+                        }
+                        if run.italic {
+                            rpr.push_str("<i/>");
+                        }
+                        if let Some([red, green, blue]) = run.color {
+                            rpr.push_str(&format!(
+                                "<color rgb=\"FF{red:02X}{green:02X}{blue:02X}\"/>"
+                            ));
+                        }
+                        if let Some(size) = run.font_size
+                            && size.is_finite()
+                            && size > 0.0
+                        {
+                            rpr.push_str(&format!("<sz val=\"{}\"/>", (size * 2.0).round() as i64));
+                        }
+                        let rpr = if rpr.is_empty() {
+                            String::new()
+                        } else {
+                            format!("<rPr>{rpr}</rPr>")
+                        };
+                        inner.push_str(&format!(
+                            "<r>{rpr}<t xml:space=\"preserve\">{}</t></r>",
+                            escape_xml(&run.text)
+                        ));
+                    }
+                    inner.push_str("</is>");
+                    out.push_str(&format!(
+                        "<c r=\"{reference}\"{style_attr} t=\"inlineStr\">{inner}</c>"
+                    ));
+                    continue;
+                }
+            }
+            if let Some(meta) = cell_meta
                 && let Some(raw) = &meta.raw
                 && raw.trim().parse::<f64>().is_ok_and(|n| n.is_finite())
             {

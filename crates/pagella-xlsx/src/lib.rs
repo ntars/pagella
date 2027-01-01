@@ -618,6 +618,111 @@ fn parse_range_bounds(text: &str) -> Option<(usize, usize, usize, usize)> {
     ))
 }
 
+fn rich_flag_enabled(node: roxmltree::Node<'_, '_>) -> bool {
+    match node.attribute("val") {
+        Some(value) => !matches!(value, "0" | "false" | "False"),
+        None => true,
+    }
+}
+
+fn parse_rich_runs(
+    container: roxmltree::Node<'_, '_>,
+    theme: &[Option<[u8; 3]>; 12],
+) -> (Option<Vec<meta::RichRun>>, bool) {
+    let mut runs = Vec::new();
+    let mut unsupported = false;
+    let mut saw_run = false;
+    for run in container
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "r")
+    {
+        saw_run = true;
+        let text = run
+            .children()
+            .filter(|node| node.is_element() && node.tag_name().name() == "t")
+            .filter_map(|node| node.text())
+            .collect::<String>();
+        if text.is_empty() {
+            continue;
+        }
+        let mut rich = meta::RichRun {
+            text,
+            ..meta::RichRun::default()
+        };
+        if let Some(rpr) = run
+            .children()
+            .find(|node| node.is_element() && node.tag_name().name() == "rPr")
+        {
+            for child in rpr.children().filter(|node| node.is_element()) {
+                match child.tag_name().name() {
+                    "b" => rich.bold = rich_flag_enabled(child),
+                    "i" => rich.italic = rich_flag_enabled(child),
+                    "color" => rich.color = style::resolve_color_node(child, theme),
+                    "sz" => {
+                        rich.font_size = child
+                            .attribute("val")
+                            .and_then(|value| value.parse::<f64>().ok())
+                            .map(|value| value / 2.0);
+                    }
+                    "u" | "strike" | "rFonts" | "vertAlign" | "highlight" | "shd" => {
+                        unsupported = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        runs.push(rich);
+    }
+    if !saw_run || runs.is_empty() {
+        return (None, unsupported);
+    }
+    let has_style = runs
+        .iter()
+        .any(|run| run.bold || run.italic || run.color.is_some() || run.font_size.is_some());
+    if has_style || runs.len() > 1 {
+        (Some(runs), unsupported)
+    } else {
+        (None, unsupported)
+    }
+}
+
+fn parse_sqref_cells(sqref: &str) -> Vec<(usize, usize)> {
+    let mut cells = Vec::new();
+    for part in sqref.split_whitespace() {
+        let (start, end) = part.split_once(':').unwrap_or((part, part));
+        let (Some((start_col, start_row)), Some((end_col, end_row))) =
+            (parse_cell_ref(start), parse_cell_ref(end))
+        else {
+            continue;
+        };
+        let (c0, c1) = (start_col.min(end_col), start_col.max(end_col));
+        let (r0, r1) = (start_row.min(end_row), start_row.max(end_row));
+        if (r1 - r0 + 1).saturating_mul(c1 - c0 + 1) > 100_000 {
+            continue;
+        }
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                cells.push((row, col));
+            }
+        }
+    }
+    cells
+}
+
+fn cell_matches_condition(value: &str, operator: &str, formula: &str) -> Option<bool> {
+    let actual = value.trim().parse::<f64>().ok()?;
+    let expected = formula.trim().parse::<f64>().ok()?;
+    Some(match operator {
+        "greaterThan" => actual > expected,
+        "lessThan" => actual < expected,
+        "greaterThanOrEqual" => actual >= expected,
+        "lessThanOrEqual" => actual <= expected,
+        "equal" => (actual - expected).abs() < 1e-9,
+        "notEqual" => (actual - expected).abs() >= 1e-9,
+        _ => return None,
+    })
+}
+
 fn attr_value(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     node.attributes()
         .find(|attribute| attribute.name() == name)
@@ -800,7 +905,23 @@ fn chart_series_name(series: roxmltree::Node<'_, '_>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn chart_placeholder_text(chart_xml: &str) -> Option<String> {
+#[derive(Default)]
+struct ChartSeriesData {
+    name: Option<String>,
+    raw_values: Vec<String>,
+    values: Vec<f64>,
+}
+
+#[derive(Default)]
+struct ChartData {
+    title: Option<String>,
+    kind: String,
+    categories: Vec<String>,
+    series_count: usize,
+    series: Vec<ChartSeriesData>,
+}
+
+fn parse_chart_data(chart_xml: &str) -> Option<ChartData> {
     let document = Document::parse(chart_xml).ok()?;
     let title = document
         .descendants()
@@ -814,66 +935,399 @@ fn chart_placeholder_text(chart_xml: &str) -> Option<String> {
         })
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty());
-    let kind = document.descendants().find_map(|node| {
-        if !node.is_element() {
-            return None;
-        }
-        let kind = match node.tag_name().name() {
-            "barChart" | "bar3DChart" => "bar",
-            "lineChart" | "line3DChart" => "line",
-            "pieChart" | "pie3DChart" => "pie",
-            "doughnutChart" => "doughnut",
-            "scatterChart" => "scatter",
-            "areaChart" | "area3DChart" => "area",
-            "radarChart" => "radar",
-            "stockChart" => "stock",
-            "surfaceChart" | "surface3DChart" => "surface",
-            "bubbleChart" => "bubble",
-            _ => return None,
-        };
-        Some(kind)
-    });
+    let kind = document
+        .descendants()
+        .find_map(|node| {
+            if !node.is_element() {
+                return None;
+            }
+            let kind = match node.tag_name().name() {
+                "barChart" | "bar3DChart" => "bar",
+                "lineChart" | "line3DChart" => "line",
+                "pieChart" | "pie3DChart" => "pie",
+                "doughnutChart" => "doughnut",
+                "scatterChart" => "scatter",
+                "areaChart" | "area3DChart" => "area",
+                "radarChart" => "radar",
+                "stockChart" => "stock",
+                "surfaceChart" | "surface3DChart" => "surface",
+                "bubbleChart" => "bubble",
+                _ => return None,
+            };
+            Some(kind)
+        })
+        .unwrap_or("chart")
+        .to_owned();
     let series_nodes: Vec<roxmltree::Node<'_, '_>> = document
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "ser")
         .collect();
-    let series = series_nodes.len();
     let categories = document
         .descendants()
         .find(|node| node.is_element() && node.tag_name().name() == "cat")
         .map(chart_point_values)
         .unwrap_or_default();
-    let mut summaries = Vec::new();
-    for (index, series_node) in series_nodes.iter().enumerate() {
-        let name = chart_series_name(*series_node);
-        let values = series_node
-            .children()
-            .find(|node| node.is_element() && matches!(node.tag_name().name(), "val" | "yVal"))
-            .or_else(|| {
-                series_node.descendants().find(|node| {
-                    node.is_element() && matches!(node.tag_name().name(), "val" | "yVal")
+    let series = series_nodes
+        .iter()
+        .map(|series_node| {
+            let name = chart_series_name(*series_node);
+            let raw_values = series_node
+                .children()
+                .find(|node| node.is_element() && matches!(node.tag_name().name(), "val" | "yVal"))
+                .or_else(|| {
+                    series_node.descendants().find(|node| {
+                        node.is_element() && matches!(node.tag_name().name(), "val" | "yVal")
+                    })
                 })
-            })
-            .map(chart_point_values)
-            .unwrap_or_default();
-        if name.is_some() || !values.is_empty() {
-            let label = name.unwrap_or_else(|| format!("Series {}", index + 1));
-            summaries.push(format!("Series: {label}: {}", values.join(", ")));
+                .map(chart_point_values)
+                .unwrap_or_default();
+            let values = raw_values
+                .iter()
+                .filter_map(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite())
+                .collect();
+            ChartSeriesData {
+                name,
+                raw_values,
+                values,
+            }
+        })
+        .collect();
+    Some(ChartData {
+        title,
+        kind,
+        categories,
+        series_count: series_nodes.len(),
+        series,
+    })
+}
+
+fn chart_placeholder_text(chart_xml: &str) -> Option<String> {
+    let data = parse_chart_data(chart_xml)?;
+    let mut text = match &data.title {
+        Some(title) => format!(
+            "Chart: {title} ({}, {} series)",
+            data.kind, data.series_count
+        ),
+        None => format!("Chart ({}, {} series)", data.kind, data.series_count),
+    };
+    if !data.categories.is_empty() {
+        text.push_str(&format!("; Categories: {}", data.categories.join(", ")));
+    }
+    for (index, series) in data.series.iter().enumerate() {
+        if series.name.is_some() || !series.raw_values.is_empty() {
+            let label = series
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("Series {}", index + 1));
+            text.push_str(&format!(
+                "; Series: {label}: {}",
+                series.raw_values.join(", ")
+            ));
         }
     }
-    let kind = kind.unwrap_or("chart");
-    let mut text = match title {
-        Some(title) => format!("Chart: {title} ({kind}, {series} series)"),
-        None => format!("Chart ({kind}, {series} series)"),
-    };
-    if !categories.is_empty() {
-        text.push_str(&format!("; Categories: {}", categories.join(", ")));
-    }
-    for summary in summaries {
-        text.push_str("; ");
-        text.push_str(&summary);
-    }
     Some(text)
+}
+
+fn chart_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn chart_adler32(data: &[u8]) -> u32 {
+    let mut a = 1u32;
+    let mut b = 0u32;
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_data = Vec::with_capacity(4 + data.len());
+    crc_data.extend_from_slice(kind);
+    crc_data.extend_from_slice(data);
+    out.extend_from_slice(&chart_crc32(&crc_data).to_be_bytes());
+}
+
+fn encode_chart_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    png_chunk(&mut out, b"IHDR", &ihdr);
+    let row_bytes = width as usize * 3;
+    let mut raw = Vec::with_capacity((row_bytes + 1) * height as usize);
+    for row in 0..height as usize {
+        raw.push(0);
+        raw.extend_from_slice(&rgb[row * row_bytes..(row + 1) * row_bytes]);
+    }
+    let mut zlib = vec![0x78, 0x01];
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let length = (raw.len() - offset).min(65_535);
+        let final_block = offset + length == raw.len();
+        zlib.push(u8::from(final_block));
+        zlib.extend_from_slice(&(length as u16).to_le_bytes());
+        zlib.extend_from_slice(&(!(length as u16)).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + length]);
+        offset += length;
+    }
+    zlib.extend_from_slice(&chart_adler32(&raw).to_be_bytes());
+    png_chunk(&mut out, b"IDAT", &zlib);
+    png_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn chart_pixel_fill(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    color: [u8; 3],
+) {
+    if x < width && y < height {
+        let index = (y * width + x) * 3;
+        rgb[index] = color[0];
+        rgb[index + 1] = color[1];
+        rgb[index + 2] = color[2];
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn chart_draw_rect(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    color: [u8; 3],
+) {
+    for y in y0..=y1.min(height.saturating_sub(1)) {
+        for x in x0..=x1.min(width.saturating_sub(1)) {
+            chart_pixel_fill(rgb, width, height, x, y, color);
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn chart_draw_line(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: isize,
+    y0: isize,
+    x1: isize,
+    y1: isize,
+    color: [u8; 3],
+) {
+    let mut x = x0;
+    let mut y = y0;
+    let dx = (x1 - x0).abs();
+    let dy = -(y1 - y0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut error = dx + dy;
+    loop {
+        if x >= 0 && y >= 0 {
+            chart_pixel_fill(rgb, width, height, x as usize, y as usize, color);
+        }
+        if x == x1 && y == y1 {
+            break;
+        }
+        let doubled = 2 * error;
+        if doubled >= dy {
+            error += dy;
+            x += sx;
+        }
+        if doubled <= dx {
+            error += dx;
+            y += sy;
+        }
+    }
+}
+
+fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
+    if data.series.iter().all(|series| series.values.is_empty()) {
+        return None;
+    }
+    let width = 480usize;
+    let height = 280usize;
+    let mut rgb = vec![255u8; width * height * 3];
+    let palette: [[u8; 3]; 8] = [
+        [68, 114, 196],
+        [237, 125, 49],
+        [165, 165, 165],
+        [255, 192, 0],
+        [91, 155, 213],
+        [112, 173, 71],
+        [112, 48, 160],
+        [0, 176, 240],
+    ];
+    let left = 34usize;
+    let right = width - 14;
+    let top = 18usize;
+    let bottom = height - 26;
+    let plot_width = right - left;
+    let plot_height = bottom - top;
+    chart_draw_line(
+        &mut rgb,
+        width,
+        height,
+        left as isize,
+        top as isize,
+        left as isize,
+        bottom as isize,
+        [90, 90, 90],
+    );
+    chart_draw_line(
+        &mut rgb,
+        width,
+        height,
+        left as isize,
+        bottom as isize,
+        right as isize,
+        bottom as isize,
+        [90, 90, 90],
+    );
+    let category_count = data
+        .categories
+        .len()
+        .max(
+            data.series
+                .iter()
+                .map(|series| series.values.len())
+                .max()
+                .unwrap_or(0),
+        )
+        .max(1);
+    match data.kind.as_str() {
+        "pie" | "doughnut" => {
+            let values: Vec<f64> = data
+                .series
+                .iter()
+                .flat_map(|series| series.values.iter().copied())
+                .collect();
+            let total: f64 = values.iter().filter(|value| **value > 0.0).sum();
+            if total > 0.0 {
+                let cx = (left + right) as f64 / 2.0;
+                let cy = (top + bottom) as f64 / 2.0;
+                let radius = (plot_width.min(plot_height) as f64) * 0.45;
+                let mut bounds = Vec::new();
+                let mut accumulated = 0.0f64;
+                for value in &values {
+                    let fraction = if *value > 0.0 { *value / total } else { 0.0 };
+                    accumulated += fraction;
+                    bounds.push(accumulated * std::f64::consts::TAU);
+                }
+                for y in top..=bottom {
+                    for x in left..=right {
+                        let dx = x as f64 - cx;
+                        let dy = y as f64 - cy;
+                        if dx * dx + dy * dy > radius * radius {
+                            continue;
+                        }
+                        let mut angle = dy.atan2(dx);
+                        if angle < 0.0 {
+                            angle += std::f64::consts::TAU;
+                        }
+                        let slice = bounds
+                            .iter()
+                            .position(|bound| angle <= *bound)
+                            .unwrap_or(values.len().saturating_sub(1));
+                        chart_pixel_fill(
+                            &mut rgb,
+                            width,
+                            height,
+                            x,
+                            y,
+                            palette[slice % palette.len()],
+                        );
+                    }
+                }
+            }
+        }
+        "line" | "scatter" => {
+            let max_value = data
+                .series
+                .iter()
+                .flat_map(|series| series.values.iter().copied())
+                .fold(0.0f64, f64::max)
+                .max(1.0);
+            for (series_index, series) in data.series.iter().enumerate() {
+                let color = palette[series_index % palette.len()];
+                let mut previous: Option<(isize, isize)> = None;
+                for (index, value) in series.values.iter().enumerate() {
+                    let x = left
+                        + ((index as f64 + 0.5) / category_count as f64 * plot_width as f64).round()
+                            as usize;
+                    let y = bottom
+                        - ((value.max(0.0) / max_value) * plot_height as f64).round() as usize;
+                    if data.kind == "line"
+                        && let Some((px, py)) = previous
+                    {
+                        chart_draw_line(
+                            &mut rgb, width, height, px, py, x as isize, y as isize, color,
+                        );
+                    }
+                    chart_draw_rect(
+                        &mut rgb,
+                        width,
+                        height,
+                        x.saturating_sub(2),
+                        y.saturating_sub(2),
+                        x + 2,
+                        y + 2,
+                        color,
+                    );
+                    previous = Some((x as isize, y as isize));
+                }
+            }
+        }
+        _ => {
+            let max_value = data
+                .series
+                .iter()
+                .flat_map(|series| series.values.iter().copied())
+                .fold(0.0f64, f64::max)
+                .max(1.0);
+            let group_width = plot_width as f64 / category_count as f64;
+            let series_count = data.series.len().max(1) as f64;
+            let bar_width = (group_width * 0.72 / series_count).max(1.0);
+            for (series_index, series) in data.series.iter().enumerate() {
+                let color = palette[series_index % palette.len()];
+                for (index, value) in series.values.iter().enumerate() {
+                    let group_x = left as f64 + index as f64 * group_width;
+                    let x0 = (group_x + group_width * 0.14 + bar_width * series_index as f64)
+                        .round() as usize;
+                    let bar_height =
+                        ((value.max(0.0) / max_value) * plot_height as f64).round() as usize;
+                    let x1 = (x0 as f64 + bar_width - 1.0).round() as usize;
+                    let y0 = bottom.saturating_sub(bar_height);
+                    chart_draw_rect(&mut rgb, width, height, x0, y0, x1, bottom - 1, color);
+                }
+            }
+        }
+    }
+    Some(encode_chart_png(width as u32, height as u32, &rgb))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -904,30 +1358,66 @@ fn parse_drawing_images(
                 .find(|node| node.is_element() && node.tag_name().name() == "chart")
                 .and_then(|node| attr_value(node, "id"))
                 .and_then(|rid| drawing_rels.get(&rid).cloned());
-            let placeholder = chart_path.as_deref().and_then(|path| {
+            let chart_xml = chart_path.as_deref().and_then(|path| {
                 let mut xml = String::new();
                 archive.by_name(path).ok()?.read_to_string(&mut xml).ok()?;
-                chart_placeholder_text(&xml)
+                Some(xml)
             });
+            let placeholder = chart_xml.as_deref().and_then(chart_placeholder_text);
             if let Some(text) = placeholder {
                 let bbox = anchor_bbox(anchor, col_widths, row_heights)
                     .unwrap_or_else(|| Rect::new(0.0, 0.0, 240.0, 160.0));
+                let chart_image = chart_xml
+                    .as_deref()
+                    .and_then(parse_chart_data)
+                    .and_then(|data| chart_png(&data));
+                let mut image_added = false;
+                if let Some(data) = chart_image {
+                    let resource_name =
+                        format!("chart:{}", chart_path.as_deref().unwrap_or("chart"));
+                    media_images.insert(resource_name.clone(), data);
+                    let resource = ResourceRef {
+                        kind: ResourceKind::Image,
+                        name: resource_name,
+                    };
+                    resources.push(resource.clone());
+                    blocks.push(Block {
+                        bbox,
+                        kind: BlockKind::Image {
+                            resource: Some(resource),
+                            alt: Some(text.clone()),
+                        },
+                        lines: Vec::new(),
+                        reading_order: 0,
+                    });
+                    image_added = true;
+                }
+                let text_bbox = if image_added {
+                    Rect::new(
+                        bbox.x,
+                        (bbox.y + bbox.height - 14.0).max(0.0),
+                        bbox.width,
+                        14.0,
+                    )
+                } else {
+                    bbox
+                };
                 blocks.push(Block {
-                    bbox,
+                    bbox: text_bbox,
                     kind: BlockKind::Text(text.clone()),
                     lines: vec![Line {
-                        bbox,
-                        baseline: bbox.y + 12.0,
+                        bbox: text_bbox,
+                        baseline: text_bbox.y + 12.0,
                         glyphs: Vec::new(),
                         text,
                         style: Style::default(),
                     }],
-                    reading_order: 0,
+                    reading_order: if image_added { 1 } else { 0 },
                 });
                 losses.record(
                     "xlsx_chart_placeholder",
                     chart_path,
-                    "XLSX chart is rendered as a text placeholder",
+                    "XLSX chart is rendered as an image with a text summary",
                 );
             } else {
                 losses.record(
@@ -1021,11 +1511,11 @@ pub fn xlsx_to_ir_with_images(
         .as_deref()
         .map(|styles_xml| style::load(styles_xml, theme_xml.as_deref()))
         .unwrap_or_default();
-    if style_table.unrendered_features {
+    for feature in &style_table.unrendered_features {
         losses.record(
             "xlsx_style_omitted",
             Some("xl/styles.xml"),
-            "XLSX style details (wrap text, vertical alignment, non-default font families, pattern/diagonal borders, dxfs/conditional formats, gradients) are not rendered in flow formats",
+            format!("XLSX style detail omitted in flow formats: {feature}"),
         );
     }
     if preserved_styles_xml
@@ -1043,31 +1533,35 @@ pub fn xlsx_to_ir_with_images(
         Document::parse(&workbook_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
 
     // Load shared strings if present.
-    let mut shared_rich_text = false;
-    let shared_strings: Vec<String> = match read_part(&mut archive, "xl/sharedStrings.xml") {
-        Ok(xml) => Document::parse(&xml)
-            .map(|doc| {
-                shared_rich_text = doc
-                    .descendants()
-                    .any(|node| node.is_element() && node.tag_name().name() == "rPr");
-                doc.descendants()
-                    .filter(|node| node.is_element() && node.tag_name().name() == "si")
-                    .map(|si| {
-                        si.descendants()
-                            .filter(|node| node.is_element() && node.tag_name().name() == "t")
-                            .filter_map(|t| t.text())
-                            .collect::<String>()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        Err(_) => Vec::new(),
-    };
-    if shared_rich_text {
+    let theme_colors = style::parse_theme_colors(theme_xml.as_deref());
+    let mut shared_rich_text_unsupported = false;
+    let mut shared_strings: Vec<String> = Vec::new();
+    let mut shared_rich_runs: Vec<Option<Vec<meta::RichRun>>> = Vec::new();
+    if let Ok(xml) = read_part(&mut archive, "xl/sharedStrings.xml")
+        && let Ok(doc) = Document::parse(&xml)
+    {
+        for si in doc
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "si")
+        {
+            let text = si
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                .filter_map(|t| t.text())
+                .collect::<String>();
+            let (runs, unsupported) = parse_rich_runs(si, &theme_colors);
+            if unsupported {
+                shared_rich_text_unsupported = true;
+            }
+            shared_strings.push(text);
+            shared_rich_runs.push(runs);
+        }
+    }
+    if shared_rich_text_unsupported {
         losses.record(
             "xlsx_rich_text_omitted",
             Some("xl/sharedStrings.xml"),
-            "XLSX rich text run styling in shared strings is flattened to plain text",
+            "XLSX rich text run properties (underline/strike/font/vertical) are flattened to plain text",
         );
     }
 
@@ -1281,11 +1775,12 @@ pub fn xlsx_to_ir_with_images(
                         .cloned();
                 }
             }
-            let placeholder = chart_path.as_deref().and_then(|path| {
+            let chart_xml = chart_path.as_deref().and_then(|path| {
                 let mut xml = String::new();
                 archive.by_name(path).ok()?.read_to_string(&mut xml).ok()?;
-                chart_placeholder_text(&xml)
+                Some(xml)
             });
+            let placeholder = chart_xml.as_deref().and_then(chart_placeholder_text);
             let title = format!("Sheet: {sheet_name}");
             let mut blocks = vec![Block {
                 bbox: Rect::new(72.0, 72.0, 500.0, 14.0),
@@ -1300,23 +1795,49 @@ pub fn xlsx_to_ir_with_images(
                 reading_order: 0,
             }];
             if let Some(text) = placeholder {
-                let bbox = Rect::new(72.0, 96.0, 500.0, 160.0);
+                let chart_image = chart_xml
+                    .as_deref()
+                    .and_then(parse_chart_data)
+                    .and_then(|data| chart_png(&data));
+                let mut reading_order = 1u32;
+                if let Some(data) = chart_image {
+                    let resource_name =
+                        format!("chart:{}", chart_path.as_deref().unwrap_or("chart"));
+                    media_images.insert(resource_name.clone(), data);
+                    let resource = ResourceRef {
+                        kind: ResourceKind::Image,
+                        name: resource_name,
+                    };
+                    resources.push(resource.clone());
+                    let bbox = Rect::new(72.0, 96.0, 500.0, 240.0);
+                    blocks.push(Block {
+                        bbox,
+                        kind: BlockKind::Image {
+                            resource: Some(resource),
+                            alt: Some(text.clone()),
+                        },
+                        lines: Vec::new(),
+                        reading_order,
+                    });
+                    reading_order += 1;
+                }
+                let bbox = Rect::new(72.0, 344.0, 500.0, 14.0);
                 blocks.push(Block {
                     bbox,
                     kind: BlockKind::Text(text.clone()),
                     lines: vec![Line {
                         bbox,
-                        baseline: 108.0,
+                        baseline: 356.0,
                         glyphs: Vec::new(),
                         text,
                         style: Style::default(),
                     }],
-                    reading_order: 1,
+                    reading_order,
                 });
                 losses.record(
                     "xlsx_chart_placeholder",
                     chart_path,
-                    "XLSX chart sheet is rendered as a text placeholder",
+                    "XLSX chart sheet is rendered as an image with a text summary",
                 );
             } else {
                 losses.record(
@@ -1409,7 +1930,8 @@ pub fn xlsx_to_ir_with_images(
         let mut row_heights: BTreeMap<usize, String> = BTreeMap::new();
         let mut has_array_formula = false;
         let mut has_external_reference = false;
-        let mut has_rich_text = false;
+        let mut has_rich_text_unsupported = false;
+        let mut rich_cells: BTreeMap<(usize, usize), Vec<meta::RichRun>> = BTreeMap::new();
         let mut array_formula_refs: BTreeMap<(usize, usize), String> = BTreeMap::new();
         let has_hyperlink = sheet_doc
             .descendants()
@@ -1498,19 +2020,27 @@ pub fn xlsx_to_ir_with_images(
                         (style.code.clone(), style.parsed, raw_numeric),
                     );
                 }
-                if cell_type == "inlineStr"
-                    && cell
-                        .descendants()
-                        .any(|node| node.is_element() && node.tag_name().name() == "rPr")
-                {
-                    has_rich_text = true;
-                }
                 let value = match cell_type {
-                    "inlineStr" => cell
-                        .descendants()
-                        .filter(|node| node.is_element() && node.tag_name().name() == "t")
-                        .filter_map(|node| node.text())
-                        .collect::<String>(),
+                    "inlineStr" => {
+                        let container = cell
+                            .children()
+                            .find(|node| node.is_element() && node.tag_name().name() == "is")
+                            .unwrap_or(cell);
+                        let (runs, unsupported) = parse_rich_runs(container, &theme_colors);
+                        if unsupported {
+                            has_rich_text_unsupported = true;
+                        }
+                        if let Some(runs) = runs {
+                            let text = runs.iter().map(|run| run.text.as_str()).collect::<String>();
+                            rich_cells.insert((row_idx, col), runs);
+                            text
+                        } else {
+                            cell.descendants()
+                                .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                                .filter_map(|node| node.text())
+                                .collect::<String>()
+                        }
+                    }
                     "str" => {
                         let collected = cell
                             .descendants()
@@ -1523,13 +2053,21 @@ pub fn xlsx_to_ir_with_images(
                             collected
                         }
                     }
-                    "s" => cell
-                        .descendants()
-                        .find(|node| node.is_element() && node.tag_name().name() == "v")
-                        .and_then(|node| node.text())
-                        .and_then(|index| index.trim().parse::<usize>().ok())
-                        .and_then(|index| shared_strings.get(index).cloned())
-                        .unwrap_or_default(),
+                    "s" => {
+                        let index = cell
+                            .descendants()
+                            .find(|node| node.is_element() && node.tag_name().name() == "v")
+                            .and_then(|node| node.text())
+                            .and_then(|index| index.trim().parse::<usize>().ok());
+                        if let Some(index) = index {
+                            if let Some(Some(runs)) = shared_rich_runs.get(index) {
+                                rich_cells.insert((row_idx, col), runs.clone());
+                            }
+                            shared_strings.get(index).cloned().unwrap_or_default()
+                        } else {
+                            String::new()
+                        }
+                    }
                     _ => {
                         let raw = raw_value_text.to_owned();
                         let is_numeric = cell_type == "n" || cell_type.is_empty();
@@ -1548,6 +2086,59 @@ pub fn xlsx_to_ir_with_images(
                 };
                 grid.insert((row_idx, col), value);
             }
+        }
+
+        let mut conditional_overrides: BTreeMap<(usize, usize), style::DxfStyle> = BTreeMap::new();
+        let mut conditional_loss = false;
+        for formatting in sheet_doc
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "conditionalFormatting")
+        {
+            let cells = parse_sqref_cells(formatting.attribute("sqref").unwrap_or(""));
+            for rule in formatting
+                .children()
+                .filter(|node| node.is_element() && node.tag_name().name() == "cfRule")
+            {
+                let Some(dxf_id) = rule
+                    .attribute("dxfId")
+                    .and_then(|value| value.parse::<usize>().ok())
+                else {
+                    conditional_loss = true;
+                    continue;
+                };
+                let Some(dxf) = style_table.dxfs.get(dxf_id) else {
+                    conditional_loss = true;
+                    continue;
+                };
+                if rule.attribute("type") != Some("cellIs") {
+                    conditional_loss = true;
+                    continue;
+                }
+                let operator = rule.attribute("operator").unwrap_or("equal");
+                let formula = rule
+                    .children()
+                    .find(|node| node.is_element() && node.tag_name().name() == "formula")
+                    .and_then(|node| node.text())
+                    .unwrap_or("")
+                    .trim();
+                for (row, col) in &cells {
+                    let value = raw_numbers
+                        .get(&(*row, *col))
+                        .or_else(|| grid.get(&(*row, *col)))
+                        .cloned()
+                        .unwrap_or_default();
+                    if cell_matches_condition(&value, operator, formula) == Some(true) {
+                        conditional_overrides.insert((*row, *col), dxf.clone());
+                    }
+                }
+            }
+        }
+        if conditional_loss {
+            losses.record(
+                "xlsx_conditional_format_omitted",
+                Some(sheet_path.clone()),
+                "XLSX conditional formatting rule type/dxf is not supported and was omitted",
+            );
         }
 
         for (pos, si) in shared_dependents {
@@ -1584,11 +2175,11 @@ pub fn xlsx_to_ir_with_images(
                 );
             }
         }
-        if has_rich_text {
+        if has_rich_text_unsupported {
             losses.record(
                 "xlsx_rich_text_omitted",
                 Some(sheet_path.clone()),
-                "XLSX inline rich text run styling is flattened to plain text",
+                "XLSX inline rich text run properties (underline/strike/font/vertical) are flattened to plain text",
             );
         }
         if has_hyperlink {
@@ -1764,6 +2355,11 @@ pub fn xlsx_to_ir_with_images(
         }
         for (pos, style_id) in &cell_style_ids {
             meta_cells.entry(*pos).or_default().style_id = Some(*style_id);
+        }
+        for (pos, runs) in &rich_cells {
+            meta_cells.entry(*pos).or_default().rich = Some(serde_json::Value::Array(
+                runs.iter().map(meta::RichRun::to_json).collect(),
+            ));
         }
 
         // Parse merged cells into CEF-style ranges and a per-cell span grid
@@ -1943,7 +2539,22 @@ pub fn xlsx_to_ir_with_images(
                 for column in 0..columns {
                     let original_column = col_start + column;
                     let style_id = cell_style_ids.get(&(origin, original_column));
-                    let resolved = style_id.and_then(|id| style_table.styles.get(*id));
+                    let mut resolved = style_id.and_then(|id| style_table.styles.get(*id)).cloned();
+                    if let Some(dxf) = conditional_overrides.get(&(origin, original_column)) {
+                        let entry = resolved.get_or_insert_with(Default::default);
+                        if let Some(fill) = dxf.fill {
+                            entry.fill = Some(fill);
+                        }
+                        if let Some(color) = dxf.color {
+                            entry.color = Some(color);
+                        }
+                        if dxf.bold {
+                            entry.bold = true;
+                        }
+                        if dxf.italic {
+                            entry.italic = true;
+                        }
+                    }
                     if let Some(resolved) = resolved
                         && resolved.is_visual()
                     {
@@ -1957,13 +2568,65 @@ pub fn xlsx_to_ir_with_images(
                     style_rows.push(serde_json::Value::Object(row_styles));
                 }
             }
+            let mut chunk_row_heights = serde_json::Map::new();
+            for (local_index, origin) in row_origins
+                .get(start..end.min(row_origins.len()))
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+                if let Some(height) = row_heights.get(origin) {
+                    chunk_row_heights.insert(local_index.to_string(), serde_json::json!(height));
+                }
+            }
             if has_cell_styles {
+                let contents = if chunk_row_heights.is_empty() {
+                    serde_json::json!({"rows": style_rows})
+                } else {
+                    serde_json::json!({"rows": style_rows, "row_heights": chunk_row_heights})
+                };
                 annotations.push(Annotation {
                     page: first_page_index + chunk_index,
                     kind: AnnotationKind::Other,
                     rect: Rect::default(),
-                    contents: serde_json::json!({"rows": style_rows}).to_string(),
+                    contents: contents.to_string(),
                     alt: Some(format!("xlsx-cell-styles:{sheet_name}")),
+                    block: Some(table_block_index),
+                    resource: None,
+                });
+            }
+            let mut rich_rows: Vec<serde_json::Value> = Vec::with_capacity(chunk_rows.len());
+            let mut has_rich_rows = false;
+            for origin in row_origins
+                .get(start..end.min(row_origins.len()))
+                .unwrap_or(&[])
+            {
+                let mut row_rich = serde_json::Map::new();
+                for column in 0..columns {
+                    let original_column = col_start + column;
+                    if let Some(runs) = rich_cells.get(&(*origin, original_column)) {
+                        row_rich.insert(
+                            column.to_string(),
+                            serde_json::Value::Array(
+                                runs.iter().map(meta::RichRun::to_json).collect(),
+                            ),
+                        );
+                    }
+                }
+                if row_rich.is_empty() {
+                    rich_rows.push(serde_json::Value::Null);
+                } else {
+                    has_rich_rows = true;
+                    rich_rows.push(serde_json::Value::Object(row_rich));
+                }
+            }
+            if has_rich_rows {
+                annotations.push(Annotation {
+                    page: first_page_index + chunk_index,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: serde_json::json!({"rows": rich_rows}).to_string(),
+                    alt: Some(format!("xlsx-rich-text:{sheet_name}")),
                     block: Some(table_block_index),
                     resource: None,
                 });
@@ -3052,21 +3715,29 @@ mod chart_series_tests {
     #[test]
     fn resolves_chart_series_merged_print_area_rich_text_and_chartsheet() {
         let source = chart_series_rich_merge_xlsx();
-        let ir = xlsx_to_ir(&source).expect("read chart series/merge xlsx");
+        let (ir, media) = xlsx_to_ir_with_images(&source).expect("read chart series/merge xlsx");
         let has_loss = |kind: &str, path: &str| {
             ir.losses
                 .records
                 .iter()
                 .any(|loss| loss.kind == kind && loss.path.as_deref() == Some(path))
         };
+        let rich = ir
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("xlsx-rich-text:Report"))
+            .expect("rich text annotation");
         assert!(
-            has_loss("xlsx_rich_text_omitted", "xl/sharedStrings.xml"),
-            "shared rich text loss: {:?}",
-            ir.losses.records
+            rich.contents.contains("\"italic\":true") && rich.contents.contains("\"bold\":true"),
+            "rich run styles missing: {}",
+            rich.contents
         );
         assert!(
-            has_loss("xlsx_rich_text_omitted", "xl/worksheets/sheet1.xml"),
-            "inline rich text loss: {:?}",
+            !ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_rich_text_omitted"),
+            "supported rich runs must not be reported omitted: {:?}",
             ir.losses.records
         );
         assert!(
@@ -3088,6 +3759,22 @@ mod chart_series_tests {
             ir.losses.records
         );
         assert_eq!(ir.pages.len(), 2, "worksheet + chartsheet pages");
+        let chart_image = ir.pages[1]
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Image {
+                    resource: Some(resource),
+                    ..
+                } if resource.name.starts_with("chart:") => Some(resource.name.clone()),
+                _ => None,
+            })
+            .expect("chart image block");
+        let png = media.get(&chart_image).expect("chart PNG media");
+        assert!(
+            png.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "chart media must be PNG"
+        );
         let report_text: String = ir.pages[0]
             .blocks
             .iter()
@@ -3373,5 +4060,155 @@ mod formula_phase4_tests {
             "cached external link must not be reported omitted: {:?}",
             ir.losses.records
         );
+    }
+}
+
+#[cfg(test)]
+mod style_phase3_tests {
+    use super::*;
+
+    fn side_border_dxf_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    r#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Arial"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="2"><border/><border><left style="thin"><color rgb="FFFF0000"/></left><right style="thin"><color rgb="FF00FF00"/></right><top style="thin"><color rgb="FF0000FF"/></top><bottom style="thin"><color rgb="FF000000"/></bottom></border></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf></cellXfs><dxfs count="1"><dxf><font><b/><color rgb="FFFF00FF"/></font><fill><patternFill patternType="solid"><fgColor rgb="FF00FF00"/></patternFill></fill></dxf></dxfs></styleSheet>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1" ht="36" customHeight="1"><c r="A1" s="1"><v>5</v></c><c r="B1" s="1"><v>2</v></c></row></sheetData><conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting><hyperlinks><hyperlink ref="A1" r:id="rId1"/></hyperlinks></worksheet>"#,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    fn rich_roundtrip_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/sharedStrings.xml",
+                    r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><r><rPr><b/><color rgb="FFFF0000"/></rPr><t>Shared </t></r><r><t>Rich</t></r></si></sst>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><i/></rPr><t>Inline </t></r><r><t>Rich</t></r></is></c><c r="B1" t="s"><v>0</v></c></row></sheetData></worksheet>"#,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn round_trips_rich_text_runs_through_xlsx() {
+        let ir = xlsx_to_ir(&rich_roundtrip_xlsx()).expect("read rich roundtrip xlsx");
+        let written = crate::write::ir_to_xlsx_with_images(&ir, &HashMap::new())
+            .expect("write rich roundtrip xlsx");
+        let mut archive =
+            zip::ZipArchive::new(std::io::Cursor::new(&written)).expect("open written xlsx");
+        let mut sheet_xml = String::new();
+        {
+            use std::io::Read as _;
+            archive
+                .by_name("xl/worksheets/sheet1.xml")
+                .expect("written sheet1")
+                .read_to_string(&mut sheet_xml)
+                .expect("read written sheet1");
+        }
+        assert!(
+            sheet_xml.contains("<rPr><i/></rPr>")
+                && sheet_xml.contains("<rPr><b/><color rgb=\"FFFF0000\"/></rPr>")
+                && sheet_xml.contains("Inline ")
+                && sheet_xml.contains("Shared "),
+            "rich runs not preserved on xlsx writeback: {sheet_xml}"
+        );
+        let back = xlsx_to_ir(&written).expect("read back rich xlsx");
+        assert!(
+            back.annotations
+                .iter()
+                .any(|annotation| annotation.alt.as_deref() == Some("xlsx-rich-text:Sheet1")),
+            "rich annotation missing after round trip"
+        );
+    }
+
+    #[test]
+    fn resolves_side_borders_dxf_row_heights_and_hyperlink_loss() {
+        let ir = xlsx_to_ir(&side_border_dxf_xlsx()).expect("read side-border/dxf xlsx");
+        let styles = ir
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("xlsx-cell-styles:Sheet1"))
+            .expect("cell styles annotation");
+        for needle in [
+            "\"border_sides\"",
+            "\"left\":[255,0,0]",
+            "\"right\":[0,255,0]",
+            "\"top\":[0,0,255]",
+            "\"bottom\":[0,0,0]",
+            "\"row_heights\":{\"0\":\"36\"}",
+            "\"fill\":[0,255,0]",
+            "\"color\":[255,0,255]",
+            "\"bold\":true",
+            "\"vertical\":\"middle\"",
+        ] {
+            assert!(
+                styles.contents.contains(needle),
+                "missing {needle} in {}",
+                styles.contents
+            );
+        }
+        assert!(
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_hyperlink_omitted"),
+            "hyperlink loss missing: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            !ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_conditional_format_omitted"),
+            "supported cellIs rule must not be reported omitted: {:?}",
+            ir.losses.records
+        );
+        let messages: Vec<&str> = ir
+            .losses
+            .records
+            .iter()
+            .filter(|loss| loss.kind == "xlsx_style_omitted")
+            .map(|loss| loss.message.as_str())
+            .collect();
+        for feature in ["wrap_text", "font_family", "pattern_fill"] {
+            assert!(
+                messages.iter().any(|message| message.contains(feature)),
+                "style loss feature {feature} missing: {messages:?}"
+            );
+        }
     }
 }

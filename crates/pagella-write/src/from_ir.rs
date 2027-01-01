@@ -57,6 +57,14 @@ impl LayoutPage {
 }
 
 #[derive(Debug, Clone, Default)]
+struct BorderSides {
+    left: Option<[u8; 3]>,
+    right: Option<[u8; 3]>,
+    top: Option<[u8; 3]>,
+    bottom: Option<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, Default)]
 struct CellStyle {
     bold: bool,
     italic: bool,
@@ -64,10 +72,37 @@ struct CellStyle {
     font_size: Option<f64>,
     fill: Option<[u8; 3]>,
     border: Option<[u8; 3]>,
+    border_sides: Option<BorderSides>,
     align: Option<String>,
+    vertical: Option<String>,
 }
 
 type CellStyleRow = Option<HashMap<usize, CellStyle>>;
+
+#[derive(Default)]
+struct XlsxCellStyles {
+    rows: Vec<CellStyleRow>,
+    row_heights: HashMap<usize, f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CellRun {
+    text: String,
+    bold: bool,
+    italic: bool,
+    color: Option<[u8; 3]>,
+    font_size: Option<f64>,
+}
+
+type RichRunRow = Option<HashMap<usize, Vec<CellRun>>>;
+
+fn parse_color_value(value: &serde_json::Value) -> Option<[u8; 3]> {
+    let array = value.as_array()?;
+    let red = u8::try_from(array.first()?.as_u64()?).ok()?;
+    let green = u8::try_from(array.get(1)?.as_u64()?).ok()?;
+    let blue = u8::try_from(array.get(2)?.as_u64()?).ok()?;
+    Some([red, green, blue])
+}
 
 fn parse_cell_style(value: &serde_json::Value) -> CellStyle {
     let mut style = CellStyle::default();
@@ -82,25 +117,68 @@ fn parse_cell_style(value: &serde_json::Value) -> CellStyle {
         .get("italic")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let parse_color = |key: &str| -> Option<[u8; 3]> {
-        let array = object.get(key)?.as_array()?;
-        let red = u8::try_from(array.first()?.as_u64()?).ok()?;
-        let green = u8::try_from(array.get(1)?.as_u64()?).ok()?;
-        let blue = u8::try_from(array.get(2)?.as_u64()?).ok()?;
-        Some([red, green, blue])
-    };
-    style.color = parse_color("color");
-    style.fill = parse_color("fill");
-    style.border = parse_color("border");
+    style.color = object.get("color").and_then(parse_color_value);
+    style.fill = object.get("fill").and_then(parse_color_value);
+    style.border = object.get("border").and_then(parse_color_value);
+    if let Some(sides) = object
+        .get("border_sides")
+        .and_then(serde_json::Value::as_object)
+    {
+        let parse_side = |name: &str| sides.get(name).and_then(parse_color_value);
+        style.border_sides = Some(BorderSides {
+            left: parse_side("left"),
+            right: parse_side("right"),
+            top: parse_side("top"),
+            bottom: parse_side("bottom"),
+        });
+    }
     style.font_size = object.get("font_size").and_then(serde_json::Value::as_f64);
     style.align = object
         .get("align")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
+    style.vertical = object
+        .get("vertical")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     style
 }
 
-fn xlsx_cell_styles(document: &IrDocument) -> HashMap<(usize, u32), Vec<CellStyleRow>> {
+fn parse_rich_runs_value(value: &serde_json::Value) -> Vec<CellRun> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let object = item.as_object()?;
+                    Some(CellRun {
+                        text: object.get("text")?.as_str()?.to_owned(),
+                        bold: object
+                            .get("bold")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        italic: object
+                            .get("italic")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        color: object.get("color").and_then(parse_color_value),
+                        font_size: object.get("font_size").and_then(serde_json::Value::as_f64),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_row_height(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .filter(|height| height.is_finite() && *height > 0.0)
+}
+
+fn xlsx_cell_styles(document: &IrDocument) -> HashMap<(usize, u32), XlsxCellStyles> {
     let mut map = HashMap::new();
     for annotation in &document.annotations {
         if !annotation
@@ -133,6 +211,64 @@ fn xlsx_cell_styles(document: &IrDocument) -> HashMap<(usize, u32), Vec<CellStyl
                 parsed.push(None);
             }
         }
+        let mut row_heights = HashMap::new();
+        if let Some(heights) = value
+            .get("row_heights")
+            .and_then(serde_json::Value::as_object)
+        {
+            for (row, height) in heights {
+                if let (Ok(row), Some(height)) = (row.parse::<usize>(), parse_row_height(height)) {
+                    row_heights.insert(row, height);
+                }
+            }
+        }
+        map.insert(
+            (annotation.page, block),
+            XlsxCellStyles {
+                rows: parsed,
+                row_heights,
+            },
+        );
+    }
+    map
+}
+
+fn xlsx_rich_text(document: &IrDocument) -> HashMap<(usize, u32), Vec<RichRunRow>> {
+    let mut map = HashMap::new();
+    for annotation in &document.annotations {
+        if !annotation
+            .alt
+            .as_deref()
+            .is_some_and(|alt| alt.starts_with("xlsx-rich-text:"))
+        {
+            continue;
+        }
+        let Some(block) = annotation.block else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&annotation.contents) else {
+            continue;
+        };
+        let Some(rows) = value.get("rows").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let parsed = rows
+            .iter()
+            .map(|row| {
+                row.as_object().map(|object| {
+                    let mut cells = HashMap::new();
+                    for (column, runs) in object {
+                        if let Ok(column) = column.parse::<usize>() {
+                            let runs = parse_rich_runs_value(runs);
+                            if !runs.is_empty() {
+                                cells.insert(column, runs);
+                            }
+                        }
+                    }
+                    cells
+                })
+            })
+            .collect();
         map.insert((annotation.page, block), parsed);
     }
     map
@@ -1066,6 +1202,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
     let layouts = parse_section_layouts(document);
     let aux = DocxAux::collect(document, &layouts);
     let cell_styles = xlsx_cell_styles(document);
+    let rich_text = xlsx_rich_text(document);
     let mut pages: Vec<LayoutPage> = Vec::new();
     let mut current = LayoutPage::new(595.0, 842.0, 0, true);
     let mut has_current = false;
@@ -1171,7 +1308,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     }
                     let row_heights: Vec<f64> = (0..*rows)
                         .map(|row| {
-                            let row_styles = styles.get(row).and_then(|entry| entry.as_ref());
+                            let row_styles = styles.rows.get(row).and_then(|entry| entry.as_ref());
                             let max_font_size = row_styles
                                 .map(|cells_style| {
                                     cells_style
@@ -1181,11 +1318,16 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                         .fold(12.0f64, f64::max)
                                 })
                                 .unwrap_or(12.0);
-                            (max_font_size * 1.4 + 4.0).max(16.0)
+                            let computed = (max_font_size * 1.4 + 4.0).max(16.0);
+                            styles.row_heights.get(&row).copied().unwrap_or(computed)
                         })
                         .collect();
+                    let rich_rows = rich_text.get(&(page_index, block_index as u32));
                     for row in 0..*rows {
-                        let row_styles = styles.get(row).and_then(|entry| entry.as_ref());
+                        let row_styles = styles.rows.get(row).and_then(|entry| entry.as_ref());
+                        let row_rich = rich_rows
+                            .and_then(|rows| rows.get(row))
+                            .and_then(|entry| entry.as_ref());
                         let row_height = row_heights.get(row).copied().unwrap_or(20.0);
                         if cursor_y + row_height > height - margin.bottom && !current.is_empty() {
                             advance_column_or_page(
@@ -1231,12 +1373,15 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                 .take(hspan)
                                 .sum::<f64>()
                                 .max(cell_width);
+                            let available_height =
+                                (height - margin.bottom - cursor_y).max(row_height);
                             let merged_height: f64 = row_heights
                                 .iter()
                                 .skip(row)
                                 .take(vspan)
                                 .sum::<f64>()
-                                .max(row_height);
+                                .max(row_height)
+                                .min(available_height);
                             let style = row_styles
                                 .and_then(|cells_style| cells_style.get(&cell_column))
                                 .or_else(|| {
@@ -1246,27 +1391,138 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                         })
                                     })
                                 });
-                            if let Some(style) = style
-                                && (style.fill.is_some() || style.border.is_some())
-                            {
-                                current.rects.push(LayoutRect {
-                                    x: cell_x,
-                                    y: cursor_y,
-                                    width: merged_width,
-                                    height: merged_height,
-                                    fill: style.fill,
-                                    stroke: style.border,
-                                });
+                            if let Some(style) = style {
+                                if let Some(fill) = style.fill {
+                                    current.rects.push(LayoutRect {
+                                        x: cell_x,
+                                        y: cursor_y,
+                                        width: merged_width,
+                                        height: merged_height,
+                                        fill: Some(fill),
+                                        stroke: None,
+                                    });
+                                }
+                                if let Some(sides) = &style.border_sides {
+                                    let thickness = 0.75f64;
+                                    for (color, x, y, width_value, height_value) in [
+                                        (sides.left, cell_x, cursor_y, thickness, merged_height),
+                                        (
+                                            sides.right,
+                                            cell_x + merged_width - thickness,
+                                            cursor_y,
+                                            thickness,
+                                            merged_height,
+                                        ),
+                                        (sides.top, cell_x, cursor_y, merged_width, thickness),
+                                        (
+                                            sides.bottom,
+                                            cell_x,
+                                            cursor_y + merged_height - thickness,
+                                            merged_width,
+                                            thickness,
+                                        ),
+                                    ] {
+                                        if let Some(color) = color {
+                                            current.rects.push(LayoutRect {
+                                                x,
+                                                y,
+                                                width: width_value,
+                                                height: height_value,
+                                                fill: Some(color),
+                                                stroke: None,
+                                            });
+                                        }
+                                    }
+                                } else if let Some(border) = style.border {
+                                    current.rects.push(LayoutRect {
+                                        x: cell_x,
+                                        y: cursor_y,
+                                        width: merged_width,
+                                        height: merged_height,
+                                        fill: None,
+                                        stroke: Some(border),
+                                    });
+                                }
                             }
                             let text = cells
                                 .get(row)
                                 .and_then(|row_cells| row_cells.get(cell_column))
                                 .map_or("", String::as_str);
-                            if !text.is_empty() {
-                                let font_size = style
-                                    .and_then(|style| style.font_size)
-                                    .filter(|size| size.is_finite() && *size > 0.0)
-                                    .unwrap_or(12.0);
+                            let base_font_size = style
+                                .and_then(|style| style.font_size)
+                                .filter(|size| size.is_finite() && *size > 0.0)
+                                .unwrap_or(12.0);
+                            let vertical_offset = match style
+                                .and_then(|style| style.vertical.as_deref())
+                            {
+                                Some("middle") => ((merged_height - base_font_size).max(0.0)) / 2.0,
+                                Some("bottom") => (merged_height - base_font_size).max(0.0),
+                                _ => 0.0,
+                            };
+                            let runs = row_rich.and_then(|cells_runs| cells_runs.get(&cell_column));
+                            if let Some(runs) = runs.filter(|runs| !runs.is_empty()) {
+                                let total_width: f64 = runs
+                                    .iter()
+                                    .map(|run| {
+                                        text_width(
+                                            &run.text,
+                                            run.font_size
+                                                .filter(|size| size.is_finite() && *size > 0.0)
+                                                .unwrap_or(base_font_size),
+                                        )
+                                    })
+                                    .sum();
+                                let align = style
+                                    .and_then(|style| style.align.as_deref())
+                                    .unwrap_or("left");
+                                let mut run_x = match align {
+                                    "center" => {
+                                        cell_x + (merged_width - total_width).max(0.0) / 2.0
+                                    }
+                                    "right" => cell_x + (merged_width - total_width).max(0.0),
+                                    _ => cell_x,
+                                };
+                                for run in runs {
+                                    if run.text.is_empty() {
+                                        continue;
+                                    }
+                                    let font_size = run
+                                        .font_size
+                                        .filter(|size| size.is_finite() && *size > 0.0)
+                                        .unwrap_or(base_font_size);
+                                    let visible_width = text_width(&run.text, font_size);
+                                    let mut line_style = Style {
+                                        font_size,
+                                        ..Style::default()
+                                    };
+                                    if let Some([red, green, blue]) =
+                                        run.color.or(style.and_then(|style| style.color))
+                                    {
+                                        line_style.color = pagella_ir::Color {
+                                            red: f64::from(red) / 255.0,
+                                            green: f64::from(green) / 255.0,
+                                            blue: f64::from(blue) / 255.0,
+                                        };
+                                    }
+                                    let line = build_layout_line(
+                                        &run.text,
+                                        &line_style,
+                                        run_x,
+                                        cursor_y + vertical_offset + 2.0,
+                                        visible_width,
+                                    );
+                                    let line_index = current.lines.len();
+                                    let bold = run.bold || style.is_some_and(|style| style.bold);
+                                    let italic =
+                                        run.italic || style.is_some_and(|style| style.italic);
+                                    if bold || italic {
+                                        current.styled_lines.insert(line_index, (bold, italic));
+                                    }
+                                    current.lines.push(line);
+                                    run_x += visible_width;
+                                }
+                            } else if !text.is_empty() {
+                                let font_size = base_font_size;
                                 let visible_width = text_width(text, font_size);
                                 let align = style
                                     .and_then(|style| style.align.as_deref())
@@ -1300,7 +1556,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                     text,
                                     &line_style,
                                     x,
-                                    cursor_y + 2.0,
+                                    cursor_y + vertical_offset + 2.0,
                                     visible_width,
                                 );
                                 let line_index = current.lines.len();
@@ -3360,6 +3616,179 @@ mod tests {
         assert!(
             right.iter().all(|x| (*x - 286.0).abs() <= 1.0),
             "unequal w:col second column x should be 50+200+36=286: {lines:?}"
+        );
+    }
+    #[test]
+    fn renders_rich_text_runs_side_borders_and_row_heights_in_pdf() {
+        let style_json = r#"{"rows":[{"0":{"font_size":12,"border_sides":{"left":[255,0,0],"right":[0,255,0],"top":[0,0,255],"bottom":[0,0,0]}},"1":{"font_size":12,"fill":[200,200,200],"vertical":"middle"}}],"row_heights":{"0":"30"}}"#;
+        let rich_json = r#"{"rows":[{"0":[{"text":"Bold ","bold":true,"color":[255,0,0]},{"text":"Plain"}],"1":[{"text":"Italic","italic":true,"color":[0,0,255]}]}]}"#;
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 40.0, 300.0, 14.0),
+                        kind: BlockKind::Text("Sheet: Rich".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 40.0, 300.0, 12.0),
+                            baseline: 50.0,
+                            glyphs: Vec::new(),
+                            text: "Sheet: Rich".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 30.0),
+                        kind: BlockKind::Table {
+                            rows: 1,
+                            columns: 2,
+                            row_spans: vec![1, 1],
+                            column_widths: vec![100.0, 100.0],
+                        },
+                        lines: Vec::new(),
+                        reading_order: 1,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 12.0),
+                        kind: BlockKind::Text("Bold Plain\tItalic".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 72.0, 200.0, 12.0),
+                            baseline: 82.0,
+                            glyphs: Vec::new(),
+                            text: "Bold Plain\tItalic".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 2,
+                    },
+                ],
+                reading_order: vec![0, 1, 2],
+            }],
+            resources: Vec::new(),
+            annotations: vec![
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: style_json.to_owned(),
+                    alt: Some("xlsx-cell-styles:Rich".to_owned()),
+                    block: Some(1),
+                    resource: None,
+                },
+                Annotation {
+                    page: 0,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: rich_json.to_owned(),
+                    alt: Some("xlsx-rich-text:Rich".to_owned()),
+                    block: Some(1),
+                    resource: None,
+                },
+            ],
+            source_format: pagella_ir::source::SourceFormat::Xlsx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let bytes = ir_to_pdf(&document).expect("write rich styled pdf");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(text.contains("2 Tr"), "rich bold run missing: {text}");
+        assert!(
+            text.contains("1.000 0.000 0.000 rg"),
+            "rich red run or left border missing: {text}"
+        );
+        assert!(
+            text.contains("0.000 1.000 0.000 rg"),
+            "green right border missing: {text}"
+        );
+        assert!(
+            text.contains("0.000 0.000 1.000 rg"),
+            "blue top border or run missing: {text}"
+        );
+        assert!(
+            text.contains("100.000 30.000 re f"),
+            "custom row height 30 missing: {text}"
+        );
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse pdf");
+        let pages = parsed.pages().expect("pages");
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&parsed, &pages[0], 0)
+                .expect("extract text");
+        let joined: String = extracted
+            .spans
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        for needle in ["Bold", "Plain", "Italic"] {
+            assert!(
+                joined.contains(needle),
+                "rich text missing {needle}: {joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn clamps_merged_rect_to_page_bottom() {
+        let style_json = r#"{"rows":[{"0":{"font_size":12,"fill":[255,255,0]}}],"row_heights":{"0":"500","1":"500"}}"#;
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 40.0),
+                        kind: BlockKind::Table {
+                            rows: 2,
+                            columns: 1,
+                            row_spans: vec![2, 0],
+                            column_widths: vec![451.0],
+                        },
+                        lines: Vec::new(),
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 12.0),
+                        kind: BlockKind::Text("Tall".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 72.0, 200.0, 12.0),
+                            baseline: 82.0,
+                            glyphs: Vec::new(),
+                            text: "Tall".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 1,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 84.0, 200.0, 12.0),
+                        kind: BlockKind::Text(String::new()),
+                        lines: Vec::new(),
+                        reading_order: 2,
+                    },
+                ],
+                reading_order: vec![0, 1, 2],
+            }],
+            resources: Vec::new(),
+            annotations: vec![Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: style_json.to_owned(),
+                alt: Some("xlsx-cell-styles:Tall".to_owned()),
+                block: Some(0),
+                resource: None,
+            }],
+            source_format: pagella_ir::source::SourceFormat::Xlsx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let bytes = ir_to_pdf(&document).expect("write tall merged pdf");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            text.contains("698.000 re f"),
+            "merged rect must be clamped to page content height: {text}"
+        );
+        assert!(
+            !text.contains("1000.000 re f"),
+            "merged rect overflowed page: {text}"
         );
     }
 }

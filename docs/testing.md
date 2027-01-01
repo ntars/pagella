@@ -2,13 +2,13 @@
 
 ## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**66 个 `test result: ok` 块，963 tests，0 失败**（2027-01-01 第 67 轮实测）。
+`cargo test --workspace`：**66 个 `test result: ok` 块，968 tests，0 失败**（2027-01-01 第 68 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
 | pagella-pdf | 214 | lexer/parser/content/filters/images/fonts/geom |
 | pagella-cli | 156 | 集成测试（CLI 全命令） |
-| pagella-write | 136 | PDF 写、签名、PDF/UA、validate |
+| pagella-write | 138 | PDF 写、签名、PDF/UA、validate |
 | pagella-render | 111 | 光栅化、diff、type1/image |
 | pagella-typeset | 72 | clreq/禁则/ruby/gongwen/math/vertical |
 | pagella-understand | 59 | OCR、layout、tensor |
@@ -19,7 +19,7 @@
 | pagella-ir | 16 | IR/golden/source/spec |
 | pagella-gm | 12 | SM3/SM4/SM2/CMS |
 | pagella-oracle | 11 | report/diff/adapters |
-| pagella-xlsx | 33 | 读 + 公式 |
+| pagella-xlsx | 35 | 读 + 公式 |
 | pagella-encoding | 8 | GB18030 全码点表 |
 | pagella-doc | 6 | Word97 |
 | pagella-wps | 4 | UOF/WPS |
@@ -32,7 +32,7 @@
 | pagella-interop | 4 | 交换矩阵 |
 | pagella-cfb | 3 | CFB 容器 |
 | pagella-xls | 2 | BIFF8 |
-| pagella-pptx | 7 | PresentationML |
+| pagella-pptx | 8 | PresentationML |
 
 ## 覆盖率门禁
 

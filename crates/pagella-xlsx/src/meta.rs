@@ -14,12 +14,65 @@ pub(crate) const META_PREFIX: &str = "xlsx-meta:";
 pub(crate) const STYLES_ALT: &str = "xlsx-styles";
 
 #[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct RichRun {
+    pub(crate) text: String,
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) color: Option<[u8; 3]>,
+    pub(crate) font_size: Option<f64>,
+}
+
+impl RichRun {
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let mut object = Map::new();
+        object.insert("text".to_owned(), json!(self.text));
+        if self.bold {
+            object.insert("bold".to_owned(), json!(true));
+        }
+        if self.italic {
+            object.insert("italic".to_owned(), json!(true));
+        }
+        if let Some([red, green, blue]) = self.color {
+            object.insert("color".to_owned(), json!([red, green, blue]));
+        }
+        if let Some(size) = self.font_size {
+            object.insert("font_size".to_owned(), json!(size));
+        }
+        Value::Object(object)
+    }
+
+    pub(crate) fn from_json(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let text = object.get("text")?.as_str()?.to_owned();
+        let color = object.get("color").and_then(|value| {
+            let array = value.as_array()?;
+            Some([
+                u8::try_from(array.first()?.as_u64()?).ok()?,
+                u8::try_from(array.get(1)?.as_u64()?).ok()?,
+                u8::try_from(array.get(2)?.as_u64()?).ok()?,
+            ])
+        });
+        Some(Self {
+            text,
+            bold: object.get("bold").and_then(Value::as_bool).unwrap_or(false),
+            italic: object
+                .get("italic")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            color,
+            font_size: object.get("font_size").and_then(Value::as_f64),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct CellMeta {
     pub(crate) formula: Option<String>,
     pub(crate) array: Option<String>,
     pub(crate) raw: Option<String>,
     pub(crate) format: Option<String>,
     pub(crate) style_id: Option<usize>,
+    pub(crate) rich: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -93,6 +146,9 @@ impl SheetMeta {
                 if let Some(style_id) = cell.style_id {
                     object.insert("style_id".to_owned(), json!(style_id));
                 }
+                if let Some(rich) = &cell.rich {
+                    object.insert("rich".to_owned(), rich.clone());
+                }
                 if !object.is_empty() {
                     map.insert(crate::cell_reference(*row, *col), Value::Object(object));
                 }
@@ -158,6 +214,9 @@ impl SheetMeta {
                 }
                 if let Some(style_id) = cell_object.get("style_id").and_then(Value::as_u64) {
                     cell.style_id = Some(style_id as usize);
+                }
+                if let Some(rich) = cell_object.get("rich") {
+                    cell.rich = Some(rich.clone());
                 }
                 meta.cells.insert((row, col), cell);
             }
