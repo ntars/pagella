@@ -5917,3 +5917,119 @@ fn convert_docx_seq_date_if_fields_round_trip() {
     assert!(!plain.contains("{{FLD:"), "field token leaked: {plain}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-visual-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("styled.xlsx");
+    let xlsx = zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Styled" sheetId="1"/></sheets></workbook>"#.as_slice(),
+        ),
+        (
+            "xl/theme/theme1.xml",
+            br#"<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme></a:themeElements></a:theme>"#.as_slice(),
+        ),
+        (
+            "xl/styles.xml",
+            br##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><i/><sz val="14"/><color rgb="FFFF0000"/><name val="Arial"/></font><font><sz val="12"/><color theme="4"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF000000"/></left><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1"/></cellXfs></styleSheet>"##.as_slice(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Theme</t></is></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c></row></sheetData><drawing r:id="rIdDraw1"/></worksheet>"#.as_slice(),
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#.as_slice(),
+        ),
+        (
+            "xl/drawings/drawing1.xml",
+            br#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="914400"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rIdChart1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#.as_slice(),
+        ),
+        (
+            "xl/drawings/_rels/drawing1.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdChart1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#.as_slice(),
+        ),
+        (
+            "xl/charts/chart1.xml",
+            br#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/></c:ser><c:ser><c:idx val="1"/></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.as_slice(),
+        ),
+        (
+            "xl/pivotTables/pivotTable1.xml",
+            br#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="PivotTable1"/>"#.as_slice(),
+        ),
+        ("xl/vbaProject.bin", b"vba-bytes".as_slice()),
+    ]);
+    std::fs::write(&input, xlsx).expect("write input");
+    let pdf = dir.join("styled.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf_bytes = std::fs::read(&pdf).expect("read pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    assert!(pdf_text.contains("2 Tr"), "bold render mode missing in PDF");
+    assert!(
+        pdf_text.contains("1.000 0.000 0.000 rg"),
+        "red text color missing in PDF"
+    );
+    assert!(
+        pdf_text.contains("1.000 1.000 0.000 rg"),
+        "yellow cell fill missing in PDF"
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    for needle in ["Chart:Sales(bar,2series)", "Styled", "Theme", "Plain"] {
+        assert!(plain.contains(needle), "PDF text missing {needle}: {plain}");
+    }
+    let pptx = dir.join("styled.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let mut slide = String::new();
+    archive
+        .by_name("ppt/slides/slide1.xml")
+        .expect("slide1")
+        .read_to_string(&mut slide)
+        .expect("read slide");
+    for needle in [
+        "Chart: Sales (bar, 2 series)",
+        "b=\"1\"",
+        "i=\"1\"",
+        "val=\"FF0000\"",
+        "val=\"FFFF00\"",
+        "val=\"4472C4\"",
+        "algn=\"ctr\"",
+        "<a:t>Styled</a:t>",
+        "<a:t>Theme</a:t>",
+    ] {
+        assert!(slide.contains(needle), "PPTX missing {needle}: {slide}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

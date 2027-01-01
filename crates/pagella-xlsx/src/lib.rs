@@ -472,23 +472,6 @@ fn parse_relationships(xml: &str, base_dir: &str) -> HashMap<String, String> {
     relationships
 }
 
-fn styles_have_visual_styles(xml: &str) -> bool {
-    let Ok(document) = Document::parse(xml) else {
-        return false;
-    };
-    document.descendants().any(|node| {
-        if !node.is_element() {
-            return false;
-        }
-        match node.tag_name().name() {
-            "b" | "i" | "color" | "fgColor" | "alignment" => true,
-            "left" | "right" | "top" | "bottom" => node.attribute("style").is_some(),
-            "border" => node.children().any(|child| child.is_element()),
-            _ => false,
-        }
-    })
-}
-
 fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     node.children()
         .find(|child| child.is_element() && child.tag_name().name() == name)
@@ -568,6 +551,51 @@ fn anchor_bbox(
     ))
 }
 
+fn chart_placeholder_text(chart_xml: &str) -> Option<String> {
+    let document = Document::parse(chart_xml).ok()?;
+    let title = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "title")
+        .map(|title| {
+            title
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                .filter_map(|node| node.text())
+                .collect::<String>()
+        })
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    let kind = document.descendants().find_map(|node| {
+        if !node.is_element() {
+            return None;
+        }
+        let kind = match node.tag_name().name() {
+            "barChart" | "bar3DChart" => "bar",
+            "lineChart" | "line3DChart" => "line",
+            "pieChart" | "pie3DChart" => "pie",
+            "doughnutChart" => "doughnut",
+            "scatterChart" => "scatter",
+            "areaChart" | "area3DChart" => "area",
+            "radarChart" => "radar",
+            "stockChart" => "stock",
+            "surfaceChart" | "surface3DChart" => "surface",
+            "bubbleChart" => "bubble",
+            _ => return None,
+        };
+        Some(kind)
+    });
+    let series = document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "ser")
+        .count();
+    let kind = kind.unwrap_or("chart");
+    let text = match title {
+        Some(title) => format!("Chart: {title} ({kind}, {series} series)"),
+        None => format!("Chart ({kind}, {series} series)"),
+    };
+    Some(text)
+}
+
 #[expect(clippy::too_many_arguments)]
 fn parse_drawing_images(
     drawing_path: &str,
@@ -591,11 +619,43 @@ fn parse_drawing_images(
             .descendants()
             .any(|node| node.is_element() && node.tag_name().name() == "chart")
         {
-            losses.record(
-                "xlsx_chart_omitted",
-                Some(drawing_path.to_owned()),
-                "XLSX chart is not converted to IR yet",
-            );
+            let chart_path = anchor
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "chart")
+                .and_then(|node| attr_value(node, "id"))
+                .and_then(|rid| drawing_rels.get(&rid).cloned());
+            let placeholder = chart_path.as_deref().and_then(|path| {
+                let mut xml = String::new();
+                archive.by_name(path).ok()?.read_to_string(&mut xml).ok()?;
+                chart_placeholder_text(&xml)
+            });
+            if let Some(text) = placeholder {
+                let bbox = anchor_bbox(anchor, col_widths, row_heights)
+                    .unwrap_or_else(|| Rect::new(0.0, 0.0, 240.0, 160.0));
+                blocks.push(Block {
+                    bbox,
+                    kind: BlockKind::Text(text.clone()),
+                    lines: vec![Line {
+                        bbox,
+                        baseline: bbox.y + 12.0,
+                        glyphs: Vec::new(),
+                        text,
+                        style: Style::default(),
+                    }],
+                    reading_order: 0,
+                });
+                losses.record(
+                    "xlsx_chart_placeholder",
+                    chart_path,
+                    "XLSX chart is rendered as a text placeholder",
+                );
+            } else {
+                losses.record(
+                    "xlsx_chart_omitted",
+                    Some(drawing_path.to_owned()),
+                    "XLSX chart is not converted to IR yet",
+                );
+            }
             continue;
         }
         let Some(picture) = anchor
@@ -675,13 +735,16 @@ pub fn xlsx_to_ir_with_images(
     let mut resources: Vec<ResourceRef> = Vec::new();
     let mut processed_drawings: HashSet<String> = HashSet::new();
     let preserved_styles_xml = read_part(&mut archive, "xl/styles.xml").ok();
-    if let Some(styles_xml) = &preserved_styles_xml
-        && styles_have_visual_styles(styles_xml)
-    {
+    let theme_xml = read_part(&mut archive, "xl/theme/theme1.xml").ok();
+    let style_table = preserved_styles_xml
+        .as_deref()
+        .map(|styles_xml| style::load(styles_xml, theme_xml.as_deref()))
+        .unwrap_or_default();
+    if style_table.unrendered_features {
         losses.record(
             "xlsx_style_omitted",
             Some("xl/styles.xml"),
-            "XLSX visual cell styles (font/fill/border/alignment) are preserved for XLSX output but not rendered in flow formats",
+            "XLSX style details (wrap text, vertical alignment, dxfs/conditional formats, gradients) are not rendered in flow formats",
         );
     }
     let workbook_xml = read_part(&mut archive, "xl/workbook.xml")?;
@@ -1083,8 +1146,8 @@ pub fn xlsx_to_ir_with_images(
                     .filter(|value| !value.is_empty());
             }
         }
-        for (pos, style_id) in cell_style_ids {
-            meta_cells.entry(pos).or_default().style_id = Some(style_id);
+        for (pos, style_id) in &cell_style_ids {
+            meta_cells.entry(*pos).or_default().style_id = Some(*style_id);
         }
 
         // Parse merged cells into CEF-style ranges and a per-cell span grid
@@ -1229,6 +1292,7 @@ pub fn xlsx_to_ir_with_images(
                     chunk_spans.push(cell_spans.get(origin * max_col + c).copied().unwrap_or(1));
                 }
             }
+            let table_block_index = reading_order;
             blocks.push(Block {
                 bbox: Rect::new(
                     72.0,
@@ -1246,6 +1310,42 @@ pub fn xlsx_to_ir_with_images(
                 reading_order,
             });
             reading_order += 1;
+            let mut style_rows: Vec<serde_json::Value> = Vec::with_capacity(chunk_rows.len());
+            let mut has_cell_styles = false;
+            for origin in row_origins
+                .get(start..end.min(row_origins.len()))
+                .unwrap_or(&[])
+            {
+                let origin = *origin;
+                let mut row_styles = serde_json::Map::new();
+                for column in 0..columns {
+                    let original_column = col_start + column;
+                    let style_id = cell_style_ids.get(&(origin, original_column));
+                    let resolved = style_id.and_then(|id| style_table.styles.get(*id));
+                    if let Some(resolved) = resolved
+                        && resolved.is_visual()
+                    {
+                        row_styles.insert(column.to_string(), resolved.to_json());
+                    }
+                }
+                if row_styles.is_empty() {
+                    style_rows.push(serde_json::Value::Null);
+                } else {
+                    has_cell_styles = true;
+                    style_rows.push(serde_json::Value::Object(row_styles));
+                }
+            }
+            if has_cell_styles {
+                annotations.push(Annotation {
+                    page: first_page_index + chunk_index,
+                    kind: AnnotationKind::Other,
+                    rect: Rect::default(),
+                    contents: serde_json::json!({"rows": style_rows}).to_string(),
+                    alt: Some(format!("xlsx-cell-styles:{sheet_name}")),
+                    block: Some(table_block_index),
+                    resource: None,
+                });
+            }
             for row in chunk_rows {
                 let row_text = row.join("\t");
                 blocks.push(Block {
@@ -1327,6 +1427,25 @@ pub fn xlsx_to_ir_with_images(
                 "XLSX drawing is not referenced by a worksheet or uses an unsupported anchor",
             );
         }
+        if name.starts_with("xl/pivotTables/") && name.ends_with(".xml") {
+            losses.record(
+                "xlsx_pivot_omitted",
+                Some(name.clone()),
+                "XLSX pivot table is not converted to IR yet",
+            );
+        } else if name == "xl/vbaProject.bin" {
+            losses.record(
+                "xlsx_vba_omitted",
+                Some(name.clone()),
+                "XLSX VBA macros are not converted to IR",
+            );
+        } else if name.starts_with("xl/chartsheets/") && name.ends_with(".xml") {
+            losses.record(
+                "xlsx_chart_omitted",
+                Some(name.clone()),
+                "XLSX chart sheet is not converted to IR yet",
+            );
+        }
     }
     let has_drawings = archive_names
         .iter()
@@ -1356,6 +1475,7 @@ pub fn xlsx_to_ir_with_images(
 
 pub mod formula;
 mod meta;
+mod style;
 pub mod write;
 
 #[cfg(test)]
@@ -2035,6 +2155,133 @@ mod visual_style_tests {
                 .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    pub(crate) fn chart_pivot_style_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Styled" sheetId="1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/theme/theme1.xml",
+                    r#"<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme></a:themeElements></a:theme>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    r##"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><i/><sz val="14"/><color rgb="FFFF0000"/><name val="Arial"/></font><font><sz val="12"/><color theme="4"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF000000"/></left><right style="thin"/><top style="thin"/><bottom style="thin"/></border></borders><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="0" applyFont="1"/></cellXfs></styleSheet>"##,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Theme</t></is></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c></row></sheetData><drawing r:id="rIdDraw1"/></worksheet>"#,
+                ),
+                (
+                    "xl/worksheets/_rels/sheet1.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/drawings/drawing1.xml",
+                    r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="914400"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rIdChart1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#,
+                ),
+                (
+                    "xl/drawings/_rels/drawing1.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdChart1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/charts/chart1.xml",
+                    r#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/></c:ser><c:ser><c:idx val="1"/></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+                ),
+                (
+                    "xl/pivotTables/pivotTable1.xml",
+                    r#"<?xml version="1.0"?><pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="PivotTable1"/>"#,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+            zip.start_file("xl/vbaProject.bin", options).unwrap();
+            zip.write_all(b"vba-bytes").unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn resolves_visual_styles_theme_colors_charts_pivot_and_vba() {
+        let source = chart_pivot_style_xlsx();
+        let ir = xlsx_to_ir(&source).expect("read chart/style xlsx");
+        let has_loss = |kind: &str, path: &str| {
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == kind && loss.path.as_deref() == Some(path))
+        };
+        assert!(
+            has_loss("xlsx_chart_placeholder", "xl/charts/chart1.xml"),
+            "chart placeholder loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            !ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_chart_omitted"),
+            "chart must not be plain omitted: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_pivot_omitted", "xl/pivotTables/pivotTable1.xml"),
+            "pivot loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_vba_omitted", "xl/vbaProject.bin"),
+            "vba loss: {:?}",
+            ir.losses.records
+        );
+        let text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(
+            text.contains("Chart: Sales (bar, 2 series)"),
+            "chart placeholder: {text}"
+        );
+        let styles = ir
+            .annotations
+            .iter()
+            .find(|annotation| annotation.alt.as_deref() == Some("xlsx-cell-styles:Styled"))
+            .expect("cell styles annotation");
+        assert_eq!(
+            styles.block,
+            Some(1),
+            "cell styles must point at table block"
+        );
+        for needle in [
+            "\"bold\":true",
+            "\"italic\":true",
+            "\"color\":[255,0,0]",
+            "\"fill\":[255,255,0]",
+            "\"border\":[0,0,0]",
+            "\"align\":\"center\"",
+            "\"color\":[68,114,196]",
+        ] {
+            assert!(
+                styles.contents.contains(needle),
+                "missing {needle}: {}",
+                styles.contents
+            );
+        }
     }
 }
 

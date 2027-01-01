@@ -19,6 +19,19 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX charts, pivot/VBA losses and cross-format visual styles (round 63):
+  chart anchors now resolve `xl/charts/chart*.xml` (title, chart type, series
+  count) and emit a `Chart: <title> (<type>, N series)` text placeholder block
+  with an `xlsx_chart_placeholder` loss instead of dropping the chart;
+  `xl/pivotTables/*.xml` records `xlsx_pivot_omitted`, `xl/vbaProject.bin`
+  records `xlsx_vba_omitted`, and chart sheets record `xlsx_chart_omitted`.
+  The XLSX reader resolves fonts/fills/borders/alignment and theme colors
+  (`xl/theme/theme1.xml`, including tint) into an `xlsx-cell-styles:<sheet>`
+  annotation; the PDF writer renders styled cell grids (fills, borders, text
+  color/font size/alignment, synthetic bold via `2 Tr`, italic shear) and the
+  PPTX writer writes cell fill/borders/run colors/bold/italic/alignment into
+  table cells. `wrapText`/vertical alignment/dxfs/gradients still record
+  `xlsx_style_omitted`.
 - DOCX multi-section layout phase 2 (round 62): `docx_to_ir` now emits
   `w:tbl` tables (including nested tables) and paragraph drawings in body
   order, so each section's tables and images stay on that section's IR page;

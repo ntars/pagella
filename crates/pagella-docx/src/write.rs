@@ -137,19 +137,31 @@ fn table_cell_texts(
     if available.is_empty() {
         return (cells, 0);
     }
-    let tab_rows = available.len() <= rows
+    let tab_rows = if available.len() >= rows
+        && rows > 0
+        && available[..rows]
+            .iter()
+            .all(|text| text.split('\t').count() == columns)
+    {
+        Some(rows)
+    } else if available.len() <= rows
         && available
             .iter()
             .all(|text| text.split('\t').count() == columns)
-        && (available.len() == rows || available.iter().all(|text| text.contains('\t')));
-    if tab_rows {
-        let start = rows - available.len();
-        for (offset, text) in available.iter().enumerate() {
+        && (available.len() == rows || available.iter().all(|text| text.contains('\t')))
+    {
+        Some(available.len())
+    } else {
+        None
+    };
+    if let Some(count) = tab_rows {
+        let start = rows - count;
+        for (offset, text) in available[..count].iter().enumerate() {
             for (column, field) in text.split('\t').enumerate().take(columns) {
                 cells[start + offset][column] = field.to_owned();
             }
         }
-        return (cells, available.len());
+        return (cells, count);
     }
     let mut consumed = 0usize;
     let mut cell_index = 0usize;

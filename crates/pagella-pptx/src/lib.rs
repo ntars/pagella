@@ -170,19 +170,31 @@ fn table_cell_texts(
     if available.is_empty() {
         return (cells, 0);
     }
-    let tab_rows = available.len() <= rows
+    let tab_rows = if available.len() >= rows
+        && rows > 0
+        && available[..rows]
+            .iter()
+            .all(|text| text.split('\t').count() == columns)
+    {
+        Some(rows)
+    } else if available.len() <= rows
         && available
             .iter()
             .all(|text| text.split('\t').count() == columns)
-        && (available.len() == rows || available.iter().all(|text| text.contains('\t')));
-    if tab_rows {
-        let start = rows - available.len();
-        for (offset, text) in available.iter().enumerate() {
+        && (available.len() == rows || available.iter().all(|text| text.contains('\t')))
+    {
+        Some(available.len())
+    } else {
+        None
+    };
+    if let Some(count) = tab_rows {
+        let start = rows - count;
+        for (offset, text) in available[..count].iter().enumerate() {
             for (column, field) in text.split('\t').enumerate().take(columns) {
                 cells[start + offset][column] = field.to_owned();
             }
         }
-        return (cells, available.len());
+        return (cells, count);
     }
     let mut consumed = 0usize;
     let mut cell_index = 0usize;
@@ -203,6 +215,88 @@ fn table_cell_texts(
     (cells, consumed)
 }
 
+#[derive(Debug, Clone, Default)]
+struct CellStyle {
+    bold: bool,
+    italic: bool,
+    color: Option<[u8; 3]>,
+    font_size: Option<f64>,
+    fill: Option<[u8; 3]>,
+    border: Option<[u8; 3]>,
+    align: Option<String>,
+}
+
+type CellStyleRow = Option<HashMap<usize, CellStyle>>;
+
+fn parse_cell_style(value: &serde_json::Value) -> CellStyle {
+    let mut style = CellStyle::default();
+    let Some(object) = value.as_object() else {
+        return style;
+    };
+    style.bold = object
+        .get("bold")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    style.italic = object
+        .get("italic")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let parse_color = |key: &str| -> Option<[u8; 3]> {
+        let array = object.get(key)?.as_array()?;
+        let red = u8::try_from(array.first()?.as_u64()?).ok()?;
+        let green = u8::try_from(array.get(1)?.as_u64()?).ok()?;
+        let blue = u8::try_from(array.get(2)?.as_u64()?).ok()?;
+        Some([red, green, blue])
+    };
+    style.color = parse_color("color");
+    style.fill = parse_color("fill");
+    style.border = parse_color("border");
+    style.font_size = object.get("font_size").and_then(serde_json::Value::as_f64);
+    style.align = object
+        .get("align")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    style
+}
+
+fn xlsx_cell_styles(document: &IrDocument) -> HashMap<(usize, u32), Vec<CellStyleRow>> {
+    let mut map = HashMap::new();
+    for annotation in &document.annotations {
+        if !annotation
+            .alt
+            .as_deref()
+            .is_some_and(|alt| alt.starts_with("xlsx-cell-styles:"))
+        {
+            continue;
+        }
+        let Some(block) = annotation.block else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&annotation.contents) else {
+            continue;
+        };
+        let Some(rows) = value.get("rows").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let mut parsed = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(object) = row.as_object() {
+                let mut cells = HashMap::new();
+                for (column, style) in object {
+                    if let Ok(column) = column.parse::<usize>() {
+                        cells.insert(column, parse_cell_style(style));
+                    }
+                }
+                parsed.push(Some(cells));
+            } else {
+                parsed.push(None);
+            }
+        }
+        map.insert((annotation.page, block), parsed);
+    }
+    map
+}
+
 fn cell_paragraphs(text: &str) -> String {
     if text.is_empty() {
         return "<a:p/>".to_owned();
@@ -217,6 +311,49 @@ fn cell_paragraphs(text: &str) -> String {
     paragraphs
 }
 
+fn cell_paragraphs_styled(text: &str, style: Option<&CellStyle>) -> String {
+    let Some(style) = style else {
+        return cell_paragraphs(text);
+    };
+    if text.is_empty() {
+        return "<a:p/>".to_owned();
+    }
+    let mut rpr_attrs = String::new();
+    if style.bold {
+        rpr_attrs.push_str(" b=\"1\"");
+    }
+    if style.italic {
+        rpr_attrs.push_str(" i=\"1\"");
+    }
+    if let Some(size) = style.font_size
+        && size.is_finite()
+        && size > 0.0
+    {
+        rpr_attrs.push_str(&format!(" sz=\"{}\"", (size * 100.0).round() as i64));
+    }
+    let fill = style
+        .color
+        .map(|[red, green, blue]| {
+            format!(
+                "<a:solidFill><a:srgbClr val=\"{red:02X}{green:02X}{blue:02X}\"/></a:solidFill>"
+            )
+        })
+        .unwrap_or_default();
+    let align = match style.align.as_deref() {
+        Some("center") => " algn=\"ctr\"",
+        Some("right") => " algn=\"r\"",
+        _ => "",
+    };
+    let mut paragraphs = String::new();
+    for line in text.split('\n') {
+        paragraphs.push_str(&format!(
+            "<a:p><a:pPr{align}/><a:r><a:rPr lang=\"zh-CN\"{rpr_attrs} dirty=\"0\">{fill}</a:rPr><a:t>{}</a:t></a:r></a:p>",
+            escape_xml(line)
+        ));
+    }
+    paragraphs
+}
+
 fn table_frame(
     id: usize,
     rows: usize,
@@ -224,6 +361,7 @@ fn table_frame(
     bbox: (f64, f64, f64, f64),
     row_spans: &[usize],
     cells: &[Vec<String>],
+    cell_styles: Option<&[CellStyleRow]>,
 ) -> String {
     let (x, y, width, height) = bbox;
     if rows == 0 || columns == 0 {
@@ -274,6 +412,10 @@ fn table_frame(
             if vmerges[index] {
                 attrs.push_str(" vMerge=\"1\"");
             }
+            let style = cell_styles
+                .and_then(|style_rows| style_rows.get(row))
+                .and_then(|entry| entry.as_ref())
+                .and_then(|cells_style| cells_style.get(&column));
             let text = if hmerges[index] || vmerges[index] {
                 ""
             } else {
@@ -282,9 +424,27 @@ fn table_frame(
                     .and_then(|row_cells| row_cells.get(column))
                     .map_or("", String::as_str)
             };
+            let mut tcpr_content = String::new();
+            if let Some([red, green, blue]) = style.and_then(|style| style.border) {
+                for side in ["lnL", "lnR", "lnT", "lnB"] {
+                    tcpr_content.push_str(&format!(
+                        "<a:{side}><a:solidFill><a:srgbClr val=\"{red:02X}{green:02X}{blue:02X}\"/></a:solidFill></a:{side}>"
+                    ));
+                }
+            }
+            if let Some([red, green, blue]) = style.and_then(|style| style.fill) {
+                tcpr_content.push_str(&format!(
+                    "<a:solidFill><a:srgbClr val=\"{red:02X}{green:02X}{blue:02X}\"/></a:solidFill>"
+                ));
+            }
+            let tcpr = if tcpr_content.is_empty() {
+                format!("<a:tcPr w=\"{cell_width}\"/>")
+            } else {
+                format!("<a:tcPr w=\"{cell_width}\">{tcpr_content}</a:tcPr>")
+            };
             grid.push_str(&format!(
-                "<a:tc{attrs}><a:txBody><a:bodyPr/><a:lstStyle/>{}</a:txBody><a:tcPr w=\"{cell_width}\"/></a:tc>",
-                cell_paragraphs(text)
+                "<a:tc{attrs}><a:txBody><a:bodyPr/><a:lstStyle/>{}</a:txBody>{tcpr}</a:tc>",
+                cell_paragraphs_styled(text, style)
             ));
         }
         grid.push_str("</a:tr>");
@@ -312,6 +472,8 @@ fn slide_xml(
     image_rids: &HashMap<String, String>,
     page_number: usize,
     total_pages: usize,
+    page_index: usize,
+    cell_styles: &HashMap<(usize, u32), Vec<CellStyleRow>>,
 ) -> String {
     let mut shapes = String::new();
     let mut next_id = 2usize;
@@ -368,7 +530,10 @@ fn slide_xml(
             } => {
                 let (cells, consumed) =
                     table_cell_texts(&blocks[index + 1..], *rows, *columns, row_spans);
-                let frame = table_frame(next_id, *rows, *columns, bbox, row_spans, &cells);
+                let styles = cell_styles
+                    .get(&(page_index, index as u32))
+                    .map(Vec::as_slice);
+                let frame = table_frame(next_id, *rows, *columns, bbox, row_spans, &cells, styles);
                 if !frame.is_empty() {
                     shapes.push_str(&frame);
                     next_id += 1;
@@ -529,6 +694,7 @@ pub fn ir_to_pptx_with_images(
             SLIDE_LAYOUT_RELS.as_bytes(),
         )?;
         write_part("ppt/theme/theme1.xml", THEME.as_bytes())?;
+        let cell_styles = xlsx_cell_styles(document);
         for (index, page) in pages.iter().enumerate() {
             let number = index + 1;
             let mut slide_rids: HashMap<String, String> = HashMap::new();
@@ -549,7 +715,15 @@ pub fn ir_to_pptx_with_images(
             }
             write_part(
                 &format!("ppt/slides/slide{number}.xml"),
-                slide_xml(page, &slide_rids, number, pages.len().max(1)).as_bytes(),
+                slide_xml(
+                    page,
+                    &slide_rids,
+                    number,
+                    pages.len().max(1),
+                    index,
+                    &cell_styles,
+                )
+                .as_bytes(),
             )?;
             let mut rels = String::from(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout\" Target=\"../slideLayouts/slideLayout1.xml\"/>",
@@ -574,7 +748,7 @@ pub fn ir_to_pptx_with_images(
             };
             write_part(
                 "ppt/slides/slide1.xml",
-                slide_xml(&empty, &HashMap::new(), 1, 1).as_bytes(),
+                slide_xml(&empty, &HashMap::new(), 1, 1, 0, &HashMap::new()).as_bytes(),
             )?;
             write_part(
                 "ppt/slides/_rels/slide1.xml.rels",
@@ -787,6 +961,40 @@ mod tests {
         let slide = slide1_xml_for(&empty);
         assert!(!slide.contains("R0C0"), "placeholder leaked: {slide}");
         assert!(slide.contains("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>"));
+    }
+
+    #[test]
+    fn renders_xlsx_cell_styles_in_table() {
+        let style_json = r#"{"rows":[{"0":{"bold":true,"italic":true,"color":[255,0,0],"fill":[255,255,0],"border":[0,0,0],"align":"center"},"1":{"color":[68,114,196]}}]}"#;
+        let mut doc = table_only_document(vec!["Styled\tTheme"], vec![1, 1]);
+        doc.pages[0].blocks[0].kind = BlockKind::Table {
+            rows: 1,
+            columns: 2,
+            row_spans: vec![1, 1],
+            column_widths: vec![100.0, 200.0],
+        };
+        doc.annotations.push(pagella_ir::Annotation {
+            page: 0,
+            kind: pagella_ir::AnnotationKind::Other,
+            rect: Rect::default(),
+            contents: style_json.to_owned(),
+            alt: Some("xlsx-cell-styles:Styled".to_owned()),
+            block: Some(0),
+            resource: None,
+        });
+        let slide = slide1_xml_for(&doc);
+        for needle in [
+            "b=\"1\"",
+            "i=\"1\"",
+            "val=\"FF0000\"",
+            "val=\"FFFF00\"",
+            "val=\"4472C4\"",
+            "algn=\"ctr\"",
+            "<a:t>Styled</a:t>",
+            "<a:t>Theme</a:t>",
+        ] {
+            assert!(slide.contains(needle), "missing {needle}: {slide}");
+        }
     }
     #[test]
     fn round_trip_preserves_shape_bbox() {
