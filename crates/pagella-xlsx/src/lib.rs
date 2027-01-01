@@ -8,11 +8,12 @@
 #![forbid(unsafe_code)]
 
 use pagella_ir::{
-    Annotation, AnnotationKind, Block, BlockKind, Document as IrDocument, Line, Page, Rect, Style,
+    Annotation, AnnotationKind, Block, BlockKind, Document as IrDocument, Line, Page, Rect,
+    ResourceKind, ResourceRef, Style,
     source::{ConversionLoss, SourceFormat},
 };
 use roxmltree::Document;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Cursor, Read};
 use zip::ZipArchive;
 
@@ -345,31 +346,264 @@ fn load_style_formats(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<StyleForma
     formats
 }
 
+fn attr_value(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
+    node.attributes()
+        .find(|attribute| attribute.name() == name)
+        .map(|attribute| attribute.value().to_owned())
+}
+
+fn normalize_path(base_dir: &str, target: &str) -> String {
+    if let Some(stripped) = target.strip_prefix('/') {
+        return stripped.to_owned();
+    }
+    let mut parts: Vec<&str> = base_dir
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    for segment in target.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn parse_relationships(xml: &str, base_dir: &str) -> HashMap<String, String> {
+    let mut relationships = HashMap::new();
+    let Ok(document) = Document::parse(xml) else {
+        return relationships;
+    };
+    for relationship in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
+    {
+        let Some(id) = attr_value(relationship, "Id") else {
+            continue;
+        };
+        let Some(target) = attr_value(relationship, "Target") else {
+            continue;
+        };
+        relationships.insert(id, normalize_path(base_dir, &target));
+    }
+    relationships
+}
+
+fn styles_have_visual_styles(xml: &str) -> bool {
+    let Ok(document) = Document::parse(xml) else {
+        return false;
+    };
+    document.descendants().any(|node| {
+        if !node.is_element() {
+            return false;
+        }
+        match node.tag_name().name() {
+            "b" | "i" | "color" | "fgColor" | "alignment" => true,
+            "left" | "right" | "top" | "bottom" => node.attribute("style").is_some(),
+            "border" => node.children().any(|child| child.is_element()),
+            _ => false,
+        }
+    })
+}
+
+fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
+    node.children()
+        .find(|child| child.is_element() && child.tag_name().name() == name)
+        .and_then(|child| child.text())
+        .map(str::to_owned)
+}
+
+fn column_points(col_widths: &BTreeMap<usize, f64>, column: usize) -> f64 {
+    (0..column)
+        .map(|index| {
+            let width = col_widths.get(&index).copied().unwrap_or(8.43);
+            (width * 7.0 + 5.0) * 0.75
+        })
+        .sum()
+}
+
+fn row_points(row_heights: &BTreeMap<usize, String>, row: usize) -> f64 {
+    (0..row)
+        .map(|index| {
+            row_heights
+                .get(&index)
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(15.0)
+        })
+        .sum()
+}
+
+fn anchor_point(
+    anchor: roxmltree::Node<'_, '_>,
+    section_name: &str,
+    col_widths: &BTreeMap<usize, f64>,
+    row_heights: &BTreeMap<usize, String>,
+) -> Option<(f64, f64)> {
+    let section = anchor
+        .children()
+        .find(|node| node.is_element() && node.tag_name().name() == section_name)?;
+    let column = child_text(section, "col")?.trim().parse::<usize>().ok()?;
+    let row = child_text(section, "row")?.trim().parse::<usize>().ok()?;
+    let col_offset = child_text(section, "colOff")
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .unwrap_or(0.0)
+        / 12700.0;
+    let row_offset = child_text(section, "rowOff")
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .unwrap_or(0.0)
+        / 12700.0;
+    Some((
+        column_points(col_widths, column) + col_offset,
+        row_points(row_heights, row) + row_offset,
+    ))
+}
+
+fn anchor_bbox(
+    anchor: roxmltree::Node<'_, '_>,
+    col_widths: &BTreeMap<usize, f64>,
+    row_heights: &BTreeMap<usize, String>,
+) -> Option<Rect> {
+    let from = anchor_point(anchor, "from", col_widths, row_heights)?;
+    if anchor.tag_name().name() == "oneCellAnchor" {
+        let extent = anchor
+            .children()
+            .find(|node| node.is_element() && node.tag_name().name() == "ext")?;
+        let width = attr_value(extent, "cx")?.parse::<f64>().ok()? / 12700.0;
+        let height = attr_value(extent, "cy")?.parse::<f64>().ok()? / 12700.0;
+        if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+            return Some(Rect::new(from.0, from.1, width, height));
+        }
+        return None;
+    }
+    let to = anchor_point(anchor, "to", col_widths, row_heights)?;
+    Some(Rect::new(
+        from.0,
+        from.1,
+        (to.0 - from.0).max(1.0),
+        (to.1 - from.1).max(1.0),
+    ))
+}
+
+#[expect(clippy::too_many_arguments)]
+fn parse_drawing_images(
+    drawing_path: &str,
+    drawing_xml: &str,
+    drawing_rels: &HashMap<String, String>,
+    col_widths: &BTreeMap<usize, f64>,
+    row_heights: &BTreeMap<usize, String>,
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    resources: &mut Vec<ResourceRef>,
+    media_images: &mut HashMap<String, Vec<u8>>,
+    losses: &mut ConversionLoss,
+) -> Vec<Block> {
+    let Ok(document) = Document::parse(drawing_xml) else {
+        return Vec::new();
+    };
+    let mut blocks = Vec::new();
+    for anchor in document.descendants().filter(|node| {
+        node.is_element() && matches!(node.tag_name().name(), "twoCellAnchor" | "oneCellAnchor")
+    }) {
+        if anchor
+            .descendants()
+            .any(|node| node.is_element() && node.tag_name().name() == "chart")
+        {
+            losses.record(
+                "xlsx_chart_omitted",
+                Some(drawing_path.to_owned()),
+                "XLSX chart is not converted to IR yet",
+            );
+            continue;
+        }
+        let Some(picture) = anchor
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "pic")
+        else {
+            continue;
+        };
+        let Some(embed) = picture
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "blip")
+            .and_then(|node| attr_value(node, "embed"))
+        else {
+            continue;
+        };
+        let Some(media_path) = drawing_rels.get(&embed).cloned() else {
+            continue;
+        };
+        let mut data = Vec::new();
+        let Ok(mut entry) = archive.by_name(&media_path) else {
+            continue;
+        };
+        if entry.read_to_end(&mut data).is_err() {
+            continue;
+        }
+        media_images.insert(media_path.clone(), data);
+        let bbox = anchor_bbox(anchor, col_widths, row_heights)
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, 96.0, 60.0));
+        let alt = picture
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "cNvPr")
+            .and_then(|node| {
+                attr_value(node, "descr")
+                    .or_else(|| attr_value(node, "title"))
+                    .filter(|value| !value.is_empty())
+            });
+        let resource = if let Some(existing) = resources
+            .iter()
+            .find(|resource| resource.kind == ResourceKind::Image && resource.name == media_path)
+        {
+            existing.clone()
+        } else {
+            let resource = ResourceRef {
+                kind: ResourceKind::Image,
+                name: media_path,
+            };
+            resources.push(resource.clone());
+            resource
+        };
+        blocks.push(Block {
+            bbox,
+            kind: BlockKind::Image {
+                resource: Some(resource),
+                alt,
+            },
+            lines: Vec::new(),
+            reading_order: 0,
+        });
+    }
+    blocks
+}
+
 /// Read an XLSX workbook into an IR document.
 pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
+    xlsx_to_ir_with_images(bytes).map(|(document, _media)| document)
+}
+
+/// Read an XLSX workbook into an IR document and return embedded media bytes.
+pub fn xlsx_to_ir_with_images(
+    bytes: &[u8],
+) -> Result<(IrDocument, HashMap<String, Vec<u8>>), XlsxError> {
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|error| XlsxError::Zip(error.to_string()))?;
     let archive_names: Vec<String> = archive.file_names().map(str::to_owned).collect();
     let mut losses = ConversionLoss::default();
-    let has_drawings = archive_names
-        .iter()
-        .any(|name| name.starts_with("xl/drawings/"));
-    for name in &archive_names {
-        if name.starts_with("xl/drawings/") && name.ends_with(".xml") {
-            losses.record(
-                "xlsx_drawing_omitted",
-                Some(name.clone()),
-                "XLSX drawing/chart anchors are not converted to IR yet",
-            );
-        } else if !has_drawings && name.starts_with("xl/media/") {
-            losses.record(
-                "xlsx_image_omitted",
-                Some(name.clone()),
-                "XLSX media is not converted to IR yet",
-            );
-        }
-    }
+    let mut media_images: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut resources: Vec<ResourceRef> = Vec::new();
+    let mut processed_drawings: HashSet<String> = HashSet::new();
     let preserved_styles_xml = read_part(&mut archive, "xl/styles.xml").ok();
+    if let Some(styles_xml) = &preserved_styles_xml
+        && styles_have_visual_styles(styles_xml)
+    {
+        losses.record(
+            "xlsx_style_omitted",
+            Some("xl/styles.xml"),
+            "XLSX visual cell styles (font/fill/border/alignment) are preserved for XLSX output but not rendered in flow formats",
+        );
+    }
     let workbook_xml = read_part(&mut archive, "xl/workbook.xml")?;
     let workbook =
         Document::parse(&workbook_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
@@ -473,6 +707,17 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         };
         let sheet_doc =
             Document::parse(&sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
+        let drawing_path = sheet_doc
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "drawing")
+            .and_then(|node| attr_value(node, "id"))
+            .and_then(|rid| {
+                let (dir, file) = sheet_path.rsplit_once('/')?;
+                let rels_path = format!("{dir}/_rels/{file}.rels");
+                let rels_xml = read_part(&mut archive, &rels_path).ok()?;
+                let rels = parse_relationships(&rels_xml, dir);
+                rels.get(&rid).cloned()
+            });
         let conditional_formats: Vec<String> = sheet_doc
             .descendants()
             .filter(|node| node.is_element() && node.tag_name().name() == "conditionalFormatting")
@@ -775,7 +1020,7 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         let sheet_meta = meta::SheetMeta {
             freeze,
             row_breaks: breaks.clone(),
-            row_heights,
+            row_heights: row_heights.clone(),
             cells: meta_cells,
             conditional_formats,
             data_validations,
@@ -909,6 +1154,40 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
                 reading_order: (0..reading_order).collect(),
             });
         }
+        if let Some(drawing_path) = drawing_path {
+            processed_drawings.insert(drawing_path.clone());
+            if let Ok(drawing_xml) = read_part(&mut archive, &drawing_path) {
+                let (base_dir, file_name) = drawing_path
+                    .rsplit_once('/')
+                    .unwrap_or(("xl/drawings", drawing_path.as_str()));
+                let rels_path = format!("{base_dir}/_rels/{file_name}.rels");
+                let drawing_rels = read_part(&mut archive, &rels_path)
+                    .ok()
+                    .map(|xml| parse_relationships(&xml, base_dir))
+                    .unwrap_or_default();
+                let image_blocks = parse_drawing_images(
+                    &drawing_path,
+                    &drawing_xml,
+                    &drawing_rels,
+                    &col_widths,
+                    &row_heights,
+                    &mut archive,
+                    &mut resources,
+                    &mut media_images,
+                    &mut losses,
+                );
+                if !image_blocks.is_empty()
+                    && let Some(page) = pages.last_mut()
+                {
+                    let start = page.blocks.len() as u32;
+                    for (offset, mut block) in image_blocks.into_iter().enumerate() {
+                        block.reading_order = start + offset as u32;
+                        page.blocks.push(block);
+                    }
+                    page.reading_order = (0..page.blocks.len() as u32).collect();
+                }
+            }
+        }
         if sheet_has_meta {
             annotations.push(Annotation {
                 page: first_page_index,
@@ -922,13 +1201,42 @@ pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
         }
     }
 
-    Ok(IrDocument {
-        pages,
-        resources: Vec::new(),
-        annotations,
-        source_format: SourceFormat::Xlsx,
-        losses,
-    })
+    for name in &archive_names {
+        if name.starts_with("xl/drawings/")
+            && name.ends_with(".xml")
+            && !processed_drawings.contains(name)
+        {
+            losses.record(
+                "xlsx_drawing_omitted",
+                Some(name.clone()),
+                "XLSX drawing is not referenced by a worksheet or uses an unsupported anchor",
+            );
+        }
+    }
+    let has_drawings = archive_names
+        .iter()
+        .any(|name| name.starts_with("xl/drawings/"));
+    if !has_drawings {
+        for name in &archive_names {
+            if name.starts_with("xl/media/") {
+                losses.record(
+                    "xlsx_image_omitted",
+                    Some(name.clone()),
+                    "XLSX media is not converted to IR yet",
+                );
+            }
+        }
+    }
+    Ok((
+        IrDocument {
+            pages,
+            resources,
+            annotations,
+            source_format: SourceFormat::Xlsx,
+            losses,
+        },
+        media_images,
+    ))
 }
 
 pub mod formula;
@@ -1412,6 +1720,15 @@ mod visual_style_tests {
             "drawing loss missing: {:?}",
             first.losses.records
         );
+        assert!(
+            first
+                .losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_style_omitted"),
+            "style loss missing: {:?}",
+            first.losses.records
+        );
         let styles = first
             .annotations
             .iter()
@@ -1501,6 +1818,146 @@ mod visual_style_tests {
                 .iter()
                 .map(|annotation| (annotation.alt.clone(), annotation.contents.clone()))
                 .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod drawing_image_tests {
+    use super::*;
+
+    const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    fn xlsx_with_image() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "[Content_Types].xml",
+                    br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>"#.as_slice(),
+                ),
+                (
+                    "_rels/.rels",
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.as_slice(),
+                ),
+                (
+                    "xl/workbook.xml",
+                    br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Images" sheetId="1"/></sheets></workbook>"#.as_slice(),
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.as_slice(),
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="2" width="8.43"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Pic</t></is></c></row></sheetData><drawing r:id="rIdDraw1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></worksheet>"#.as_slice(),
+                ),
+                (
+                    "xl/worksheets/_rels/sheet1.xml.rels",
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#.as_slice(),
+                ),
+                (
+                    "xl/drawings/drawing1.xml",
+                    br#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>127000</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>63500</xdr:rowOff></xdr:from><xdr:ext cx="914400" cy="457200"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1" descr="Tiny"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdImg1"/></xdr:blipFill><xdr:spPr/></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#.as_slice(),
+                ),
+                (
+                    "xl/drawings/_rels/drawing1.xml.rels",
+                    br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#.as_slice(),
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.start_file("xl/media/image1.png", options).unwrap();
+            zip.write_all(TINY_PNG).unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn round_trips_drawing_image_block_and_media() {
+        let source = xlsx_with_image();
+        let ir = xlsx_to_ir(&source).expect("read image xlsx");
+        let image = ir.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Image { .. }))
+            .expect("xlsx drawing image must produce Image block");
+        match &image.kind {
+            BlockKind::Image { resource, alt } => {
+                assert_eq!(
+                    resource.as_ref().map(|resource| resource.name.as_str()),
+                    Some("xl/media/image1.png")
+                );
+                assert_eq!(alt.as_deref(), Some("Tiny"));
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            (image.bbox.x - 10.0).abs() <= 1.0,
+            "bbox x: {:?}",
+            image.bbox
+        );
+        assert!(
+            (image.bbox.y - 5.0).abs() <= 1.0,
+            "bbox y: {:?}",
+            image.bbox
+        );
+        assert!(
+            (image.bbox.width - 72.0).abs() <= 1.0,
+            "bbox w: {:?}",
+            image.bbox
+        );
+        assert!(
+            (image.bbox.height - 36.0).abs() <= 1.0,
+            "bbox h: {:?}",
+            image.bbox
+        );
+        assert!(
+            ir.resources
+                .iter()
+                .any(|resource| resource.name == "xl/media/image1.png"),
+            "resources: {:?}",
+            ir.resources
+        );
+        assert!(
+            !ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_drawing_omitted"),
+            "referenced image drawing should not be reported omitted: {:?}",
+            ir.losses.records
+        );
+        let (ir_with_media, media) =
+            xlsx_to_ir_with_images(&source).expect("read image xlsx with media");
+        assert_eq!(
+            media.get("xl/media/image1.png").map(Vec::as_slice),
+            Some(TINY_PNG)
+        );
+        let written =
+            crate::write::ir_to_xlsx_with_images(&ir_with_media, &media).expect("write image xlsx");
+        let (back, back_media) = xlsx_to_ir_with_images(&written).expect("read back image xlsx");
+        let back_image = back.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockKind::Image { .. }))
+            .expect("image block survives round trip");
+        assert_eq!(back_image.kind, image.kind);
+        assert!((back_image.bbox.x - image.bbox.x).abs() <= 1.0);
+        assert!((back_image.bbox.y - image.bbox.y).abs() <= 1.0);
+        assert!((back_image.bbox.width - image.bbox.width).abs() <= 1.0);
+        assert!((back_image.bbox.height - image.bbox.height).abs() <= 1.0);
+        assert_eq!(
+            back_media.get("xl/media/image1.png").map(Vec::as_slice),
+            Some(TINY_PNG)
         );
     }
 }

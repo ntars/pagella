@@ -11,7 +11,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Write};
 
 use pagella_ir::{Block, BlockKind, Document as IrDocument};
@@ -50,6 +50,14 @@ fn cell_ref(row: usize, col: usize) -> String {
     format!("{}{}", col_name(col), row + 1)
 }
 
+struct SheetImage {
+    alt: Option<String>,
+    bbox: pagella_ir::Rect,
+    data: Vec<u8>,
+    extension: &'static str,
+    content_type: &'static str,
+}
+
 #[derive(Default)]
 struct Sheet {
     name: String,
@@ -57,6 +65,43 @@ struct Sheet {
     widths: Vec<f64>,
     merges: Vec<(usize, usize, usize, usize)>,
     meta: SheetMeta,
+    images: Vec<SheetImage>,
+}
+
+fn image_kind(name: &str, data: &[u8]) -> (&'static str, &'static str) {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ("png", "image/png")
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        ("jpeg", "image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        ("gif", "image/gif")
+    } else if data.starts_with(b"BM") {
+        ("bmp", "image/bmp")
+    } else {
+        let extension = name
+            .rsplit('.')
+            .next()
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "png" => ("png", "image/png"),
+            "jpg" | "jpeg" => ("jpeg", "image/jpeg"),
+            "gif" => ("gif", "image/gif"),
+            "bmp" => ("bmp", "image/bmp"),
+            _ => ("bin", "application/octet-stream"),
+        }
+    }
+}
+
+fn one_cell_anchor_xml(image: &SheetImage, rid: &str, id: usize) -> String {
+    let x = (image.bbox.x * 12_700.0).round() as i64;
+    let y = (image.bbox.y * 12_700.0).round() as i64;
+    let cx = (image.bbox.width.max(1.0) * 12_700.0).round() as i64;
+    let cy = (image.bbox.height.max(1.0) * 12_700.0).round() as i64;
+    let alt = escape_xml(image.alt.as_deref().unwrap_or(""));
+    format!(
+        "<xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>{x}</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>{y}</xdr:rowOff></xdr:from><xdr:ext cx=\"{cx}\" cy=\"{cy}\"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {id}\" descr=\"{alt}\"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>"
+    )
 }
 
 fn sheet_title_parts(text: &str) -> Option<(String, bool)> {
@@ -150,7 +195,7 @@ fn styles_xml(format_codes: &[String]) -> String {
 
 fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
     let mut out = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
     );
     if let Some(freeze) = &sheet.meta.freeze {
         out.push_str("<sheetViews><sheetView workbookViewId=\"0\"><pane");
@@ -293,6 +338,9 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
         }
         out.push_str("</rowBreaks>");
     }
+    if !sheet.images.is_empty() {
+        out.push_str("<drawing r:id=\"rIdDraw1\"/>");
+    }
     out.push_str("</worksheet>");
     out
 }
@@ -307,8 +355,11 @@ fn metadata_for(document: &IrDocument, sheet_name: &str) -> SheetMeta {
         .unwrap_or_default()
 }
 
-/// Writes an IR document as a minimal XLSX package.
-pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
+/// Writes an IR document as a minimal XLSX package with embedded images.
+pub fn ir_to_xlsx_with_images(
+    document: &IrDocument,
+    images: &HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, XlsxError> {
     let mut sheets: Vec<Sheet> = Vec::new();
     for (page_index, page) in document.pages.iter().enumerate() {
         let blocks = &page.blocks;
@@ -403,7 +454,23 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
                     }
                     index += 1 + consumed;
                 }
-                BlockKind::Image { .. } | BlockKind::Unknown => {
+                BlockKind::Image { resource, alt } => {
+                    if let Some(resource) = resource
+                        && let Some(data) = images.get(&resource.name)
+                        && let Some(sheet) = current.and_then(|sheet| sheets.get_mut(sheet))
+                    {
+                        let (extension, content_type) = image_kind(&resource.name, data);
+                        sheet.images.push(SheetImage {
+                            alt: alt.clone(),
+                            bbox: block.bbox,
+                            data: data.clone(),
+                            extension,
+                            content_type,
+                        });
+                    }
+                    index += 1;
+                }
+                BlockKind::Unknown => {
                     index += 1;
                 }
             }
@@ -424,6 +491,25 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
         content_types.push_str(&format!(
             "<Override PartName=\"/xl/worksheets/sheet{index}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"
         ));
+    }
+    let mut image_extensions = BTreeSet::new();
+    for sheet in &sheets {
+        for image in &sheet.images {
+            image_extensions.insert((image.extension, image.content_type));
+        }
+    }
+    for (extension, content_type) in image_extensions {
+        content_types.push_str(&format!(
+            "<Default Extension=\"{extension}\" ContentType=\"{content_type}\"/>"
+        ));
+    }
+    for (index, sheet) in sheets.iter().enumerate() {
+        if !sheet.images.is_empty() {
+            content_types.push_str(&format!(
+                "<Override PartName=\"/xl/drawings/drawing{}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>",
+                index + 1
+            ));
+        }
     }
     content_types.push_str("</Types>");
     let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
@@ -496,10 +582,55 @@ pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
                 worksheet_xml(sheet, &style_map).as_bytes(),
             )?;
         }
+        let mut media_counter = 1usize;
+        for (index, sheet) in sheets.iter().enumerate() {
+            if sheet.images.is_empty() {
+                continue;
+            }
+            let mut anchors = String::new();
+            let mut drawing_rels = String::new();
+            for (image_index, image) in sheet.images.iter().enumerate() {
+                let media_name = format!("image{media_counter}.{}", image.extension);
+                media_counter += 1;
+                let rid = format!("rIdImg{}", image_index + 1);
+                drawing_rels.push_str(&format!(
+                    "<Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/{media_name}\"/>"
+                ));
+                anchors.push_str(&one_cell_anchor_xml(image, &rid, image_index + 1));
+                write_part(&format!("xl/media/{media_name}"), &image.data)?;
+            }
+            let drawing_xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">{anchors}</xdr:wsDr>"
+            );
+            write_part(
+                &format!("xl/drawings/drawing{}.xml", index + 1),
+                drawing_xml.as_bytes(),
+            )?;
+            let drawing_rels_xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{drawing_rels}</Relationships>"
+            );
+            write_part(
+                &format!("xl/drawings/_rels/drawing{}.xml.rels", index + 1),
+                drawing_rels_xml.as_bytes(),
+            )?;
+            let sheet_rels_xml = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rIdDraw1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing\" Target=\"../drawings/drawing{}.xml\"/></Relationships>",
+                index + 1
+            );
+            write_part(
+                &format!("xl/worksheets/_rels/sheet{}.xml.rels", index + 1),
+                sheet_rels_xml.as_bytes(),
+            )?;
+        }
         zip.finish()
             .map_err(|error| XlsxError::Write(error.to_string()))?;
     }
     Ok(cursor.into_inner())
+}
+
+/// Writes an IR document as a minimal XLSX package.
+pub fn ir_to_xlsx(document: &IrDocument) -> Result<Vec<u8>, XlsxError> {
+    ir_to_xlsx_with_images(document, &HashMap::new())
 }
 
 #[cfg(test)]

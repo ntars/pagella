@@ -5303,3 +5303,140 @@ fn convert_xlsx_round_trip_preserves_visual_styles_and_validation() {
     assert!(sheet.contains(r#"<dataValidations count="1">"#), "{sheet}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_xlsx_with_image_to_xlsx_pdf_and_pptx() {
+    use std::io::Read;
+    const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-image-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("in.xlsx");
+    let mut buf = Vec::new();
+    {
+        use std::io::Write as _;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, data) in [
+            (
+                "[Content_Types].xml",
+                br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>"#.as_slice(),
+            ),
+            (
+                "_rels/.rels",
+                br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.as_slice(),
+            ),
+            (
+                "xl/workbook.xml",
+                br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Images" sheetId="1"/></sheets></workbook>"#.as_slice(),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#.as_slice(),
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Pic</t></is></c></row></sheetData><drawing r:id="rIdDraw1" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/></worksheet>"#.as_slice(),
+            ),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDraw1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#.as_slice(),
+            ),
+            (
+                "xl/drawings/drawing1.xml",
+                br#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="914400" cy="457200"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1" descr="Tiny"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdImg1"/></xdr:blipFill><xdr:spPr/></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#.as_slice(),
+            ),
+            (
+                "xl/drawings/_rels/drawing1.xml.rels",
+                br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>"#.as_slice(),
+            ),
+        ] {
+            zip.start_file(name, options).expect("part");
+            zip.write_all(data).expect("write part");
+        }
+        zip.start_file("xl/media/image1.png", options)
+            .expect("media");
+        zip.write_all(TINY_PNG).expect("write media");
+    }
+    std::fs::write(&input, buf).expect("write input");
+    let out_xlsx = dir.join("out.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_xlsx.to_str().expect("xlsx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_xlsx).expect("read out xlsx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open xlsx");
+    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    assert!(
+        names.iter().any(|name| name == "xl/media/image1.png"),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "xl/drawings/drawing1.xml"),
+        "{names:?}"
+    );
+    let mut sheet = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .expect("sheet1")
+        .read_to_string(&mut sheet)
+        .expect("read sheet");
+    assert!(sheet.contains("<drawing r:id=\"rIdDraw1\"/>"), "{sheet}");
+    let out_pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf = std::fs::read(&out_pdf).expect("read pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf);
+    assert!(
+        pdf_text.contains("/Subtype /Image"),
+        "xlsx->pdf missing image"
+    );
+    let out_pptx = dir.join("out.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pptx_bytes = std::fs::read(&out_pptx).expect("read pptx");
+    let mut pptx = zip::ZipArchive::new(std::io::Cursor::new(pptx_bytes)).expect("open pptx");
+    let mut slide = String::new();
+    pptx.by_name("ppt/slides/slide1.xml")
+        .expect("slide1")
+        .read_to_string(&mut slide)
+        .expect("read slide");
+    assert!(
+        slide.contains("<p:pic>"),
+        "xlsx->pptx missing picture: {slide}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

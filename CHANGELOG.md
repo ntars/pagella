@@ -55,6 +55,15 @@ Version rules for this repository:
 
 ### Fixed
 
+- XLSX drawing images and style-loss reporting: XLSX reading now resolves
+  worksheet drawing relationships, parses `oneCellAnchor`/`twoCellAnchor`
+  pictures and media bytes, emits IR `Image` blocks with `xl/media/*`
+  resources, and `xlsx_to_ir_with_images` returns the media map for CLI
+  conversion to PDF/PPTX/XLSX; `ir_to_xlsx_with_images` writes drawings,
+  sheet/drawing relationships and media back. Unreferenced drawings and charts
+  record explicit `xlsx_drawing_omitted`/`xlsx_chart_omitted` losses, and
+  visual cell styles that cannot be rendered in flow formats record
+  `xlsx_style_omitted` (while XLSX output preserves them via `xlsx-styles`).
 - XLSX visual styles, conditional formatting, data validation and drawing
   losses: XLSX reading now preserves raw `xl/styles.xml` in an `xlsx-styles`
   annotation plus per-cell `style_id`, and keeps raw `conditionalFormatting`,

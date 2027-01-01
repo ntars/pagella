@@ -3044,9 +3044,9 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
             (ir, package.images)
         }
         "xlsx" => {
-            let ir = pagella_xlsx::xlsx_to_ir(&bytes)
+            let (ir, images) = pagella_xlsx::xlsx_to_ir_with_images(&bytes)
                 .map_err(|error| CliError::Runtime(format!("XLSX conversion failed: {error}")))?;
-            (ir, std::collections::HashMap::new())
+            (ir, images)
         }
         "pptx" => {
             let ir = pagella_pptx::pptx_to_ir(&bytes)
@@ -3130,7 +3130,7 @@ fn run_convert(args: &[String]) -> Result<u8, CliError> {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("xlsx"))
     {
-        let xlsx = pagella_xlsx::write::ir_to_xlsx(&ir)
+        let xlsx = pagella_xlsx::write::ir_to_xlsx_with_images(&ir, &images)
             .map_err(|error| CliError::Runtime(format!("XLSX writing failed: {error}")))?;
         fs::write(&output, xlsx)
             .map_err(|error| CliError::Runtime(format!("cannot write `{output}`: {error}")))?;
