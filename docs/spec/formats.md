@@ -27,33 +27,33 @@ Pagella 各格式读/写/渲染/结构提取/逆向能力矩阵。`pagella conve
 - 所有格式读入器/写出器全部自研（MIT、纯 Rust），无外部运行时依赖。
 - CAJ 写出、厂商 CAJ/CEB/CEBX/SEP 全量解析（当前支持自研 CAJ1/CEB1/CEBX/SEP1 与 UOF/WPS 最小包）与 CFF 大字符集子集化为后续交付物；`convert --list` 与上表一致。
 
-## XLSX 公式支持（MB-02 / 第 49 轮，第 61 轮、第 64 轮扩展）
+## XLSX 公式支持（MB-02 / 第 49 轮，第 61 轮、第 64 轮、第 66 轮扩展）
 
 `crates/pagella-xlsx/src/formula.rs` 支持（数值/文本/布尔与错误值结果）：
 
-- 字面量与引用：数字（含科学计数法 `1E3`、`1.5E-2`）、字符串字面量（`"a""b"` 转义）、布尔 `TRUE`/`FALSE`、数组常量 `{1,2,3}`/`{1,2;3,4}`（逗号分列、分号分行）、单元格与区域引用 `A1`、`A1:B3`、绝对/混合引用 `$A$1`、`A$1`、`$A1`；跨表引用 `Sheet2!A1`、`'Sheet name'!A1` 及跨表区域 `Sheet2!A1:A3`（多 sheet 工作簿按 sheet 名建立原始值/公式表，跨表递归求值并检测跨表循环引用；缺失工作表返回 `#REF!`）；3D 多表区域 `Sheet1:Sheet3!A1`、`Sheet1:Sheet3!A1:B1` 与 `'Sheet1:Sheet3'!A1` 按工作簿 sheet 顺序展开（标量 3D 引用返回 `#VALUE!`）；外部工作簿引用 `[Book1.xlsx]Sheet1!A1` 求值为 `#REF!` 并记录 `xlsx_external_reference_omitted` loss；
+- 字面量与引用：数字（含科学计数法 `1E3`、`1.5E-2`）、字符串字面量（`"a""b"` 转义）、布尔 `TRUE`/`FALSE`、数组常量 `{1,2,3}`/`{1,2;3,4}`（逗号分列、分号分行）、单元格与区域引用 `A1`、`A1:B3`、绝对/混合引用 `$A$1`、`A$1`、`$A1`；跨表引用 `Sheet2!A1`、`'Sheet name'!A1` 及跨表区域 `Sheet2!A1:A3`（多 sheet 工作簿按 sheet 名建立原始值/公式表，跨表递归求值并检测跨表循环引用；缺失工作表返回 `#REF!`）；3D 多表区域 `Sheet1:Sheet3!A1`、`Sheet1:Sheet3!A1:B1` 与 `'Sheet1:Sheet3'!A1` 按工作簿 sheet 顺序展开（标量 3D 引用返回 `#VALUE!`）；外部工作簿引用 `[Book1.xlsx]Sheet1!A1` 与区域 `[Book1.xlsx]Sheet1!A1:A3` 优先使用 `xl/externalLinks/*` 缓存值（记 `xlsx_external_reference_cached` loss），缓存缺失时求值为 `#REF!` 并记 `xlsx_external_reference_omitted` loss；整列/整行引用 `A:A`、`A:B`、`1:1`、`1:3` 以已用单元格范围展开（空单元格按空白补入）；
 - 运算：`+ - * / ^`、比较 `= <> < > <= >=`、文本连接 `&`、一元 `+/-`、括号；`1/0` 等除零返回 `#DIV/0!`；
-- 函数（58 个）：`SUM`、`AVERAGE`、`COUNT`、`MAX`、`MIN`、`ROUND`、`IF`、`IFS`、`IFERROR`、`ABS`、`INT`、`MOD`、
+- 函数（66 个）：`SUM`、`AVERAGE`、`COUNT`、`MAX`、`MIN`、`ROUND`、`IF`、`IFS`、`IFERROR`、`ABS`、`INT`、`MOD`、
   `ROUNDUP`、`ROUNDDOWN`、`TRUNC`、`SIGN`、`SQRT`、`POWER`、`EXP`、`LN`、`LOG10`、`PI`、
   `SIN`、`COS`、`TAN`、`DEGREES`、`RADIANS`、`AND`、`OR`、`NOT`、`MEDIAN`、`PRODUCT`、
   `FLOOR`、`CEILING`、`COUNTIF`、`COUNTIFS`、`SUMIF`、`SUMIFS`、`AVERAGEIF`、`AVERAGEIFS`、
   `LARGE`、`SMALL`、`INDEX`、`MATCH`、`VLOOKUP`、`XLOOKUP`、`SUMPRODUCT`、`LEFT`、`RIGHT`、`MID`、`LEN`、
-  `DATE`、`YEAR`、`MONTH`、`DAY`、`TEXT`、`COUNTBLANK`、`COUNTA`；
+  `DATE`、`YEAR`、`MONTH`、`DAY`、`TEXT`、`COUNTBLANK`、`COUNTA`、`TRIM`、`UPPER`、`LOWER`、`CONCAT`、`TEXTJOIN`、`SUBSTITUTE`、`FIND`、`SEARCH`；
 - `SUM`/`AVERAGE`/`COUNT`/`MEDIAN`/`PRODUCT` 同时统计区域与标量参数（如 `=SUM(A1:A3,10)`）；
 - 条件函数支持数值与文本条件及比较符：`COUNTIF(A1:A5,">2")`、`COUNTIF(B1:B3,"apple")`、
   `SUMIF(A1:A5,">3",C1:C5)`、`SUMIFS(C1:C5,A1:A5,">1",A1:A5,"<5")`、`COUNTIFS`、`AVERAGEIFS`；文本条件支持通配符 `*`/`?`（大小写不敏感）与 `~` 转义（如 `COUNTIF(A1:A3,"ap*")`、`"<>ap*"`）；
 - 查找函数：`VLOOKUP(lookup, table, col, FALSE/TRUE)`（精确/升序近似）、`INDEX`、`MATCH(lookup, array, 0|1|-1)`、`XLOOKUP(lookup, lookup_array, return_array, [if_not_found], [match_mode], [search_mode])`（精确/下一个更小/更大与正反向搜索）；`SUMPRODUCT` 按元素相乘求和（文本按 0 处理）；`IFS` 返回首个真条件对应值（无匹配为 `#N/A`）；
-- 文本/统计函数：`TEXT(value, format)` 支持数字格式（`#,##0.00`、`0.00%` 等，复用 reader 的数字格式实现）、日期格式（`yyyy-mm-dd`、`yyyy/m/d` 等 y/m/d 标记）与文本格式 `@`；`COUNTBLANK` 统计空白/空文本单元格，`COUNTA` 统计非空单元格；
+- 文本/统计函数：`TEXT(value, format)` 支持数字格式（`#,##0.00`、`0.00%` 等，复用 reader 的数字格式实现）、日期/时间格式（`yyyy-mm-dd`、`yyyy/m/d` 与 `hh:mm`、`hh:mm:ss`，`m` 按相邻 `h`/`s` 区分月/分钟）、科学计数格式（`0.00E+00`）与文本格式 `@`；`COUNTBLANK` 统计空白/空文本单元格，`COUNTA` 统计非空单元格；`TRIM`（去首尾空白并折叠内部空格）、`UPPER`/`LOWER`、`CONCAT`、`TEXTJOIN(delimiter, ignore_empty, ...)`、`SUBSTITUTE(text, old, new, [instance])`、`FIND`（区分大小写）、`SEARCH`（不区分大小写）；
 - 日期函数：`DATE(year, month, day)`、`YEAR`、`MONTH`、`DAY` 默认使用 Excel 1900 日期系统（序列号 1 = 1900-01-01，1900-02-29 保留兼容；`DATE` 支持月份/日期溢出归一化，如 `DATE(2026,13,1)` = 2027-01-01）；读取 `<workbookPr date1904="1">` 后切换为 1904 日期系统（`DATE(1904,1,1)` = 0，`DATE(2026,12,31)` = 44925，`YEAR`/`MONTH`/`DAY`/`TEXT` 同步）；
 - 错误语义：`#DIV/0!`、`#VALUE!`、`#REF!`、`#NAME?`、`#NUM!`、`#N/A` 在运算中显式传播并写入结果单元格，`IFERROR` 可捕获；`evaluate_value()` 返回 `Value`，旧的 `evaluate()` 数值 API 保持兼容（错误映射为 `Err`）；
-- 读取器展开共享公式（`<f t="shared" si="..">` 主单元格 + 依赖格相对引用按行/列偏移重写，`$` 绝对引用不偏移）；数组公式 `<f t="array" ref="..">` 按单格值求值并记录 `xlsx_array_formula_approximated` loss，`xlsx-meta` 的 `array` 字段保留数组公式标记与 `ref`，写回时恢复 `<f t="array" ref="..">`；公式引用使用未格式化的数值（千分位/百分比等显示格式不影响计算）；多 sheet 工作簿按 `xl/_rels/workbook.xml.rels` 解析 sheet 部件路径（缺 rels 时回退 `sheetN.xml` 位置命名）；每个 sheet XML 只读取一次并复用给预扫描与主解析，仅当存在跨表公式时预扫描被引用 sheet（按公式文本中的表名/3D 区域做传递闭包，无跨表公式时跳过预扫描；单 sheet 不做额外解析）。
-- 边界：动态数组溢出（一个数组公式占用多个结果格）不展开；外部工作簿只返回 `#REF!` 并记 loss，不解析外部文件内容；`TEXT` 的日期格式仅支持 y/m/d 标记（不渲染时分秒），数字格式复用当前 `NumberFormat` 子集；不支持的公式保留缓存值，无缓存时写 `#VALUE!`（循环引用写 `#REF!`，缺失工作表写 `#REF!`）。
+- 读取器展开共享公式（`<f t="shared" si="..">` 主单元格 + 依赖格相对引用按行/列偏移重写，`$` 绝对引用不偏移）；数组公式 `<f t="array" ref="..">` 记录 `xlsx_array_formula_approximated` loss：单格 ref 按标量求值，多格 ref 对顶层数组常量/区域（`={1,2,3}`、`={10;20}`、`=A1:A3`）按 `ref` 区域溢出写入多格，标量结果仍写左上格；`xlsx-meta` 的 `array` 字段保留数组公式标记与 `ref`，写回时恢复 `<f t="array" ref="..">`；公式引用使用未格式化的数值（千分位/百分比等显示格式不影响计算）；多 sheet 工作簿按 `xl/_rels/workbook.xml.rels` 解析 sheet 部件路径（缺 rels 时回退 `sheetN.xml` 位置命名）；sheet XML 按需读取、用完即释放（不常驻全部 sheet XML），仅当存在跨表公式时按被引用 sheet（表名/3D 区域传递闭包）重新读取并预扫描；单 sheet 不做额外预扫描。
+- 边界：多格数组公式仅支持顶层数组常量/区域溢出，不支持 `#SPILL!` 冲突检测与 `SEQUENCE`/`FILTER`/`SORT` 等动态数组函数；外部工作簿只使用 `xl/externalLinks/*` 缓存值，不读取外部文件本体，缓存缺失返回 `#REF!`；`TEXT` 不处理 `[Red]`/条件段与 AM/PM 本地化（条件段按当前 `NumberFormat` 子集忽略，数字颜色另记 loss），时间按序列号小数部分四舍五入到秒；`FIND`/`SEARCH` 不支持通配符；不支持的公式保留缓存值，无缓存时写 `#VALUE!`（循环引用写 `#REF!`，缺失工作表写 `#REF!`）。
 
 ## 能力边界与降级声明（MB-02）
 
 | 能力 | 状态 | 说明 / 命令 |
 |---|---|---|
-| XLSX 公式 | 支持（58 函数，数值/文本/布尔与错误值结果） | 见上节；支持绝对引用、文本/通配符条件、共享公式、跨表引用/区域（含跨表循环检测）、3D 多表区域、数组常量、`TEXT`/`COUNTBLANK`/`COUNTA`、1904 日期系统、科学计数法、查找/日期函数与错误语义；动态数组溢出与外部工作簿内容不解析（外部引用求值为 `#REF!` 并记 loss） |
+| XLSX 公式 | 支持（66 函数，数值/文本/布尔与错误值结果） | 见上节；支持绝对引用、文本/通配符条件、共享公式、跨表引用/区域（含跨表循环检测）、3D 多表区域、数组常量与多格数组溢出、整列/整行引用、`TEXT`（含时间/科学计数）/`COUNTBLANK`/`COUNTA`/`TRIM`/`UPPER`/`LOWER`/`CONCAT`/`TEXTJOIN`/`SUBSTITUTE`/`FIND`/`SEARCH`、1904 日期系统、外部链接缓存值、查找/日期函数与错误语义；动态数组函数（SEQUENCE/FILTER/SORT）与外部文件本体不解析，外部缓存缺失时返回 `#REF!` 并记 loss |
 | XLSX 图表 / 数据透视 / 条件格式 | **图表降级为占位文本（含系列名/类别/数值）；透视表/VBA 记 loss；图表工作表转占位页；条件格式随 XLSX 写回保留** | 图表 anchor 与 chartsheet 读取 `xl/charts/chart*.xml` 标题/类型/系列数，并解析 `c:ser` 的系列名、`c:cat` 类别与 `c:val`/`c:yVal` 数值缓存，产出 `Chart: <title> (<type>, N series); Categories: ...; Series: <name>: v1, v2` `Text` 占位块并记 `xlsx_chart_placeholder`（缺失/不可解析记 `xlsx_chart_omitted`）；`xl/chartsheets/*.xml` 经 chartsheet/drawing rels 解析 chart 后生成 `Sheet: <name>` + 图表占位页，不再记 `xlsx_chart_omitted`（缺失 chart 时仍记）；`xl/pivotTables/*.xml` 记 `xlsx_pivot_omitted`，`xl/vbaProject.bin` 记 `xlsx_vba_omitted`；条件格式/数据验证保留在 `xlsx-meta` 并随 XLSX 写回 |
 | PDF 缺字字形 | **降级**（占位字形 + 正确 ToUnicode） | 默认自研字体缺字渲染为占位方框，文本层保留原 Unicode；`convert --font <ttf\|otf>` 可嵌入调用方 CJK 字体（见 `docs/fonts.md`） |
 | XLSX 宏 / VBA | **不支持**（记录 loss） | `xl/vbaProject.bin` 被忽略并记录 `xlsx_vba_omitted`（path 指向该部件） |

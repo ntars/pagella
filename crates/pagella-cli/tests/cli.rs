@@ -6130,3 +6130,89 @@ fn convert_xlsx_formula_text_3d_1904_and_array_to_pdf_and_xlsx() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn convert_xlsx_dynamic_array_external_cache_and_text_time() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-f4-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("formula4.xlsx");
+    let xlsx = zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><externalReferences><externalReference r:id="rIdExt1"/></externalReferences></workbook>"#.as_slice(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rIdExt1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>"#.as_slice(),
+        ),
+        (
+            "xl/externalLinks/externalLink1.xml",
+            br#"<?xml version="1.0"?><externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><externalBook r:id="rId1"><sheetNames><sheetName val="Data"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1"><v>42</v></cell></row><row r="2"><cell r="A2"><v>8</v></cell></row><row r="3"><cell r="A3"><v>9</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>"#.as_slice(),
+        ),
+        (
+            "xl/externalLinks/_rels/externalLink1.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="Book1.xlsx"/></Relationships>"#.as_slice(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br###"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><f t="array" ref="A1:C1">{1,2,3}</f><v>0</v></c></row><row r="2"><c r="A2"><f>[Book1.xlsx]Data!A1</f><v>0</v></c><c r="B2"><f>TEXT(0.5,"hh:mm")</f><v>0</v></c><c r="C2"><f>TRIM("  a  b  ")</f><v>0</v></c></row><row r="3"><c r="A3"><f>SUM([Book1.xlsx]Data!A1:A3)</f><v>0</v></c></row></sheetData></worksheet>"###.as_slice(),
+        ),
+    ]);
+    std::fs::write(&input, xlsx).expect("write input");
+    let out_xlsx = dir.join("out.xlsx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        out_xlsx.to_str().expect("xlsx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&out_xlsx).expect("read out xlsx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open xlsx");
+    let mut sheet1 = String::new();
+    archive
+        .by_name("xl/worksheets/sheet1.xml")
+        .expect("sheet1")
+        .read_to_string(&mut sheet1)
+        .expect("read sheet1");
+    for needle in [
+        "<f t=\"array\" ref=\"A1:C1\">{1,2,3}</f><v>1</v>",
+        "<c r=\"B1\"><v>2</v></c>",
+        "<c r=\"C1\"><v>3</v></c>",
+        "<f>[Book1.xlsx]Data!A1</f><v>42</v>",
+        "<f>TEXT(0.5,&quot;hh:mm&quot;)</f><v>12:00</v>",
+        "<f>TRIM(&quot;  a  b  &quot;)</f><v>a b</v>",
+        "<f>SUM([Book1.xlsx]Data!A1:A3)</f><v>59</v>",
+    ] {
+        assert!(sheet1.contains(needle), "missing {needle}: {sheet1}");
+    }
+    let pdf = dir.join("formula4.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    for needle in ["42", "12:00", "ab", "59"] {
+        assert!(plain.contains(needle), "PDF text missing {needle}: {plain}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

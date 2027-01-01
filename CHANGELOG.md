@@ -19,6 +19,22 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX formula phase 4 and multi-sheet memory (round 66): `TEXT` now
+  formats time (`hh:mm`, `hh:mm:ss`, with `m` disambiguated as month or
+  minute from adjacent `h`/`s`) and scientific notation (`0.00E+00`), and
+  the engine adds `TRIM`, `UPPER`, `LOWER`, `CONCAT`, `TEXTJOIN`,
+  `SUBSTITUTE`, `FIND`, and `SEARCH` (66 functions total). Whole-column and
+  whole-row references (`A:A`, `A:B`, `1:1`, `1:3`) expand over the used
+  cell range. Multi-cell array formulas spill top-level array constants and
+  ranges into their `ref` range while still recording
+  `xlsx_array_formula_approximated`; single-cell/scalar array formulas keep
+  the previous behaviour. External workbook references read cached values
+  from `xl/externalLinks/*` (`xlsx_external_reference_cached`) and fall back
+  to `#REF!` with `xlsx_external_reference_omitted` when no cache exists.
+  Multi-sheet reading no longer retains every worksheet XML in memory:
+  sheet XMLs are read on demand, released after use, and only referenced
+  sheets are re-read for the cross-sheet pre-scan (scale gate
+  `xlsx_multisheet_100k_rows` peak RSS 230.38 MB, down from 235.58 MB).
 - XLSX chart series, merged styled tables and rich text (round 65): chart
   placeholders now parse `c:ser` series names, `c:cat` categories and
   `c:val`/`c:yVal` cached values and append `; Categories: ...;

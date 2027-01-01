@@ -2,12 +2,12 @@
 
 ## 测试分布（2026-12-31）
 
-`cargo test --workspace`：**66 个 `test result: ok` 块，957 tests，0 失败**（2027-01-01 第 65 轮实测）。
+`cargo test --workspace`：**66 个 `test result: ok` 块，960 tests，0 失败**（2027-01-01 第 66 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|
 | pagella-pdf | 214 | lexer/parser/content/filters/images/fonts/geom |
-| pagella-cli | 155 | 集成测试（CLI 全命令） |
+| pagella-cli | 156 | 集成测试（CLI 全命令） |
 | pagella-write | 134 | PDF 写、签名、PDF/UA、validate |
 | pagella-render | 111 | 光栅化、diff、type1/image |
 | pagella-typeset | 72 | clreq/禁则/ruby/gongwen/math/vertical |
@@ -19,7 +19,7 @@
 | pagella-ir | 16 | IR/golden/source/spec |
 | pagella-gm | 12 | SM3/SM4/SM2/CMS |
 | pagella-oracle | 11 | report/diff/adapters |
-| pagella-xlsx | 31 | 读 + 公式 |
+| pagella-xlsx | 33 | 读 + 公式 |
 | pagella-encoding | 8 | GB18030 全码点表 |
 | pagella-doc | 6 | Word97 |
 | pagella-wps | 4 | UOF/WPS |
@@ -109,17 +109,17 @@ make verify-claims
 
 ## 规模与长稳（MB-03）
 
-- `make scale` / `python3 scripts/bench_gate.py --scale --json`（2027-01-01 第 65 轮实测，debug 构建）：
+- `make scale` / `python3 scripts/bench_gate.py --scale --json`（2027-01-01 第 66 轮实测，debug 构建）：
 
 | case | elapsed | RSS | 说明 |
 | --- | --- | --- | --- |
-| `pdf_100mb` | 8753.44 ms | 205.17 MB | 100MB 单页 PDF 的 `text`（流式输出，不再聚合全部 span） |
-| `xlsx_100k_rows` | 2252.25 ms | 168.48 MB | 100k 行 xlsx `convert` → pdf（DOM 提前释放、行值 move、layout 不建 glyph） |
-| `xlsx_multisheet_100k_rows` | 3387.24 ms | 235.58 MB | 4 sheets × 25k 行（含 3D 公式）`convert` → pdf（单次 XML 读取 + 被引用表预扫描） |
-| `docx_2000_pages` | 54.58 ms | 21.89 MB | 2000 段 docx `convert` → pdf |
-| `ofd_500_files` | 4722.93 ms | — | 500 个 OFD 逐件 `reverse inspect` |
-| `serve_concurrent_20` | 189.29 ms | — | 20 并发 1000 请求 `/health`，0 错，p95 5.50 ms |
-| `rss_peak_mb` | — | **235.58 MB** | 最大子进程 RSS（第 53 轮 718.86 MB → 第 54 轮 205.09 MB → 第 65 轮 235.58 MB） |
+| `pdf_100mb` | 8679.44 ms | 205.14 MB | 100MB 单页 PDF 的 `text`（流式输出，不再聚合全部 span） |
+| `xlsx_100k_rows` | 2255.46 ms | 166.81 MB | 100k 行 xlsx `convert` → pdf（DOM 提前释放、行值 move、layout 不建 glyph） |
+| `xlsx_multisheet_100k_rows` | 3633.88 ms | 230.38 MB | 4 sheets × 25k 行（含 3D 公式）`convert` → pdf（按需读取并释放 XML + 被引用表预扫描） |
+| `docx_2000_pages` | 56.51 ms | 21.98 MB | 2000 段 docx `convert` → pdf |
+| `ofd_500_files` | 3885.48 ms | — | 500 个 OFD 逐件 `reverse inspect` |
+| `serve_concurrent_20` | 100.65 ms | — | 20 并发 1000 请求 `/health`，0 错，p95 3.02 ms |
+| `rss_peak_mb` | — | **230.38 MB** | 最大子进程 RSS（第 53 轮 718.86 MB → 第 54 轮 205.09 MB → 第 65 轮 235.58 MB → 第 66 轮 230.38 MB） |
 
 - 内存优化（第 54 轮）：`pagella text` 纯文本路径改用 `visit_page_text_with_document` 流式输出（不再把 140 万 span 全存 `Vec`）；`decode_stream_owned` 避免未过滤流二次整块复制；PDF writer `build_layout_line` 不再为每字符建 `Glyph`；xlsx reader 在构建行/块前释放 XML DOM 并 move 网格值。
 - `--scale` 默认 RSS 门限 `DEFAULT_SCALE_MAX_RSS_MB = 300.0`（`--max-rss-mb` 可覆盖）；红探针：`python3 scripts/bench_gate.py --scale --json --max-rss-mb 100` → `rss_peak_mb 205.1 exceeds 100.0` 退出 1（`--max-rss-mb 0` 同样退出 1）。
