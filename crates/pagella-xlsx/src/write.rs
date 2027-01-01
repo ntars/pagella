@@ -17,7 +17,7 @@ use std::io::{Cursor, Write};
 use pagella_ir::{Block, BlockKind, Document as IrDocument};
 
 use crate::XlsxError;
-use crate::meta::{META_PREFIX, STYLES_ALT, SheetMeta};
+use crate::meta::{EXTERNAL_LINKS_ALT, ExternalLinks, META_PREFIX, STYLES_ALT, SheetMeta};
 
 fn escape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -538,6 +538,12 @@ pub fn ir_to_xlsx_with_images(
             ..Sheet::default()
         });
     }
+    let external_links = document
+        .annotations
+        .iter()
+        .find(|annotation| annotation.alt.as_deref() == Some(EXTERNAL_LINKS_ALT))
+        .and_then(|annotation| ExternalLinks::from_json(&annotation.contents))
+        .unwrap_or_default();
     let mut content_types = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>",
     );
@@ -565,6 +571,12 @@ pub fn ir_to_xlsx_with_images(
             ));
         }
     }
+    for part in &external_links.parts {
+        content_types.push_str(&format!(
+            "<Override PartName=\"/{}\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml\"/>",
+            escape_xml(&part.path)
+        ));
+    }
     content_types.push_str("</Types>");
     let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
     let mut workbook = String::from(
@@ -578,7 +590,18 @@ pub fn ir_to_xlsx_with_images(
             index + 1
         ));
     }
-    workbook.push_str("</sheets></workbook>");
+    workbook.push_str("</sheets>");
+    if !external_links.parts.is_empty() {
+        workbook.push_str("<externalReferences>");
+        for index in 0..external_links.parts.len() {
+            workbook.push_str(&format!(
+                "<externalReference r:id=\"rIdExt{}\"/>",
+                index + 1
+            ));
+        }
+        workbook.push_str("</externalReferences>");
+    }
+    workbook.push_str("</workbook>");
     let mut workbook_rels = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
     );
@@ -588,9 +611,18 @@ pub fn ir_to_xlsx_with_images(
         ));
     }
     workbook_rels.push_str(&format!(
-        "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>",
+        "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>",
         sheets.len() + 1
     ));
+    for (index, part) in external_links.parts.iter().enumerate() {
+        let target = part.path.strip_prefix("xl/").unwrap_or(&part.path);
+        workbook_rels.push_str(&format!(
+            "<Relationship Id=\"rIdExt{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink\" Target=\"{}\"/>",
+            index + 1,
+            escape_xml(target)
+        ));
+    }
+    workbook_rels.push_str("</Relationships>");
     let mut format_codes = BTreeSet::new();
     for sheet in &sheets {
         for cell in sheet.meta.cells.values() {
@@ -630,6 +662,12 @@ pub fn ir_to_xlsx_with_images(
         write_part("xl/workbook.xml", workbook.as_bytes())?;
         write_part("xl/_rels/workbook.xml.rels", workbook_rels.as_bytes())?;
         write_part("xl/styles.xml", styles.as_bytes())?;
+        for part in &external_links.parts {
+            write_part(&part.path, part.xml.as_bytes())?;
+            if let (Some(rels_path), Some(rels_xml)) = (&part.rels_path, &part.rels_xml) {
+                write_part(rels_path, rels_xml.as_bytes())?;
+            }
+        }
         for (index, sheet) in sheets.iter().enumerate() {
             write_part(
                 &format!("xl/worksheets/sheet{}.xml", index + 1),

@@ -19,6 +19,26 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX formula phase 5, dynamic arrays and external link round-trip (round
+  69): the formula engine now supports `SEQUENCE`, `FILTER`, `SORT` and
+  `UNIQUE` with element-wise range comparisons, dynamic array spills
+  (`#SPILL!` conflict detection against occupied cells, formulas, merged
+  ranges, earlier spills and sheet bounds), and `xlsx-meta` `array` ranges
+  written back as `<f t="array" ref="...">`. External workbook links now
+  preserve their raw `xl/externalLinks/*` parts and relationships through an
+  `xlsx-external-links` annotation, restore `externalReferences` and
+  `externalLinks` on XLSX writeback, and report cached/omitted references
+  per formula cell. `TEXT` adds `AM/PM`/`A/P`, conditional sections,
+  trailing-comma thousands scaling, quoted literals and strips color tokens
+  with `xlsx_text_format_color_omitted`; `FIND`/`SEARCH` support wildcards
+  and new functions add `EXACT`, `REPT`, `TEXTBEFORE`, `TEXTAFTER`, `VALUE`,
+  `NUMBERVALUE`, `TIME`, `HOUR`, `MINUTE`, `SECOND`, `TODAY` and `NOW` (82
+  functions total). Structured table references (`Table1[Column]`,
+  `[#All]`, `[#Data]`, `[#Headers]`, `[[#Data],[Column]]`) resolve via
+  `xl/tables/*.xml`. Sheet XML is parsed row-by-row from fragments for both
+  the main reader and cross-sheet pre-scan without building a whole-sheet
+  DOM. New tests cover dynamic arrays, spill conflicts, external link
+  round-trip, structured references and a CLI end-to-end conversion.
 - XLSX charts, rich text runs and conditional formatting (round 68): charts
   with numeric series are now rasterized by a pure-Rust PNG encoder into
   bar/line/scatter/pie images (`chart:<path>` image resources) alongside

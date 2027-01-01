@@ -22,7 +22,7 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Formula evaluation error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +91,10 @@ pub enum ExcelError {
     Num,
     /// `#N/A`
     NotAvailable,
+    /// `#SPILL!`
+    Spill,
+    /// `#CALC!`
+    Calc,
 }
 
 impl ExcelError {
@@ -104,6 +108,8 @@ impl ExcelError {
             Self::Name => "#NAME?",
             Self::Num => "#NUM!",
             Self::NotAvailable => "#N/A",
+            Self::Spill => "#SPILL!",
+            Self::Calc => "#CALC!",
         }
     }
 }
@@ -914,6 +920,8 @@ impl<'a> Parser<'a> {
             "#NAME?" => Value::Error(ExcelError::Name),
             "#NUM!" => Value::Error(ExcelError::Num),
             "#N/A" => Value::Error(ExcelError::NotAvailable),
+            "#SPILL!" => Value::Error(ExcelError::Spill),
+            "#CALC!" => Value::Error(ExcelError::Calc),
             _ => Value::Text(trimmed.to_owned()),
         })
     }
@@ -2250,9 +2258,171 @@ impl<'a> Parser<'a> {
                     Ok(value) => value.unwrap_or(1.0).trunc().max(1.0) as usize,
                     Err(error) => return fail(error),
                 };
-                match find_text_position(&haystack, &needle, start, name == "SEARCH") {
+                let position =
+                    wildcard_search_position(&haystack, &needle, start, name == "SEARCH");
+                match position {
                     Some(position) => Ok(Value::Number(position as f64)),
                     None => fail(ExcelError::Value),
+                }
+            }
+            "EXACT" => {
+                let left = match arg_value(args, 0).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                let right = match arg_value(args, 1).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                Ok(Value::Bool(left == right))
+            }
+            "REPT" => {
+                let text = match arg_value(args, 0).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                let count = match arg_number(args, 1) {
+                    Ok(value) => value.unwrap_or(0.0).trunc().max(0.0) as usize,
+                    Err(error) => return fail(error),
+                };
+                if count.saturating_mul(text.chars().count()) > 32_767 {
+                    return fail(ExcelError::Value);
+                }
+                Ok(Value::Text(text.repeat(count)))
+            }
+            "TEXTBEFORE" | "TEXTAFTER" => {
+                let text = match arg_value(args, 0).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                let delimiter = match arg_value(args, 1).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                let instance = match arg_number(args, 2) {
+                    Ok(value) => value.unwrap_or(1.0).trunc() as i64,
+                    Err(error) => return fail(error),
+                };
+                if instance == 0 {
+                    return fail(ExcelError::Value);
+                }
+                let match_mode = match arg_number(args, 3) {
+                    Ok(value) => value.unwrap_or(0.0).trunc() as i32,
+                    Err(error) => return fail(error),
+                };
+                if delimiter.is_empty() {
+                    return Ok(Value::Text(if name == "TEXTBEFORE" {
+                        String::new()
+                    } else {
+                        text
+                    }));
+                }
+                let occurrences = delimiter_occurrences(&text, &delimiter, match_mode == 1);
+                let picked = if instance > 0 {
+                    occurrences.get((instance - 1) as usize).copied()
+                } else {
+                    occurrences
+                        .len()
+                        .checked_sub((-instance) as usize)
+                        .and_then(|index| occurrences.get(index).copied())
+                };
+                match picked {
+                    Some(char_index) => {
+                        let chars: Vec<char> = text.chars().collect();
+                        let delimiter_len = delimiter.chars().count();
+                        let result = if name == "TEXTBEFORE" {
+                            chars[..char_index].iter().collect()
+                        } else {
+                            chars[(char_index + delimiter_len).min(chars.len())..]
+                                .iter()
+                                .collect()
+                        };
+                        Ok(Value::Text(result))
+                    }
+                    None if args.len() >= 6 => Ok(arg_value(args, 5)),
+                    None => fail(ExcelError::NotAvailable),
+                }
+            }
+            "VALUE" => {
+                let text = match arg_value(args, 0).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                match parse_value_text(&text) {
+                    Ok(number) => Ok(Value::finite(number)),
+                    Err(error) => fail(error),
+                }
+            }
+            "NUMBERVALUE" => {
+                let text = match arg_value(args, 0).to_text() {
+                    Ok(text) => text,
+                    Err(error) => return fail(error),
+                };
+                let decimal = match args.get(1) {
+                    Some(_) => match arg_value(args, 1).to_text() {
+                        Ok(text) => text,
+                        Err(error) => return fail(error),
+                    },
+                    None => ".".to_owned(),
+                };
+                let group = match args.get(2) {
+                    Some(_) => match arg_value(args, 2).to_text() {
+                        Ok(text) => text,
+                        Err(error) => return fail(error),
+                    },
+                    None => ",".to_owned(),
+                };
+                match parse_numbervalue_text(&text, &decimal, &group) {
+                    Ok(number) => Ok(Value::finite(number)),
+                    Err(error) => fail(error),
+                }
+            }
+            "TIME" => {
+                let hour = match arg_number(args, 0) {
+                    Ok(value) => value.unwrap_or(0.0),
+                    Err(error) => return fail(error),
+                };
+                let minute = match arg_number(args, 1) {
+                    Ok(value) => value.unwrap_or(0.0),
+                    Err(error) => return fail(error),
+                };
+                let second = match arg_number(args, 2) {
+                    Ok(value) => value.unwrap_or(0.0),
+                    Err(error) => return fail(error),
+                };
+                match time_fraction(hour, minute, second) {
+                    Ok(fraction) => Ok(Value::finite(fraction)),
+                    Err(error) => fail(error),
+                }
+            }
+            "HOUR" | "MINUTE" | "SECOND" => {
+                let serial = match arg_number(args, 0) {
+                    Ok(value) => value.unwrap_or(0.0),
+                    Err(error) => return fail(error),
+                };
+                if serial < 0.0 {
+                    return fail(ExcelError::Num);
+                }
+                let total = ((serial - serial.floor()) * 86_400.0).round() as i64 % 86_400;
+                let value = match name {
+                    "HOUR" => total / 3600,
+                    "MINUTE" => (total % 3600) / 60,
+                    _ => total % 60,
+                };
+                Ok(Value::Number(value as f64))
+            }
+            "TODAY" | "NOW" => {
+                let Some(seconds) = current_epoch_seconds() else {
+                    return fail(ExcelError::Value);
+                };
+                let days = seconds.div_euclid(86_400);
+                let (year, month, day) = civil_from_days(days);
+                let serial = date_to_serial(year, month, day, self.date_1904) as f64;
+                if name == "TODAY" {
+                    Ok(Value::Number(serial))
+                } else {
+                    let fraction = seconds.rem_euclid(86_400) as f64 / 86_400.0;
+                    Ok(Value::finite(serial + fraction))
                 }
             }
             "TEXT" => {
@@ -2387,9 +2557,9 @@ fn is_blank_value(value: &Value) -> bool {
     matches!(value, Value::Text(text) if text.is_empty())
 }
 
-fn find_text_position(
+fn wildcard_search_position(
     haystack: &str,
-    needle: &str,
+    pattern: &str,
     start: usize,
     case_insensitive: bool,
 ) -> Option<usize> {
@@ -2397,25 +2567,386 @@ fn find_text_position(
     if start == 0 || start > chars.len() + 1 {
         return None;
     }
-    let tail: String = chars[start - 1..].iter().collect();
-    let (haystack_part, needle_part) = if case_insensitive {
-        (tail.to_lowercase(), needle.to_lowercase())
+    let (haystack_chars, pattern) = if case_insensitive {
+        (
+            haystack.to_lowercase().chars().collect::<Vec<char>>(),
+            pattern.to_lowercase(),
+        )
     } else {
-        (tail, needle.to_owned())
+        (chars.clone(), pattern.to_owned())
     };
-    let byte_index = haystack_part.find(&needle_part)?;
-    Some(start + haystack_part[..byte_index].chars().count())
+    let start_index = start - 1;
+    for index in start_index..chars.len() {
+        for end in index + 1..=chars.len() {
+            let candidate: String = haystack_chars[index..end].iter().collect();
+            if wildcard_match(&pattern, &candidate) {
+                return Some(index + 1);
+            }
+        }
+    }
+    None
+}
+
+fn delimiter_occurrences(text: &str, delimiter: &str, case_insensitive: bool) -> Vec<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let delim: Vec<char> = delimiter.chars().collect();
+    if delim.is_empty() || delim.len() > chars.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for index in 0..=chars.len() - delim.len() {
+        let matches = (0..delim.len()).all(|offset| {
+            let left = chars[index + offset];
+            let right = delim[offset];
+            if case_insensitive {
+                left.to_lowercase().eq(right.to_lowercase())
+            } else {
+                left == right
+            }
+        });
+        if matches {
+            out.push(index);
+        }
+    }
+    out
+}
+
+fn parse_value_text(text: &str) -> Result<f64, ExcelError> {
+    let mut cleaned = text.trim().to_owned();
+    if cleaned.is_empty() {
+        return Err(ExcelError::Value);
+    }
+    let percent = cleaned.ends_with('%');
+    if percent {
+        cleaned.pop();
+    }
+    let cleaned: String = cleaned
+        .chars()
+        .filter(|ch| !matches!(ch, ',' | '$' | '¥' | '￥') && !ch.is_whitespace())
+        .collect();
+    let number = cleaned.parse::<f64>().map_err(|_| ExcelError::Value)?;
+    Ok(if percent { number / 100.0 } else { number })
+}
+
+fn parse_numbervalue_text(text: &str, decimal: &str, group: &str) -> Result<f64, ExcelError> {
+    let mut cleaned = text.trim().to_owned();
+    if cleaned.is_empty() {
+        return Err(ExcelError::Value);
+    }
+    let percent = cleaned.ends_with('%');
+    if percent {
+        cleaned.pop();
+    }
+    let cleaned: String = cleaned.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let cleaned = if group.is_empty() {
+        cleaned
+    } else {
+        cleaned.replace(group, "")
+    };
+    let cleaned = if decimal.is_empty() || decimal == "." {
+        cleaned
+    } else {
+        cleaned.replace(decimal, ".")
+    };
+    let number = cleaned.parse::<f64>().map_err(|_| ExcelError::Value)?;
+    Ok(if percent { number / 100.0 } else { number })
+}
+
+fn time_fraction(hour: f64, minute: f64, second: f64) -> Result<f64, ExcelError> {
+    let total = hour.trunc() * 3600.0 + minute.trunc() * 60.0 + second.trunc();
+    if total < 0.0 || !total.is_finite() {
+        return Err(ExcelError::Num);
+    }
+    Ok(total.rem_euclid(86_400.0) / 86_400.0)
+}
+
+fn current_epoch_seconds() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_secs() as i64)
+}
+
+fn split_format_sections(format: &str) -> Vec<String> {
+    let mut sections = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut in_brackets = false;
+    for ch in format.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            '[' if !in_quotes => {
+                in_brackets = true;
+                current.push(ch);
+            }
+            ']' if !in_quotes => {
+                in_brackets = false;
+                current.push(ch);
+            }
+            ';' if !in_quotes && !in_brackets => {
+                sections.push(std::mem::take(&mut current));
+            }
+            _ => current.push(ch),
+        }
+    }
+    sections.push(current);
+    sections
+}
+
+fn strip_format_brackets(section: &str) -> String {
+    let mut out = String::new();
+    let mut in_quotes = false;
+    let mut in_brackets = false;
+    for ch in section.chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                if !in_brackets {
+                    out.push(ch);
+                }
+            }
+            '[' if !in_quotes => in_brackets = true,
+            ']' if !in_quotes => in_brackets = false,
+            _ if !in_brackets => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn format_condition(section: &str) -> Option<(String, f64)> {
+    let trimmed = section.trim_start();
+    let rest = trimmed.strip_prefix('[')?;
+    let end = rest.find(']')?;
+    let content = &rest[..end];
+    let (operator, value) = if let Some(value) = content.strip_prefix(">=") {
+        (">=", value)
+    } else if let Some(value) = content.strip_prefix("<=") {
+        ("<=", value)
+    } else if let Some(value) = content.strip_prefix("<>") {
+        ("<>", value)
+    } else if let Some(value) = content.strip_prefix('>') {
+        (">", value)
+    } else if let Some(value) = content.strip_prefix('<') {
+        ("<", value)
+    } else {
+        let value = content.strip_prefix('=')?;
+        ("=", value)
+    };
+    let threshold = value.trim().parse::<f64>().ok()?;
+    Some((operator.to_owned(), threshold))
+}
+
+fn condition_matches(operator: &str, threshold: f64, value: f64) -> bool {
+    match operator {
+        "=" => (value - threshold).abs() < 1e-9,
+        "<>" => (value - threshold).abs() >= 1e-9,
+        ">" => value > threshold,
+        "<" => value < threshold,
+        ">=" => value >= threshold,
+        "<=" => value <= threshold,
+        _ => false,
+    }
+}
+
+fn select_format_section(sections: &[String], value: &Value) -> String {
+    if sections.is_empty() {
+        return String::new();
+    }
+    match value {
+        Value::Number(number) => {
+            let has_condition = sections
+                .iter()
+                .any(|section| format_condition(section).is_some());
+            if has_condition {
+                if let Some(section) = sections.iter().find(|section| {
+                    format_condition(section).is_some_and(|(operator, threshold)| {
+                        condition_matches(&operator, threshold, *number)
+                    })
+                }) {
+                    return section.clone();
+                }
+                if let Some(section) = sections
+                    .iter()
+                    .find(|section| format_condition(section).is_none())
+                {
+                    return section.clone();
+                }
+                return sections[0].clone();
+            }
+            if sections.len() >= 2 && *number < 0.0 {
+                return sections[1].clone();
+            }
+            if sections.len() >= 3 && *number == 0.0 {
+                return sections[2].clone();
+            }
+            sections[0].clone()
+        }
+        Value::Text(_) if sections.len() >= 4 => sections[3].clone(),
+        _ => sections[0].clone(),
+    }
+}
+
+fn format_code_only(section: &str) -> String {
+    let mut out = String::new();
+    let mut in_quotes = false;
+    let mut in_brackets = false;
+    for ch in section.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '[' if !in_quotes => in_brackets = true,
+            ']' if !in_quotes => in_brackets = false,
+            _ if !in_quotes && !in_brackets => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_ampm(format: &str) -> (String, Option<bool>) {
+    let chars: Vec<char> = format.chars().collect();
+    let mut out = String::new();
+    let mut in_quotes = false;
+    let mut style = None;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if !in_quotes {
+            let remaining: String = chars[index..].iter().collect();
+            let upper = remaining.to_ascii_uppercase();
+            if upper.starts_with("AM/PM") {
+                style = Some(true);
+                index += 5;
+                continue;
+            }
+            if upper.starts_with("A/P") {
+                style = Some(false);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(ch);
+        index += 1;
+    }
+    (out, style)
+}
+
+fn apply_scaling(format: &str) -> (String, f64) {
+    let chars: Vec<char> = format.chars().collect();
+    let mut in_quotes = false;
+    let mut last_digit: Option<usize> = None;
+    for (index, ch) in chars.iter().enumerate() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '0' | '#' | '?' if !in_quotes => last_digit = Some(index),
+            _ => {}
+        }
+    }
+    let Some(last_digit) = last_digit else {
+        return (format.to_owned(), 1.0);
+    };
+    let mut in_quotes = false;
+    let mut scaling = 0usize;
+    let mut remove = vec![false; chars.len()];
+    for (index, ch) in chars.iter().enumerate() {
+        if *ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if !in_quotes && index > last_digit && *ch == ',' {
+            scaling += 1;
+            remove[index] = true;
+        }
+    }
+    if scaling == 0 {
+        return (format.to_owned(), 1.0);
+    }
+    let cleaned: String = chars
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !remove[*index])
+        .map(|(_, ch)| *ch)
+        .collect();
+    (cleaned, 1000f64.powi(scaling as i32))
+}
+
+fn split_literals_and_code(format: &str) -> (String, String, String) {
+    let mut code = String::new();
+    let mut prefix = String::new();
+    let mut suffix = String::new();
+    let mut literal = String::new();
+    let mut in_quotes = false;
+    let mut seen_placeholder = false;
+    let flush =
+        |literal: &mut String, seen_placeholder: bool, prefix: &mut String, suffix: &mut String| {
+            if literal.is_empty() {
+                return;
+            }
+            if seen_placeholder {
+                suffix.push_str(literal);
+            } else {
+                prefix.push_str(literal);
+            }
+            literal.clear();
+        };
+    for ch in format.chars() {
+        if ch == '"' {
+            if in_quotes {
+                flush(&mut literal, seen_placeholder, &mut prefix, &mut suffix);
+            }
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if in_quotes {
+            literal.push(ch);
+            continue;
+        }
+        if matches!(ch, '0' | '#' | '?') {
+            seen_placeholder = true;
+            code.push(ch);
+        } else {
+            code.push(ch);
+        }
+    }
+    flush(&mut literal, seen_placeholder, &mut prefix, &mut suffix);
+    (code, prefix, suffix)
+}
+
+fn format_text_number(number: f64, format: &str) -> String {
+    let (code, prefix, suffix) = split_literals_and_code(format);
+    let has_placeholder = code.chars().any(|ch| matches!(ch, '0' | '#' | '?'));
+    if !has_placeholder {
+        return format!("{prefix}{suffix}");
+    }
+    let parsed = crate::parse_number_format(&code);
+    let formatted = crate::format_number(&number.to_string(), &parsed);
+    format!("{prefix}{formatted}{suffix}")
 }
 
 fn format_text(value: &Value, format: &str, date_1904: bool) -> String {
-    if format.contains('@') {
+    let sections = split_format_sections(format);
+    let selected = select_format_section(&sections, value);
+    let selected = strip_format_brackets(&selected);
+    if matches!(value, Value::Text(_)) && selected.contains('@') {
         return value.to_cell_string();
     }
-    let lowered = format.to_ascii_lowercase();
-    let is_date = lowered
-        .chars()
-        .any(|ch| matches!(ch, 'y' | 'm' | 'd' | 'h' | 's'));
-    let is_scientific = !is_date && (format.contains('E') || format.contains('e'));
+    let (selected, ampm) = extract_ampm(&selected);
+    let code = format_code_only(&selected);
+    let lowered = code.to_ascii_lowercase();
+    let is_date = ampm.is_some()
+        || lowered
+            .chars()
+            .any(|ch| matches!(ch, 'y' | 'm' | 'd' | 'h' | 's'));
+    let is_scientific = !is_date && (code.contains('E') || code.contains('e'));
     match value {
         Value::Number(number) => {
             if is_date {
@@ -2426,23 +2957,53 @@ fn format_text(value: &Value, format: &str, date_1904: bool) -> String {
                 let fraction = number - number.trunc();
                 let (year, month, day) = serial_to_date(serial, date_1904);
                 let total_seconds = ((fraction * 86400.0).round() as i64).rem_euclid(86400);
-                format_datetime(
+                let mut hour = total_seconds / 3600;
+                let suffix = ampm.map(|long| {
+                    let suffix = if hour < 12 {
+                        if long { "AM" } else { "A" }
+                    } else if long {
+                        "PM"
+                    } else {
+                        "P"
+                    };
+                    hour %= 12;
+                    if hour == 0 {
+                        hour = 12;
+                    }
+                    suffix
+                });
+                let mut out = format_datetime(
                     year,
                     month,
                     day,
-                    total_seconds / 3600,
+                    hour,
                     (total_seconds % 3600) / 60,
                     total_seconds % 60,
-                    format,
-                )
+                    &selected,
+                );
+                if let Some(suffix) = suffix {
+                    out.push_str(suffix);
+                }
+                out
             } else if is_scientific {
-                format_scientific(*number, format)
+                format_scientific(*number, &selected)
             } else {
-                let parsed = crate::parse_number_format(format);
-                crate::format_number(&number.to_string(), &parsed)
+                let (scaled_format, divisor) = apply_scaling(&selected);
+                let value = if divisor == 1.0 {
+                    *number
+                } else {
+                    *number / divisor
+                };
+                format_text_number(value, &scaled_format)
             }
         }
-        Value::Text(text) => text.clone(),
+        Value::Text(text) => {
+            if selected.contains('@') || selected.is_empty() {
+                text.clone()
+            } else {
+                format_text_number(0.0, &selected)
+            }
+        }
         Value::Bool(value) => {
             if *value {
                 "TRUE".to_owned()
@@ -2471,16 +3032,38 @@ fn format_datetime(
     let chars: Vec<char> = format.chars().collect();
     let mut segments = Vec::new();
     let mut index = 0usize;
+    let mut in_quotes = false;
+    let mut in_brackets = false;
     while index < chars.len() {
-        let ch = chars[index].to_ascii_lowercase();
-        if matches!(ch, 'y' | 'm' | 'd' | 'h' | 's') {
+        let raw = chars[index];
+        if raw == '"' {
+            in_quotes = !in_quotes;
+            index += 1;
+            continue;
+        }
+        if raw == '[' && !in_quotes {
+            in_brackets = true;
+            index += 1;
+            continue;
+        }
+        if raw == ']' && !in_quotes {
+            in_brackets = false;
+            index += 1;
+            continue;
+        }
+        if in_brackets {
+            index += 1;
+            continue;
+        }
+        let ch = raw.to_ascii_lowercase();
+        if !in_quotes && matches!(ch, 'y' | 'm' | 'd' | 'h' | 's') {
             let start = index;
             while index < chars.len() && chars[index].to_ascii_lowercase() == ch {
                 index += 1;
             }
             segments.push(DateTimeSegment::Field(ch, index - start));
         } else {
-            segments.push(DateTimeSegment::Literal(chars[index]));
+            segments.push(DateTimeSegment::Literal(raw));
             index += 1;
         }
     }
@@ -2600,6 +3183,557 @@ fn format_scientific(number: f64, format: &str) -> String {
     )
 }
 
+/// Result of evaluating an array-capable formula.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrayResult {
+    /// Number of rows.
+    pub rows: usize,
+    /// Number of columns.
+    pub cols: usize,
+    /// Row-major values.
+    pub values: Vec<Value>,
+}
+
+impl ArrayResult {
+    fn scalar(value: Value) -> Self {
+        Self {
+            rows: 1,
+            cols: 1,
+            values: vec![value],
+        }
+    }
+
+    fn from_arg(arg: Arg) -> Self {
+        match arg {
+            Arg::Value(value) => Self::scalar(value),
+            Arg::Range { rows, cols, values } => Self { rows, cols, values },
+        }
+    }
+}
+
+fn parser_for<'a>(tokens: Vec<Token>, ctx: &Context<'a>) -> Parser<'a> {
+    Parser {
+        tokens,
+        pos: 0,
+        values: ctx.values,
+        formulas: ctx.formulas,
+        sheets: ctx.sheets,
+        sheet_order: ctx.sheet_order,
+        date_1904: ctx.date_1904,
+        sheet_key: ctx.sheet.map(str::to_ascii_uppercase),
+        visiting: Vec::new(),
+    }
+}
+
+fn eval_scalar_tokens(tokens: Vec<Token>, ctx: &Context<'_>) -> Result<Value, FormulaError> {
+    let mut parser = parser_for(tokens, ctx);
+    let value = parser.parse_expr()?;
+    if parser.pos != parser.tokens.len() {
+        return Err(FormulaError::Parse("trailing tokens".to_owned()));
+    }
+    Ok(value)
+}
+
+fn matching_paren(tokens: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Token::LParen | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBrace => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn strip_outer_parens(mut tokens: &[Token]) -> &[Token] {
+    loop {
+        if tokens.len() >= 2
+            && matches!(tokens.first(), Some(Token::LParen))
+            && matching_paren(tokens, 0) == Some(tokens.len() - 1)
+        {
+            tokens = &tokens[1..tokens.len() - 1];
+        } else {
+            return tokens;
+        }
+    }
+}
+
+fn operator_precedence(op: &str) -> u8 {
+    match op {
+        "=" | "<>" | "<" | ">" | "<=" | ">=" => 1,
+        "&" => 2,
+        "+" | "-" => 3,
+        "*" | "/" => 4,
+        "^" => 5,
+        _ => 0,
+    }
+}
+
+fn split_top_level_operator(tokens: &[Token]) -> Option<(usize, String)> {
+    let mut depth = 0usize;
+    let mut best: Option<(usize, String, u8)> = None;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen | Token::LBrace => {
+                depth += 1;
+                continue;
+            }
+            Token::RParen | Token::RBrace => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ => {}
+        }
+        if depth != 0 {
+            continue;
+        }
+        let Token::Op(op) = token else {
+            continue;
+        };
+        let precedence = operator_precedence(op);
+        if precedence == 0 {
+            continue;
+        }
+        if index == 0 {
+            continue;
+        }
+        if matches!(
+            tokens.get(index - 1),
+            Some(
+                Token::Op(_)
+                    | Token::Comma
+                    | Token::Semicolon
+                    | Token::LParen
+                    | Token::LBrace
+                    | Token::Colon
+                    | Token::Bang
+            )
+        ) {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(_, _, best_prec)| precedence <= *best_prec)
+        {
+            best = Some((index, op.clone(), precedence));
+        }
+    }
+    best.map(|(index, op, _)| (index, op))
+}
+
+fn split_top_level_args(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut args = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::LParen | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBrace => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                args.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    args.push(&tokens[start..]);
+    args
+}
+
+fn value_type_tag(value: &Value) -> u8 {
+    match value {
+        Value::Number(_) => 0,
+        Value::Text(_) => 1,
+        Value::Bool(_) => 2,
+        Value::Error(_) => 3,
+    }
+}
+
+fn apply_binary_value(op: &str, left: &Value, right: &Value) -> Value {
+    match op {
+        "=" | "<>" | "<" | ">" | "<=" | ">=" => match compare_values(left, right) {
+            Ok(ordering) => Value::Bool(match op {
+                "=" => ordering == Ordering::Equal,
+                "<>" => ordering != Ordering::Equal,
+                "<" => ordering == Ordering::Less,
+                ">" => ordering == Ordering::Greater,
+                "<=" => ordering != Ordering::Greater,
+                ">=" => ordering != Ordering::Less,
+                _ => false,
+            }),
+            Err(error) => Value::Error(error),
+        },
+        "&" => match (left.to_text(), right.to_text()) {
+            (Ok(a), Ok(b)) => Value::Text(format!("{a}{b}")),
+            (Err(error), _) | (_, Err(error)) => Value::Error(error),
+        },
+        "+" | "-" | "*" | "/" | "^" => match (left.to_number(), right.to_number()) {
+            (Ok(a), Ok(b)) => match op {
+                "+" => Value::finite(a + b),
+                "-" => Value::finite(a - b),
+                "*" => Value::finite(a * b),
+                "/" => {
+                    if b == 0.0 {
+                        Value::Error(ExcelError::DivisionByZero)
+                    } else {
+                        Value::finite(a / b)
+                    }
+                }
+                _ => Value::finite(a.powf(b)),
+            },
+            (Err(error), _) | (_, Err(error)) => Value::Error(error),
+        },
+        _ => Value::Error(ExcelError::Value),
+    }
+}
+
+fn apply_binary_arrays(op: &str, left: ArrayResult, right: ArrayResult) -> ArrayResult {
+    let left_scalar = left.rows == 1 && left.cols == 1;
+    let right_scalar = right.rows == 1 && right.cols == 1;
+    let (rows, cols) = if left_scalar {
+        (right.rows, right.cols)
+    } else if right_scalar || (left.rows == right.rows && left.cols == right.cols) {
+        (left.rows, left.cols)
+    } else {
+        return ArrayResult::scalar(Value::Error(ExcelError::Value));
+    };
+    let mut values = Vec::with_capacity(rows.saturating_mul(cols));
+    for row in 0..rows {
+        for col in 0..cols {
+            let left_value = if left_scalar {
+                &left.values[0]
+            } else {
+                &left.values[row * left.cols + col]
+            };
+            let right_value = if right_scalar {
+                &right.values[0]
+            } else {
+                &right.values[row * right.cols + col]
+            };
+            values.push(apply_binary_value(op, left_value, right_value));
+        }
+    }
+    ArrayResult { rows, cols, values }
+}
+
+fn transpose_array(array: ArrayResult) -> ArrayResult {
+    let mut values = Vec::with_capacity(array.values.len());
+    for col in 0..array.cols {
+        for row in 0..array.rows {
+            values.push(array.values[row * array.cols + col].clone());
+        }
+    }
+    ArrayResult {
+        rows: array.cols,
+        cols: array.rows,
+        values,
+    }
+}
+
+fn array_scalar_arg(
+    args: &[&[Token]],
+    index: usize,
+    ctx: &Context<'_>,
+    default: f64,
+) -> Result<f64, FormulaError> {
+    let Some(tokens) = args.get(index) else {
+        return Ok(default);
+    };
+    if tokens.is_empty() {
+        return Ok(default);
+    }
+    let value = eval_scalar_tokens(tokens.to_vec(), ctx)?;
+    match value.to_number() {
+        Ok(number) => Ok(number),
+        Err(error) => Err(FormulaError::Parse(format!(
+            "array argument is not numeric: {}",
+            error.as_str()
+        ))),
+    }
+}
+
+fn is_array_function(name: &str) -> bool {
+    matches!(name, "SEQUENCE" | "FILTER" | "SORT" | "UNIQUE")
+}
+
+fn eval_array_function(
+    name: &str,
+    args: &[&[Token]],
+    ctx: &Context<'_>,
+) -> Result<ArrayResult, FormulaError> {
+    match name {
+        "SEQUENCE" => {
+            if args.is_empty() {
+                return Err(FormulaError::Parse("SEQUENCE needs rows".to_owned()));
+            }
+            let rows = array_scalar_arg(args, 0, ctx, 1.0)?.trunc();
+            let cols = array_scalar_arg(args, 1, ctx, 1.0)?.trunc();
+            let start = array_scalar_arg(args, 2, ctx, 1.0)?;
+            let step = array_scalar_arg(args, 3, ctx, 1.0)?;
+            if rows < 1.0 || cols < 1.0 {
+                return Ok(ArrayResult::scalar(Value::Error(ExcelError::Value)));
+            }
+            let rows = rows as usize;
+            let cols = cols as usize;
+            if rows.saturating_mul(cols) > 1_000_000 {
+                return Ok(ArrayResult::scalar(Value::Error(ExcelError::Num)));
+            }
+            let mut values = Vec::with_capacity(rows * cols);
+            for index in 0..rows * cols {
+                values.push(Value::finite(start + index as f64 * step));
+            }
+            Ok(ArrayResult { rows, cols, values })
+        }
+        "FILTER" => {
+            if args.len() < 2 {
+                return Err(FormulaError::Parse(
+                    "FILTER needs array and include".to_owned(),
+                ));
+            }
+            let array = eval_array_expr(args[0], ctx)?;
+            let include = eval_array_expr(args[1], ctx)?;
+            let if_empty = args
+                .get(2)
+                .map(|tokens| eval_scalar_tokens(tokens.to_vec(), ctx))
+                .transpose()?;
+            let row_filter = include.rows == array.rows && include.cols == 1;
+            let col_filter = include.rows == 1 && include.cols == array.cols;
+            if !row_filter && !col_filter {
+                return Ok(ArrayResult::scalar(Value::Error(ExcelError::Value)));
+            }
+            if row_filter {
+                let mut values = Vec::new();
+                let mut kept = 0usize;
+                for row in 0..array.rows {
+                    let flag = include.values[row].truthy().unwrap_or(false);
+                    if !flag {
+                        continue;
+                    }
+                    kept += 1;
+                    values
+                        .extend_from_slice(&array.values[row * array.cols..(row + 1) * array.cols]);
+                }
+                if kept == 0 {
+                    return Ok(ArrayResult::scalar(
+                        if_empty.unwrap_or(Value::Error(ExcelError::Calc)),
+                    ));
+                }
+                return Ok(ArrayResult {
+                    rows: kept,
+                    cols: array.cols,
+                    values,
+                });
+            }
+            let mut values = Vec::new();
+            let mut kept = 0usize;
+            for col in 0..array.cols {
+                let flag = include.values[col].truthy().unwrap_or(false);
+                if !flag {
+                    continue;
+                }
+                kept += 1;
+                for row in 0..array.rows {
+                    values.push(array.values[row * array.cols + col].clone());
+                }
+            }
+            if kept == 0 {
+                return Ok(ArrayResult::scalar(
+                    if_empty.unwrap_or(Value::Error(ExcelError::Calc)),
+                ));
+            }
+            Ok(ArrayResult {
+                rows: array.rows,
+                cols: kept,
+                values,
+            })
+        }
+        "SORT" => {
+            if args.is_empty() {
+                return Err(FormulaError::Parse("SORT needs an array".to_owned()));
+            }
+            let array = eval_array_expr(args[0], ctx)?;
+            let sort_index = array_scalar_arg(args, 1, ctx, 1.0)?.trunc() as isize;
+            let sort_order = array_scalar_arg(args, 2, ctx, 1.0)?.trunc() as isize;
+            let by_col = array_scalar_arg(args, 3, ctx, 0.0)? != 0.0;
+            if by_col {
+                let transposed = transpose_array(array);
+                let sorted = sort_array_rows(transposed, sort_index, sort_order);
+                return Ok(transpose_array(sorted));
+            }
+            Ok(sort_array_rows(array, sort_index, sort_order))
+        }
+        "UNIQUE" => {
+            if args.is_empty() {
+                return Err(FormulaError::Parse("UNIQUE needs an array".to_owned()));
+            }
+            let array = eval_array_expr(args[0], ctx)?;
+            let by_col = array_scalar_arg(args, 1, ctx, 0.0)? != 0.0;
+            let exactly_once = array_scalar_arg(args, 2, ctx, 0.0)? != 0.0;
+            if by_col {
+                let transposed = transpose_array(array);
+                let unique = unique_array_rows(transposed, exactly_once);
+                return Ok(transpose_array(unique));
+            }
+            Ok(unique_array_rows(array, exactly_once))
+        }
+        _ => Err(FormulaError::Unknown(format!("function {name}"))),
+    }
+}
+
+fn sort_array_rows(array: ArrayResult, sort_index: isize, sort_order: isize) -> ArrayResult {
+    if sort_index < 1 || sort_index as usize > array.cols {
+        return ArrayResult::scalar(Value::Error(ExcelError::Value));
+    }
+    let column = sort_index as usize - 1;
+    let mut rows: Vec<Vec<Value>> = (0..array.rows)
+        .map(|row| array.values[row * array.cols..(row + 1) * array.cols].to_vec())
+        .collect();
+    rows.sort_by(|left, right| {
+        let ordering = compare_values(&left[column], &right[column]).unwrap_or(Ordering::Equal);
+        if sort_order < 0 {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+    let values = rows.into_iter().flatten().collect();
+    ArrayResult {
+        rows: array.rows,
+        cols: array.cols,
+        values,
+    }
+}
+
+fn unique_array_rows(array: ArrayResult, exactly_once: bool) -> ArrayResult {
+    let mut keys: Vec<String> = Vec::with_capacity(array.rows);
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for row in 0..array.rows {
+        let key = array.values[row * array.cols..(row + 1) * array.cols]
+            .iter()
+            .map(|value| format!("{}:{}", value_type_tag(value), value.to_cell_string()))
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        *counts.entry(key.clone()).or_insert(0) += 1;
+        keys.push(key);
+    }
+    let mut seen = BTreeSet::new();
+    let mut values = Vec::new();
+    let mut kept = 0usize;
+    for (row, key) in keys.iter().enumerate() {
+        if exactly_once {
+            if counts.get(key).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+        } else if !seen.insert(key.clone()) {
+            continue;
+        }
+        kept += 1;
+        values.extend_from_slice(&array.values[row * array.cols..(row + 1) * array.cols]);
+    }
+    ArrayResult {
+        rows: kept,
+        cols: array.cols,
+        values,
+    }
+}
+
+fn eval_array_expr(tokens: &[Token], ctx: &Context<'_>) -> Result<ArrayResult, FormulaError> {
+    let tokens = strip_outer_parens(tokens);
+    if tokens.is_empty() {
+        return Err(FormulaError::Parse("empty formula".to_owned()));
+    }
+    if let Some((index, op)) = split_top_level_operator(tokens) {
+        let left = eval_array_expr(&tokens[..index], ctx)?;
+        let right = eval_array_expr(&tokens[index + 1..], ctx)?;
+        return Ok(apply_binary_arrays(&op, left, right));
+    }
+    if matches!(tokens.first(), Some(Token::LBrace))
+        && matching_paren(tokens, 0) == Some(tokens.len() - 1)
+    {
+        let mut parser = parser_for(tokens.to_vec(), ctx);
+        parser.next();
+        let (rows, cols, values) = parser.parse_array_body()?;
+        if parser.pos == parser.tokens.len() {
+            return Ok(ArrayResult { rows, cols, values });
+        }
+    }
+    {
+        let mut parser = parser_for(tokens.to_vec(), ctx);
+        let range = if let Some(range) = parser.try_parse_whole_range_arg()? {
+            Some(range)
+        } else if let Some(range) = parser.try_parse_external_range_arg()? {
+            Some(range)
+        } else {
+            parser.try_parse_range_arg()?
+        };
+        if let Some(range) = range
+            && parser.pos == parser.tokens.len()
+        {
+            return Ok(ArrayResult::from_arg(range));
+        }
+    }
+    if let (Some(Token::Ident(name)), Some(Token::LParen)) = (tokens.first(), tokens.get(1))
+        && matching_paren(tokens, 1) == Some(tokens.len() - 1)
+        && is_array_function(name)
+    {
+        let inner = &tokens[2..tokens.len() - 1];
+        let args = split_top_level_args(inner);
+        return eval_array_function(name, &args, ctx);
+    }
+    let value = eval_scalar_tokens(tokens.to_vec(), ctx)?;
+    Ok(ArrayResult::scalar(value))
+}
+
+/// Evaluates a formula that may produce an array of values, preserving its
+/// row/column shape.
+pub fn evaluate_array_result(text: &str, ctx: &Context<'_>) -> Result<ArrayResult, FormulaError> {
+    let formula = text.trim_start_matches('=');
+    let tokens = tokenize(formula)?;
+    eval_array_expr(&tokens, ctx)
+}
+
+/// Returns true when a formula uses a `TEXT` format with an explicit color
+/// token such as `[Red]` or `[Color3]`. The color is stripped by the text
+/// formatter and reported as a conversion loss by the XLSX reader.
+#[must_use]
+pub fn text_uses_color_format(formula: &str) -> bool {
+    let upper = formula.to_ascii_uppercase();
+    if !upper.contains("TEXT(") {
+        return false;
+    }
+    let chars: Vec<char> = formula.chars().collect();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '[' {
+            let start = index + 1;
+            if let Some(offset) = chars[start..].iter().position(|ch| *ch == ']') {
+                let token: String = chars[start..start + offset].iter().collect();
+                let token = token.trim().to_ascii_uppercase();
+                let named = matches!(
+                    token.as_str(),
+                    "BLACK" | "BLUE" | "CYAN" | "GREEN" | "MAGENTA" | "RED" | "WHITE" | "YELLOW"
+                );
+                let indexed = token.starts_with("COLOR")
+                    && token[5..].chars().all(|ch| ch.is_ascii_digit())
+                    && token.len() > 5;
+                if named || indexed {
+                    return true;
+                }
+                index = start + offset + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    false
+}
+
 /// Evaluates a formula to a typed value (`Number`, `Text`, `Bool`, or Excel `Error`).
 pub fn evaluate_value(text: &str, ctx: &Context<'_>) -> Result<Value, FormulaError> {
     let formula = text.trim_start_matches('=');
@@ -2625,60 +3759,7 @@ pub fn evaluate_value(text: &str, ctx: &Context<'_>) -> Result<Value, FormulaErr
 /// Evaluates a formula that may produce an array of values (array constant or
 /// range at the top level); scalar expressions return a single value.
 pub fn evaluate_array_value(text: &str, ctx: &Context<'_>) -> Result<Vec<Value>, FormulaError> {
-    let formula = text.trim_start_matches('=');
-    let tokens = tokenize(formula)?;
-    if matches!(tokens.first(), Some(Token::LBrace)) {
-        let mut parser = Parser {
-            tokens,
-            pos: 0,
-            values: ctx.values,
-            formulas: ctx.formulas,
-            sheets: ctx.sheets,
-            sheet_order: ctx.sheet_order,
-            date_1904: ctx.date_1904,
-            sheet_key: ctx.sheet.map(str::to_ascii_uppercase),
-            visiting: Vec::new(),
-        };
-        parser.next();
-        let (_, _, values) = parser.parse_array_body()?;
-        if parser.pos == parser.tokens.len() {
-            return Ok(values);
-        }
-    }
-    let tokens = tokenize(formula)?;
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        values: ctx.values,
-        formulas: ctx.formulas,
-        sheets: ctx.sheets,
-        sheet_order: ctx.sheet_order,
-        date_1904: ctx.date_1904,
-        sheet_key: ctx.sheet.map(str::to_ascii_uppercase),
-        visiting: Vec::new(),
-    };
-    if let Some(Arg::Range { values, .. }) = parser.try_parse_range_arg()?
-        && parser.pos == parser.tokens.len()
-    {
-        return Ok(values);
-    }
-    let tokens = tokenize(formula)?;
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        values: ctx.values,
-        formulas: ctx.formulas,
-        sheets: ctx.sheets,
-        sheet_order: ctx.sheet_order,
-        date_1904: ctx.date_1904,
-        sheet_key: ctx.sheet.map(str::to_ascii_uppercase),
-        visiting: Vec::new(),
-    };
-    let value = parser.parse_expr()?;
-    if parser.pos != parser.tokens.len() {
-        return Err(FormulaError::Parse("trailing tokens".to_owned()));
-    }
-    Ok(vec![value])
+    evaluate_array_result(text, ctx).map(|result| result.values)
 }
 
 /// Evaluates a formula in the context of the sheet grid (numeric result).
@@ -3247,5 +4328,133 @@ mod tests {
         assert_eq!(evaluate("=SUM(A:A)", &c), Ok(3.0));
         assert_eq!(evaluate("=COUNT(A:A)", &c), Ok(2.0));
         assert_eq!(evaluate("=SUM(1:1)", &c), Ok(10.0));
+    }
+
+    #[test]
+    fn supports_dynamic_arrays_text_conditions_wildcards_and_datetime() {
+        let mut values = BTreeMap::new();
+        values.insert((0, 0), "3".to_owned());
+        values.insert((1, 0), "1".to_owned());
+        values.insert((2, 0), "2".to_owned());
+        values.insert((0, 1), "30".to_owned());
+        values.insert((1, 1), "10".to_owned());
+        values.insert((2, 1), "20".to_owned());
+        values.insert((0, 2), "1".to_owned());
+        values.insert((1, 2), "0".to_owned());
+        values.insert((2, 2), "1".to_owned());
+        values.insert((3, 0), "1".to_owned());
+        values.insert((4, 0), "2".to_owned());
+        values.insert((5, 0), "1".to_owned());
+        let formulas = BTreeMap::new();
+        let c = ctx(&values, &formulas);
+        let number = |value: f64| Value::Number(value);
+        assert_eq!(
+            evaluate_array_value("=SEQUENCE(3)", &c),
+            Ok(vec![number(1.0), number(2.0), number(3.0)])
+        );
+        assert_eq!(
+            evaluate_array_value("=SEQUENCE(2,2,10,5)", &c),
+            Ok(vec![number(10.0), number(15.0), number(20.0), number(25.0)])
+        );
+        assert_eq!(
+            evaluate_array_value("=FILTER(A1:A3,C1:C3)", &c),
+            Ok(vec![number(3.0), number(2.0)])
+        );
+        assert_eq!(
+            evaluate_array_value("=FILTER(A1:A3,A1:A3>1)", &c),
+            Ok(vec![number(3.0), number(2.0)])
+        );
+        assert_eq!(
+            evaluate_array_value("=SORT(A1:B3,1,1)", &c),
+            Ok(vec![
+                number(1.0),
+                number(10.0),
+                number(2.0),
+                number(20.0),
+                number(3.0),
+                number(30.0)
+            ])
+        );
+        assert_eq!(
+            evaluate_array_value("=SORT(A1:B3,2,-1)", &c),
+            Ok(vec![
+                number(3.0),
+                number(30.0),
+                number(2.0),
+                number(20.0),
+                number(1.0),
+                number(10.0)
+            ])
+        );
+        assert_eq!(
+            evaluate_array_value("=UNIQUE(A4:A6)", &c),
+            Ok(vec![number(1.0), number(2.0)])
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(0.5,\"hh:mm AM/PM\")", &c),
+            Ok(Value::Text("12:00 PM".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(0.75,\"h:mm AM/PM\")", &c),
+            Ok(Value::Text("6:00 PM".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(0.0,\"h:mm AM/PM\")", &c),
+            Ok(Value::Text("12:00 AM".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(1234567,\"#,##0,\"\"K\"\"\")", &c),
+            Ok(Value::Text("1,235K".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(150,\"[>100]\"\"big\"\";\"\"small\"\"\")", &c),
+            Ok(Value::Text("big".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(50,\"[>100]\"\"big\"\";\"\"small\"\"\")", &c),
+            Ok(Value::Text("small".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXT(0.5,\"[Red]hh:mm\")", &c),
+            Ok(Value::Text("12:00".to_owned()))
+        );
+        assert_eq!(evaluate("=FIND(\"a*\",\"abc\")", &c), Ok(1.0));
+        assert_eq!(evaluate("=SEARCH(\"a*\",\"abc\")", &c), Ok(1.0));
+        assert_eq!(evaluate("=SEARCH(\"b?\",\"abc\")", &c), Ok(2.0));
+        assert_eq!(evaluate("=SEARCH(\"~*\",\"a*b\")", &c), Ok(2.0));
+        assert_eq!(
+            evaluate_value("=SEARCH(\"z*\",\"abc\")", &c),
+            Ok(Value::Error(ExcelError::Value))
+        );
+        assert_eq!(
+            evaluate_value("=EXACT(\"a\",\"A\")", &c),
+            Ok(Value::Bool(false))
+        );
+        assert_eq!(
+            evaluate_value("=REPT(\"ab\",3)", &c),
+            Ok(Value::Text("ababab".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXTBEFORE(\"a-b-c\",\"-\",2)", &c),
+            Ok(Value::Text("a-b".to_owned()))
+        );
+        assert_eq!(
+            evaluate_value("=TEXTAFTER(\"a-b-c\",\"-\",2)", &c),
+            Ok(Value::Text("c".to_owned()))
+        );
+        assert_eq!(evaluate("=VALUE(\"1,234.5\")", &c), Ok(1234.5));
+        assert_eq!(
+            evaluate("=NUMBERVALUE(\"1.234,5\",\",\",\".\")", &c),
+            Ok(1234.5)
+        );
+        let time = evaluate("=TIME(12,30,0)", &c).expect("TIME");
+        assert!((time - 0.520_833_333_333_333_3).abs() < 1e-9, "TIME {time}");
+        assert_eq!(evaluate("=HOUR(TIME(12,30,45))", &c), Ok(12.0));
+        assert_eq!(evaluate("=MINUTE(TIME(12,30,45))", &c), Ok(30.0));
+        assert_eq!(evaluate("=SECOND(TIME(12,30,45))", &c), Ok(45.0));
+        let today = evaluate("=TODAY()", &c).expect("TODAY");
+        let now = evaluate("=NOW()", &c).expect("NOW");
+        assert!(today > 40000.0, "TODAY serial {today}");
+        assert!(now >= today, "NOW {now} before TODAY {today}");
     }
 }

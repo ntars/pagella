@@ -440,15 +440,15 @@ fn formula_sheet_references(xml: &str, sheet_names: &[String]) -> Option<Vec<usi
 /// Collects raw cell values and formula texts for one worksheet so
 /// cross-sheet formulas can be evaluated with a workbook-wide context.
 fn collect_sheet_raw_data(xml: &str, shared_strings: &[String]) -> Option<formula::SheetData> {
-    let document = Document::parse(xml).ok()?;
     let mut values: BTreeMap<(usize, usize), String> = BTreeMap::new();
     let mut formulas: BTreeMap<(usize, usize), String> = BTreeMap::new();
     let mut shared_masters: BTreeMap<String, ((usize, usize), String)> = BTreeMap::new();
     let mut shared_dependents: Vec<((usize, usize), String)> = Vec::new();
-    for row in document
-        .descendants()
-        .filter(|node| node.is_element() && node.tag_name().name() == "row")
-    {
+    for row_fragment in find_element_fragments(xml, "row") {
+        let Ok(row_doc) = Document::parse(row_fragment) else {
+            continue;
+        };
+        let row = row_doc.root_element();
         for cell in row
             .descendants()
             .filter(|node| node.is_element() && node.tag_name().name() == "c")
@@ -606,6 +606,57 @@ fn load_external_sheets(
     external
 }
 
+fn external_books_in_formula(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut books = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '[' {
+            let start = index + 1;
+            if let Some(offset) = chars[start..].iter().position(|ch| *ch == ']') {
+                let book: String = chars[start..start + offset].iter().collect();
+                if !book.trim().is_empty() {
+                    books.push(book.trim().to_owned());
+                }
+                index = start + offset + 1;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    books
+}
+
+fn load_external_link_parts(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive_names: &[String],
+) -> meta::ExternalLinks {
+    let mut links = meta::ExternalLinks::default();
+    for name in archive_names {
+        if !name.starts_with("xl/externalLinks/")
+            || !name.ends_with(".xml")
+            || name.contains("/_rels/")
+        {
+            continue;
+        }
+        let Ok(xml) = read_part(archive, name) else {
+            continue;
+        };
+        let (dir, file) = name
+            .rsplit_once('/')
+            .unwrap_or(("xl/externalLinks", name.as_str()));
+        let rels_path = format!("{dir}/_rels/{file}.rels");
+        let rels_xml = read_part(archive, &rels_path).ok();
+        links.parts.push(meta::ExternalLinkPart {
+            path: name.clone(),
+            xml,
+            rels_path: rels_xml.as_ref().map(|_| rels_path),
+            rels_xml,
+        });
+    }
+    links
+}
+
 fn parse_range_bounds(text: &str) -> Option<(usize, usize, usize, usize)> {
     let (start, end) = text.split_once(':').unwrap_or((text, text));
     let (start_col, start_row) = parse_cell_ref(start)?;
@@ -727,6 +778,111 @@ fn attr_value(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     node.attributes()
         .find(|attribute| attribute.name() == name)
         .map(|attribute| attribute.value().to_owned())
+}
+
+fn find_element_fragments<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let open_prefix = format!("<{tag}");
+    let close = format!("</{tag}>");
+    while let Some(rel) = xml[pos..].find(&open_prefix) {
+        let start = pos + rel;
+        let after = start + open_prefix.len();
+        let next = xml[after..].chars().next();
+        if !matches!(next, Some(ch) if ch.is_whitespace() || ch == '>' || ch == '/') {
+            pos = start + 1;
+            continue;
+        }
+        let bytes = xml.as_bytes();
+        let mut index = after;
+        let mut quote = 0u8;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if quote != 0 {
+                if byte == quote {
+                    quote = 0;
+                }
+            } else if byte == b'"' || byte == b'\'' {
+                quote = byte;
+            } else if byte == b'>' {
+                break;
+            }
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let self_closing = xml[start..index].trim_end().ends_with('/');
+        if self_closing {
+            out.push(&xml[start..=index]);
+            pos = index + 1;
+        } else if let Some(close_rel) = xml[index + 1..].find(&close) {
+            let close_start = index + 1 + close_rel;
+            let end = close_start + close.len();
+            out.push(&xml[start..end]);
+            pos = end;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn fragment_attribute(fragment: &str, name: &str) -> Option<String> {
+    let bytes = fragment.as_bytes();
+    let mut index = fragment.find('<')? + 1;
+    while index < bytes.len()
+        && !bytes[index].is_ascii_whitespace()
+        && bytes[index] != b'>'
+        && bytes[index] != b'/'
+    {
+        index += 1;
+    }
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] == b'>' || bytes[index] == b'/' {
+            break;
+        }
+        let attr_start = index;
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && bytes[index] != b'='
+            && bytes[index] != b'>'
+            && bytes[index] != b'/'
+        {
+            index += 1;
+        }
+        let attr_name = &fragment[attr_start..index];
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            continue;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || (bytes[index] != b'"' && bytes[index] != b'\'') {
+            continue;
+        }
+        let quote = bytes[index];
+        index += 1;
+        let value_start = index;
+        while index < bytes.len() && bytes[index] != quote {
+            index += 1;
+        }
+        let value = &fragment[value_start..index];
+        if index < bytes.len() {
+            index += 1;
+        }
+        if attr_name == name || attr_name.rsplit(':').next() == Some(name) {
+            return Some(value.to_owned());
+        }
+    }
+    None
 }
 
 fn normalize_path(base_dir: &str, target: &str) -> String {
@@ -1488,6 +1644,199 @@ fn parse_drawing_images(
     blocks
 }
 
+#[derive(Debug, Clone)]
+struct SheetTable {
+    name: String,
+    r0: usize,
+    c0: usize,
+    r1: usize,
+    c1: usize,
+    columns: Vec<String>,
+}
+
+fn load_sheet_tables(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    sheet_path: &str,
+    table_ids: &[String],
+) -> Vec<SheetTable> {
+    if table_ids.is_empty() {
+        return Vec::new();
+    }
+    let (base_dir, file_name) = sheet_path
+        .rsplit_once('/')
+        .unwrap_or(("xl/worksheets", sheet_path));
+    let rels_path = format!("{base_dir}/_rels/{file_name}.rels");
+    let rels = read_part(archive, &rels_path)
+        .ok()
+        .map(|xml| parse_relationships(&xml, base_dir))
+        .unwrap_or_default();
+    let mut tables = Vec::new();
+    for rid in table_ids {
+        let Some(target) = rels.get(rid) else {
+            continue;
+        };
+        let Ok(xml) = read_part(archive, target) else {
+            continue;
+        };
+        let Ok(document) = Document::parse(&xml) else {
+            continue;
+        };
+        let Some(table) = document
+            .descendants()
+            .find(|node| node.is_element() && node.tag_name().name() == "table")
+        else {
+            continue;
+        };
+        let Some(name) = table.attribute("name") else {
+            continue;
+        };
+        let Some((r0, c0, r1, c1)) = table.attribute("ref").and_then(parse_range_bounds) else {
+            continue;
+        };
+        let columns: Vec<String> = table
+            .descendants()
+            .filter(|node| node.is_element() && node.tag_name().name() == "tableColumn")
+            .filter_map(|node| node.attribute("name").map(str::to_owned))
+            .collect();
+        tables.push(SheetTable {
+            name: name.to_owned(),
+            r0,
+            c0,
+            r1,
+            c1,
+            columns,
+        });
+    }
+    tables
+}
+
+fn structured_range_replacement(table: &SheetTable, content: &str) -> Option<String> {
+    let trimmed = content.trim();
+    let (kind, column_name) = if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+    {
+        let parts: Vec<&str> = inner.split("],[").collect();
+        let kind = parts.first().map(|value| value.trim()).unwrap_or("");
+        let column = parts.get(1).map(|value| value.trim());
+        (kind, column)
+    } else {
+        (trimmed, None)
+    };
+    let (r0, r1, c0, c1) = if let Some(column_name) = column_name {
+        let column_index = table
+            .columns
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(column_name))?;
+        let col = table.c0 + column_index;
+        match kind.to_ascii_uppercase().as_str() {
+            "#ALL" => (table.r0, table.r1, col, col),
+            "#HEADERS" => (table.r0, table.r0, col, col),
+            "#DATA" => (table.r0 + 1, table.r1, col, col),
+            _ => return None,
+        }
+    } else {
+        match trimmed.to_ascii_uppercase().as_str() {
+            "#ALL" => (table.r0, table.r1, table.c0, table.c1),
+            "#DATA" => (table.r0 + 1, table.r1, table.c0, table.c1),
+            "#HEADERS" => (table.r0, table.r0, table.c0, table.c1),
+            _ => {
+                let column_index = table
+                    .columns
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(trimmed))?;
+                let col = table.c0 + column_index;
+                (table.r0 + 1, table.r1, col, col)
+            }
+        }
+    };
+    if r0 > r1 || c0 > c1 {
+        return Some("#REF!".to_owned());
+    }
+    let start = cell_reference(r0, c0);
+    let end = cell_reference(r1, c1);
+    Some(if start == end {
+        start
+    } else {
+        format!("{start}:{end}")
+    })
+}
+
+fn rewrite_structured_refs(formula: &str, tables: &[SheetTable]) -> String {
+    if tables.is_empty() {
+        return formula.to_owned();
+    }
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        if chars[index] == '"' {
+            out.push('"');
+            index += 1;
+            while index < chars.len() {
+                out.push(chars[index]);
+                if chars[index] == '"' {
+                    if index + 1 < chars.len() && chars[index + 1] == '"' {
+                        out.push('"');
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        let mut matched = false;
+        for table in tables {
+            let name_chars: Vec<char> = table.name.chars().collect();
+            if index + name_chars.len() >= chars.len() {
+                continue;
+            }
+            let same = name_chars
+                .iter()
+                .enumerate()
+                .all(|(offset, ch)| chars[index + offset].eq_ignore_ascii_case(ch));
+            if !same || chars[index + name_chars.len()] != '[' {
+                continue;
+            }
+            let bracket_start = index + name_chars.len();
+            let mut depth = 0usize;
+            let mut end = None;
+            for (offset, ch) in chars[bracket_start..].iter().enumerate() {
+                match ch {
+                    '[' => depth += 1,
+                    ']' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            end = Some(bracket_start + offset);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end) = end else {
+                continue;
+            };
+            let content: String = chars[bracket_start + 1..end].iter().collect();
+            if let Some(replacement) = structured_range_replacement(table, &content) {
+                out.push_str(&replacement);
+                index = end + 1;
+                matched = true;
+                break;
+            }
+        }
+        if matched {
+            continue;
+        }
+        out.push(chars[index]);
+        index += 1;
+    }
+    out
+}
+
 /// Read an XLSX workbook into an IR document.
 pub fn xlsx_to_ir(bytes: &[u8]) -> Result<IrDocument, XlsxError> {
     xlsx_to_ir_with_images(bytes).map(|(document, _media)| document)
@@ -1658,6 +2007,18 @@ pub fn xlsx_to_ir_with_images(
 
     // External workbook references use cached values from xl/externalLinks/*.
     let external_sheets = load_external_sheets(&mut archive, &archive_names);
+    let external_link_parts = load_external_link_parts(&mut archive, &archive_names);
+    if !external_link_parts.is_empty() {
+        annotations.push(Annotation {
+            page: 0,
+            kind: AnnotationKind::Other,
+            rect: Rect::default(),
+            contents: external_link_parts.to_json(),
+            alt: Some(meta::EXTERNAL_LINKS_ALT.to_owned()),
+            block: None,
+            resource: None,
+        });
+    }
 
     // Cross-sheet formula evaluation needs the raw values and formulas of
     // the sheets it references. Scan each sheet XML once without retaining
@@ -1854,12 +2215,15 @@ pub fn xlsx_to_ir_with_images(
             });
             continue;
         }
-        let sheet_doc =
-            Document::parse(&sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
-        let drawing_path = sheet_doc
-            .descendants()
-            .find(|node| node.is_element() && node.tag_name().name() == "drawing")
-            .and_then(|node| attr_value(node, "id"))
+        let table_ids: Vec<String> = find_element_fragments(&sheet_xml, "tablePart")
+            .into_iter()
+            .filter_map(|fragment| fragment_attribute(fragment, "id"))
+            .collect();
+        let sheet_tables = load_sheet_tables(&mut archive, &sheet_path, &table_ids);
+        let drawing_path = find_element_fragments(&sheet_xml, "drawing")
+            .into_iter()
+            .next()
+            .and_then(|fragment| fragment_attribute(fragment, "id"))
             .and_then(|rid| {
                 let (dir, file) = sheet_path.rsplit_once('/')?;
                 let rels_path = format!("{dir}/_rels/{file}.rels");
@@ -1867,36 +2231,38 @@ pub fn xlsx_to_ir_with_images(
                 let rels = parse_relationships(&rels_xml, dir);
                 rels.get(&rid).cloned()
             });
-        let conditional_formats: Vec<String> = sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "conditionalFormatting")
-            .filter_map(|node| sheet_xml.get(node.range()).map(str::to_owned))
+        let conditional_formats: Vec<String> =
+            find_element_fragments(&sheet_xml, "conditionalFormatting")
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        let data_validations: Vec<String> = find_element_fragments(&sheet_xml, "dataValidations")
+            .into_iter()
+            .map(str::to_owned)
             .collect();
-        let data_validations: Vec<String> = sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "dataValidations")
-            .filter_map(|node| sheet_xml.get(node.range()).map(str::to_owned))
-            .collect();
-        let auto_filter = sheet_doc
-            .descendants()
-            .find(|node| node.is_element() && node.tag_name().name() == "autoFilter")
-            .and_then(|node| sheet_xml.get(node.range()).map(str::to_owned));
-        let freeze = sheet_doc
-            .descendants()
-            .find(|node| node.is_element() && node.tag_name().name() == "pane")
-            .map(|pane| {
-                pane.attributes()
+        let auto_filter = find_element_fragments(&sheet_xml, "autoFilter")
+            .into_iter()
+            .next()
+            .map(str::to_owned);
+        let freeze = find_element_fragments(&sheet_xml, "pane")
+            .into_iter()
+            .next()
+            .and_then(|fragment| Document::parse(fragment).ok())
+            .map(|document| {
+                document
+                    .root_element()
+                    .attributes()
                     .map(|attribute| (attribute.name().to_owned(), attribute.value().to_owned()))
                     .collect::<Vec<_>>()
             });
 
         // Parse column widths.
         let mut col_widths: BTreeMap<usize, f64> = BTreeMap::new();
-        for cols in sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "cols")
-        {
-            for col in cols
+        for cols_fragment in find_element_fragments(&sheet_xml, "cols") {
+            let Ok(cols_doc) = Document::parse(cols_fragment) else {
+                continue;
+            };
+            for col in cols_doc
                 .descendants()
                 .filter(|node| node.is_element() && node.tag_name().name() == "col")
             {
@@ -1929,19 +2295,18 @@ pub fn xlsx_to_ir_with_images(
         let mut cell_style_ids: BTreeMap<(usize, usize), usize> = BTreeMap::new();
         let mut row_heights: BTreeMap<usize, String> = BTreeMap::new();
         let mut has_array_formula = false;
-        let mut has_external_reference = false;
+        let mut external_formula_cells: Vec<((usize, usize), String)> = Vec::new();
         let mut has_rich_text_unsupported = false;
         let mut rich_cells: BTreeMap<(usize, usize), Vec<meta::RichRun>> = BTreeMap::new();
         let mut array_formula_refs: BTreeMap<(usize, usize), String> = BTreeMap::new();
-        let has_hyperlink = sheet_doc
-            .descendants()
-            .any(|node| node.is_element() && node.tag_name().name() == "hyperlink");
+        let has_hyperlink = !find_element_fragments(&sheet_xml, "hyperlink").is_empty();
         let mut max_row = 0;
         let mut max_col = 0;
-        for row in sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "row")
-        {
+        for row_fragment in find_element_fragments(&sheet_xml, "row") {
+            let Ok(row_doc) = Document::parse(row_fragment) else {
+                continue;
+            };
+            let row = row_doc.root_element();
             let r = row
                 .attribute("r")
                 .and_then(|v| v.parse::<usize>().ok())
@@ -1989,7 +2354,7 @@ pub fn xlsx_to_ir_with_images(
                             && formula_text.contains(']')
                             && formula_text.contains('!')
                         {
-                            has_external_reference = true;
+                            external_formula_cells.push(((row_idx, col), formula_text.to_owned()));
                         }
                         if shared && let Some(si) = formula_node.attribute("si") {
                             shared_masters
@@ -2090,10 +2455,11 @@ pub fn xlsx_to_ir_with_images(
 
         let mut conditional_overrides: BTreeMap<(usize, usize), style::DxfStyle> = BTreeMap::new();
         let mut conditional_loss = false;
-        for formatting in sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "conditionalFormatting")
-        {
+        for formatting_xml in &conditional_formats {
+            let Ok(formatting_doc) = Document::parse(formatting_xml) else {
+                continue;
+            };
+            let formatting = formatting_doc.root_element();
             let cells = parse_sqref_cells(formatting.attribute("sqref").unwrap_or(""));
             for rule in formatting
                 .children()
@@ -2160,18 +2526,30 @@ pub fn xlsx_to_ir_with_images(
                 ),
             );
         }
-        if has_external_reference {
-            if workbook_sheets.keys().any(|key| key.contains('!')) {
+        for (pos, formula_text) in &external_formula_cells {
+            let books = external_books_in_formula(formula_text);
+            let cached = !books.is_empty()
+                && books.iter().all(|book| {
+                    let prefix = format!("{}!", book.to_ascii_uppercase());
+                    workbook_sheets.keys().any(|key| key.starts_with(&prefix))
+                });
+            if cached {
                 losses.record(
                     "xlsx_external_reference_cached",
                     Some(sheet_path.clone()),
-                    "XLSX external workbook reference uses cached xl/externalLinks values",
+                    format!(
+                        "XLSX external workbook reference at {} uses cached xl/externalLinks values",
+                        cell_reference(pos.0, pos.1)
+                    ),
                 );
             } else {
                 losses.record(
                     "xlsx_external_reference_omitted",
                     Some(sheet_path.clone()),
-                    "XLSX external workbook reference is evaluated as #REF!",
+                    format!(
+                        "XLSX external workbook reference at {} is evaluated as #REF!",
+                        cell_reference(pos.0, pos.1)
+                    ),
                 );
             }
         }
@@ -2190,10 +2568,38 @@ pub fn xlsx_to_ir_with_images(
             );
         }
 
+        // Parse merged cells into ranges before formula evaluation so dynamic
+        // array spill conflicts can detect merged targets.
+        let mut merged_ranges: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for merge_fragment in find_element_fragments(&sheet_xml, "mergeCell") {
+            let Some(ref_text) = fragment_attribute(merge_fragment, "ref") else {
+                continue;
+            };
+            let mut parts = ref_text.split(':');
+            let start_ref = parts.next().unwrap_or("");
+            let end_ref = parts.next().unwrap_or(start_ref);
+            if let (Some((start_col, start_row)), Some((end_col, end_row))) =
+                (parse_cell_ref(start_ref), parse_cell_ref(end_ref))
+            {
+                let (start_col, end_col) = (start_col.min(end_col), start_col.max(end_col));
+                let (start_row, end_row) = (start_row.min(end_row), start_row.max(end_row));
+                max_row = max_row.max(end_row + 1);
+                max_col = max_col.max(end_col + 1);
+                merged_ranges.push((start_row, end_row, start_col, end_col));
+            }
+        }
         // Evaluate formula cells; both numeric and text/error results are kept,
         // and raw numeric values feed formulas even when display formatting
         // (thousands separators/percent) changes the grid text.
+        let mut eval_formulas = formulas.clone();
+        if !sheet_tables.is_empty() {
+            for text in eval_formulas.values_mut() {
+                *text = rewrite_structured_refs(text, &sheet_tables);
+            }
+        }
         let mut evaluated_raw: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        let mut dynamic_spill_refs: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        let mut spill_conflicts: BTreeMap<(usize, usize), String> = BTreeMap::new();
         if !formulas.is_empty() {
             let mut formula_values = grid.clone();
             for (pos, raw) in &raw_numbers {
@@ -2201,39 +2607,37 @@ pub fn xlsx_to_ir_with_images(
             }
             let mut spilled_values: BTreeMap<(usize, usize), String> = BTreeMap::new();
             let mut spilled_top_lefts: BTreeMap<(usize, usize), String> = BTreeMap::new();
-            {
-                let context = formula::Context {
-                    values: &formula_values,
-                    formulas: &formulas,
-                    sheets: if workbook_sheets.is_empty() {
-                        None
-                    } else {
-                        Some(&workbook_sheets)
-                    },
-                    sheet_order: Some(sheet_order.as_slice()),
-                    sheet: Some(sheet_name.as_str()),
-                    date_1904,
-                };
-                for (pos, formula_text) in &formulas {
-                    let Some(array_ref) = array_formula_refs.get(pos) else {
-                        continue;
+            // Pass 1: evaluate array formulas and dynamic array spills.
+            for (pos, formula_text) in &eval_formulas {
+                let result = {
+                    let context = formula::Context {
+                        values: &formula_values,
+                        formulas: &eval_formulas,
+                        sheets: if workbook_sheets.is_empty() {
+                            None
+                        } else {
+                            Some(&workbook_sheets)
+                        },
+                        sheet_order: Some(sheet_order.as_slice()),
+                        sheet: Some(sheet_name.as_str()),
+                        date_1904,
                     };
+                    formula::evaluate_array_result(formula_text, &context)
+                };
+                let Ok(result) = result else {
+                    continue;
+                };
+                if let Some(array_ref) = array_formula_refs.get(pos) {
                     let Some((r0, c0, r1, c1)) = parse_range_bounds(array_ref) else {
                         continue;
                     };
                     let rows = r1 - r0 + 1;
                     let cols = c1 - c0 + 1;
                     let cells = rows.saturating_mul(cols);
-                    if cells <= 1 {
+                    if cells <= 1 || result.values.len() < cells {
                         continue;
                     }
-                    let Ok(values) = formula::evaluate_array_value(formula_text, &context) else {
-                        continue;
-                    };
-                    if values.len() < cells {
-                        continue;
-                    }
-                    for (offset, value) in values.into_iter().take(cells).enumerate() {
+                    for (offset, value) in result.values.into_iter().take(cells).enumerate() {
                         let row = r0 + offset / cols;
                         let col = c0 + offset % cols;
                         let raw = value.to_cell_string();
@@ -2242,14 +2646,105 @@ pub fn xlsx_to_ir_with_images(
                         }
                         spilled_values.insert((row, col), raw);
                     }
+                    continue;
+                }
+                if result.values.len() <= 1 {
+                    continue;
+                }
+                let rows = result.rows.max(1);
+                let cols = result.cols.max(1);
+                let r0 = pos.0;
+                let c0 = pos.1;
+                let r1 = r0 + rows - 1;
+                let c1 = c0 + cols - 1;
+                let mut conflict = r1 >= 1_048_576 || c1 >= 16_384;
+                if !conflict {
+                    for &(mr0, mr1, mc0, mc1) in &merged_ranges {
+                        if r0 <= mr1 && r1 >= mr0 && c0 <= mc1 && c1 >= mc0 {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                }
+                if !conflict {
+                    'cells: for row in r0..=r1 {
+                        for col in c0..=c1 {
+                            if (row, col) == *pos {
+                                continue;
+                            }
+                            if eval_formulas.contains_key(&(row, col))
+                                || spilled_values.contains_key(&(row, col))
+                                || grid.get(&(row, col)).is_some_and(|value| !value.is_empty())
+                            {
+                                conflict = true;
+                                break 'cells;
+                            }
+                        }
+                    }
+                }
+                if conflict {
+                    spill_conflicts.insert(
+                        *pos,
+                        format!("{}:{}", cell_reference(r0, c0), cell_reference(r1, c1)),
+                    );
+                    continue;
+                }
+                let array_ref = format!("{}:{}", cell_reference(r0, c0), cell_reference(r1, c1));
+                dynamic_spill_refs.insert(*pos, array_ref);
+                for (offset, value) in result.values.into_iter().enumerate() {
+                    let row = r0 + offset / cols;
+                    let col = c0 + offset % cols;
+                    let raw = value.to_cell_string();
+                    if (row, col) == *pos {
+                        spilled_top_lefts.insert(*pos, raw.clone());
+                    }
+                    spilled_values.insert((row, col), raw);
                 }
             }
             for (pos, raw) in &spilled_values {
                 formula_values.insert(*pos, raw.clone());
             }
+            for pos in spill_conflicts.keys() {
+                formula_values.insert(*pos, "#SPILL!".to_owned());
+                evaluated_raw.insert(*pos, "#SPILL!".to_owned());
+            }
+            for (pos, array_ref) in &dynamic_spill_refs {
+                losses.record(
+                    "xlsx_dynamic_array_spilled",
+                    Some(sheet_path.clone()),
+                    format!(
+                        "XLSX dynamic array formula at {} spilled to {}",
+                        cell_reference(pos.0, pos.1),
+                        array_ref
+                    ),
+                );
+            }
+            for (pos, range) in &spill_conflicts {
+                losses.record(
+                    "xlsx_spill_conflict",
+                    Some(sheet_path.clone()),
+                    format!(
+                        "XLSX dynamic array formula at {} conflicts in {} and was replaced by #SPILL!",
+                        cell_reference(pos.0, pos.1),
+                        range
+                    ),
+                );
+            }
+            for (pos, formula_text) in &formulas {
+                if formula::text_uses_color_format(formula_text) {
+                    losses.record(
+                        "xlsx_text_format_color_omitted",
+                        Some(sheet_path.clone()),
+                        format!(
+                            "XLSX TEXT format color token at {} is not rendered in flow formats",
+                            cell_reference(pos.0, pos.1)
+                        ),
+                    );
+                }
+            }
             let context = formula::Context {
                 values: &formula_values,
-                formulas: &formulas,
+                formulas: &eval_formulas,
                 sheets: if workbook_sheets.is_empty() {
                     None
                 } else {
@@ -2260,7 +2755,7 @@ pub fn xlsx_to_ir_with_images(
                 date_1904,
             };
             let mut evaluated: Vec<((usize, usize), String)> = Vec::new();
-            for (pos, formula_text) in &formulas {
+            for (pos, formula_text) in &eval_formulas {
                 if let Some(raw) = spilled_top_lefts.get(pos) {
                     evaluated_raw.insert(*pos, raw.clone());
                     let display = cell_styles
@@ -2276,8 +2771,19 @@ pub fn xlsx_to_ir_with_images(
                     evaluated.push((*pos, display));
                     continue;
                 }
-                match formula::evaluate_value(formula_text, &context) {
-                    Ok(value) => {
+                if spill_conflicts.contains_key(pos) {
+                    let raw = "#SPILL!".to_owned();
+                    evaluated_raw.insert(*pos, raw.clone());
+                    evaluated.push((*pos, raw));
+                    continue;
+                }
+                match formula::evaluate_array_result(formula_text, &context) {
+                    Ok(result) => {
+                        let value = result
+                            .values
+                            .into_iter()
+                            .next()
+                            .unwrap_or(formula::Value::Number(0.0));
                         let raw = value.to_cell_string();
                         evaluated_raw.insert(*pos, raw.clone());
                         let display = cell_styles
@@ -2340,7 +2846,10 @@ pub fn xlsx_to_ir_with_images(
         for (pos, formula) in &formulas {
             let entry = meta_cells.entry(*pos).or_default();
             entry.formula = Some(formula.clone());
-            if let Some(array_ref) = array_formula_refs.get(pos) {
+            if let Some(array_ref) = array_formula_refs
+                .get(pos)
+                .or_else(|| dynamic_spill_refs.get(pos))
+            {
                 entry.array = Some(array_ref.clone());
             }
             if let Some(raw) = evaluated_raw.get(pos) {
@@ -2362,28 +2871,6 @@ pub fn xlsx_to_ir_with_images(
             ));
         }
 
-        // Parse merged cells into CEF-style ranges and a per-cell span grid
-        // (row-major rows*columns: 0 = continuation, >1 = vertical span of a
-        // restart cell, contiguous 0s to the right = horizontal span).
-        let mut merged_ranges: Vec<(usize, usize, usize, usize)> = Vec::new();
-        for merge in sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "mergeCell")
-        {
-            let ref_text = merge.attribute("ref").unwrap_or("");
-            let mut parts = ref_text.split(':');
-            let start_ref = parts.next().unwrap_or("");
-            let end_ref = parts.next().unwrap_or(start_ref);
-            if let (Some((start_col, start_row)), Some((end_col, end_row))) =
-                (parse_cell_ref(start_ref), parse_cell_ref(end_ref))
-            {
-                let (start_col, end_col) = (start_col.min(end_col), start_col.max(end_col));
-                let (start_row, end_row) = (start_row.min(end_row), start_row.max(end_row));
-                max_row = max_row.max(end_row + 1);
-                max_col = max_col.max(end_col + 1);
-                merged_ranges.push((start_row, end_row, start_col, end_col));
-            }
-        }
         let mut cell_spans = vec![1usize; max_row.saturating_mul(max_col)];
         for &(r0, r1, c0, c1) in &merged_ranges {
             for r in r0..=r1 {
@@ -2401,10 +2888,10 @@ pub fn xlsx_to_ir_with_images(
         }
 
         // Pagination: explicit `<rowBreaks>` plus a default of 40 rows per page.
-        let mut breaks: Vec<usize> = sheet_doc
-            .descendants()
-            .filter(|node| node.is_element() && node.tag_name().name() == "brk")
-            .filter_map(|node| node.attribute("id").and_then(|v| v.parse::<usize>().ok()))
+        let mut breaks: Vec<usize> = find_element_fragments(&sheet_xml, "brk")
+            .into_iter()
+            .filter_map(|fragment| fragment_attribute(fragment, "id"))
+            .filter_map(|id| id.parse::<usize>().ok())
             .collect();
         breaks.sort_unstable();
         let sheet_meta = meta::SheetMeta {
@@ -2417,8 +2904,8 @@ pub fn xlsx_to_ir_with_images(
             auto_filter,
         };
         let sheet_has_meta = !sheet_meta.is_empty();
-        // The XML DOM is no longer needed; release it before building rows.
-        drop(sheet_doc);
+        // The sheet XML is no longer needed; release it before building rows.
+        drop(sheet_xml);
 
         // Flatten grid into text table rows, clipped to the print area.
         // Values are moved out of the grid so large sheets do not keep two
@@ -2776,6 +3263,30 @@ mod tests {
         let ir = xlsx_to_ir(&archive).expect("convert minimal xlsx");
         assert_eq!(ir.source_format, pagella_ir::source::SourceFormat::Xlsx);
         assert!(!ir.pages.is_empty());
+    }
+
+    #[test]
+    fn scans_sheet_fragments_without_building_a_full_dom() {
+        let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row></sheetData><mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/></mergeCells><drawing r:id="rId1"/><tableParts count="1"><tablePart r:id="rId2"/></tableParts></worksheet>"#;
+        let rows = find_element_fragments(xml, "row");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("<v>1</v>"));
+        let merges = find_element_fragments(xml, "mergeCell");
+        assert_eq!(merges.len(), 2);
+        assert_eq!(
+            fragment_attribute(merges[1], "ref").as_deref(),
+            Some("C1:D2")
+        );
+        let drawing = find_element_fragments(xml, "drawing");
+        assert_eq!(
+            fragment_attribute(drawing[0], "id").as_deref(),
+            Some("rId1")
+        );
+        let table_part = find_element_fragments(xml, "tablePart");
+        assert_eq!(
+            fragment_attribute(table_part[0], "id").as_deref(),
+            Some("rId2")
+        );
     }
 
     fn xlsx_archive() -> Vec<u8> {
@@ -3972,6 +4483,7 @@ mod drawing_image_tests {
 #[cfg(test)]
 mod formula_phase4_tests {
     use super::*;
+    use crate::write::ir_to_xlsx;
 
     fn dynamic_array_external_xlsx() -> Vec<u8> {
         use std::io::Write as _;
@@ -4007,6 +4519,254 @@ mod formula_phase4_tests {
             }
         }
         buf
+    }
+
+    fn dynamic_spill_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r##"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><f>SEQUENCE(3)</f><v>0</v></c><c r="B1"><f>SORT({3;1;2})</f><v>0</v></c><c r="C1"><f>UNIQUE({1;2;1;3})</f><v>0</v></c><c r="D1"><f>FILTER({10;20;30},E1:E3)</f><v>0</v></c><c r="E1"><v>1</v></c><c r="F1"><f>SEQUENCE(2,2)</f><v>0</v></c><c r="H1"><f>SEQUENCE(3)</f><v>0</v></c><c r="H2"><v>99</v></c><c r="I1"><f>SEQUENCE(2)</f><v>0</v></c><c r="J1"><f>SEQUENCE(3)</f><v>0</v></c><c r="K2"><f>SEQUENCE(2)</f><v>0</v></c><c r="L1"><f>SEQUENCE(3)</f><v>0</v></c><c r="M1"><f>SEQUENCE(3)</f><v>0</v></c><c r="M2"><f>SEQUENCE(2)</f><v>0</v></c></row><row r="2"><c r="E2"><v>0</v></c><c r="E3"><v>1</v></c></row><row r="4"><c r="A4"><f>TEXT(0.75,"h:mm AM/PM")</f><v>0</v></c><c r="B4"><f>TIME(12,30,0)</f><v>0</v></c><c r="C4"><f>HOUR(TIME(12,30,0))</f><v>0</v></c><c r="D4"><f>EXACT("a","A")</f><v>0</v></c><c r="E4"><f>REPT("ab",3)</f><v>0</v></c><c r="F4"><f>TEXTBEFORE("a-b-c","-",2)</f><v>0</v></c><c r="G4"><f>TEXTAFTER("a-b-c","-",2)</f><v>0</v></c><c r="H4"><f>VALUE("1,234.5")</f><v>0</v></c><c r="I4"><f>SEARCH("a*","abc")</f><v>0</v></c></row><row r="5"><c r="A5"><f>TEXT(1234567,"#,##0,""K""")</f><v>0</v></c><c r="B5"><f>TEXT(150,"[&gt;100]""big"";""small""")</f><v>0</v></c><c r="C5"><f>TEXT(0.5,"[Red]hh:mm")</f><v>0</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="I2:I3"/></mergeCells></worksheet>"##,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn spills_dynamic_arrays_detects_conflicts_and_round_trips_metadata() {
+        let ir = xlsx_to_ir(&dynamic_spill_xlsx()).expect("read dynamic spill xlsx");
+        let lines: Vec<&str> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.trim_end_matches('\t')),
+                _ => None,
+            })
+            .collect();
+        for expected in [
+            "1	1	1	10	1	1	2	#SPILL!	#SPILL!	1		1	#SPILL!",
+            "2	2	2	30	0	3	4	99		2	1	2	1",
+            "3	3	3		1					3	2	3	2",
+            "6:00 PM	0.5208333333333334	12	FALSE	ababab	a-b	c	1234.5	1",
+            "1,235K	big	12:00",
+        ] {
+            assert!(
+                lines.contains(&expected),
+                "missing row {expected:?} in {lines:?}"
+            );
+        }
+        let has_loss = |kind: &str| {
+            ir.losses.records.iter().any(|loss| {
+                loss.kind == kind && loss.path.as_deref() == Some("xl/worksheets/sheet1.xml")
+            })
+        };
+        assert!(
+            has_loss("xlsx_dynamic_array_spilled"),
+            "losses: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_spill_conflict"),
+            "losses: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_text_format_color_omitted"),
+            "losses: {:?}",
+            ir.losses.records
+        );
+        let bytes = ir_to_xlsx(&ir).expect("write dynamic spill xlsx");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open output");
+        let mut sheet1 = String::new();
+        {
+            use std::io::Read as _;
+            archive
+                .by_name("xl/worksheets/sheet1.xml")
+                .expect("sheet1")
+                .read_to_string(&mut sheet1)
+                .expect("read sheet1");
+        }
+        for needle in [
+            "<f t=\"array\" ref=\"A1:A3\">SEQUENCE(3)</f><v>1</v>",
+            "<c r=\"A2\"><v>2</v></c>",
+            "<f t=\"array\" ref=\"B1:B3\">SORT({3;1;2})</f><v>1</v>",
+            "<f t=\"array\" ref=\"F1:G2\">SEQUENCE(2,2)</f><v>1</v>",
+            "<c r=\"G2\"><v>4</v></c>",
+            "<f t=\"array\" ref=\"M2:M3\">SEQUENCE(2)</f><v>1</v>",
+            "<f>SEQUENCE(3)</f><v>#SPILL!</v>",
+        ] {
+            assert!(sheet1.contains(needle), "missing {needle}: {sheet1}");
+        }
+    }
+
+    fn structured_table_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/worksheets/_rels/sheet1.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/tables/table1.xml",
+                    r#"<?xml version="1.0"?><table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="Table1" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Amount"/></tableColumns></table>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>a</t></is></c><c r="B2"><v>10</v></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>b</t></is></c><c r="B3"><v>20</v></c></row><row r="4"><c r="A4"><f>SUM(Table1[Amount])</f><v>0</v></c><c r="B4"><f>SUM(Table1[[#Data],[Amount]])</f><v>0</v></c><c r="C4"><f>SUM(Table1[#All])</f><v>0</v></c></row></sheetData><tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>"#,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn evaluates_structured_table_references_and_preserves_formula_text() {
+        let ir = xlsx_to_ir(&structured_table_xlsx()).expect("read table xlsx");
+        let lines: Vec<&str> = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.trim_end_matches('\t')),
+                _ => None,
+            })
+            .collect();
+        for expected in ["Name\tAmount", "a\t10", "b\t20", "30\t30\t30"] {
+            assert!(
+                lines.contains(&expected),
+                "missing {expected:?} in {lines:?}"
+            );
+        }
+        let bytes = ir_to_xlsx(&ir).expect("write table xlsx");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open output");
+        let mut sheet1 = String::new();
+        {
+            use std::io::Read as _;
+            archive
+                .by_name("xl/worksheets/sheet1.xml")
+                .expect("sheet1")
+                .read_to_string(&mut sheet1)
+                .expect("read sheet1");
+        }
+        for needle in [
+            "<f>SUM(Table1[Amount])</f><v>30</v>",
+            "<f>SUM(Table1[[#Data],[Amount]])</f><v>30</v>",
+            "<f>SUM(Table1[#All])</f><v>30</v>",
+        ] {
+            assert!(sheet1.contains(needle), "missing {needle}: {sheet1}");
+        }
+    }
+
+    #[test]
+    fn round_trips_external_link_parts_and_per_formula_losses() {
+        let ir = xlsx_to_ir(&dynamic_array_external_xlsx()).expect("read external xlsx");
+        let cached: Vec<_> = ir
+            .losses
+            .records
+            .iter()
+            .filter(|loss| loss.kind == "xlsx_external_reference_cached")
+            .collect();
+        let omitted: Vec<_> = ir
+            .losses
+            .records
+            .iter()
+            .filter(|loss| loss.kind == "xlsx_external_reference_omitted")
+            .collect();
+        assert_eq!(cached.len(), 2, "cached losses: {:?}", ir.losses.records);
+        assert_eq!(omitted.len(), 1, "omitted losses: {:?}", ir.losses.records);
+        assert!(
+            cached
+                .iter()
+                .all(|loss| loss.message.contains("A3") || loss.message.contains("B3"))
+        );
+        assert!(omitted[0].message.contains("C3"));
+        let bytes = ir_to_xlsx(&ir).expect("write external xlsx");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open output");
+        let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        names.sort();
+        for expected in [
+            "xl/externalLinks/externalLink1.xml",
+            "xl/externalLinks/_rels/externalLink1.xml.rels",
+        ] {
+            assert!(
+                names.iter().any(|name| name == expected),
+                "missing {expected}: {names:?}"
+            );
+        }
+        let mut workbook = String::new();
+        let mut workbook_rels = String::new();
+        let mut external = String::new();
+        {
+            use std::io::Read as _;
+            archive
+                .by_name("xl/workbook.xml")
+                .expect("workbook")
+                .read_to_string(&mut workbook)
+                .expect("read workbook");
+            archive
+                .by_name("xl/_rels/workbook.xml.rels")
+                .expect("rels")
+                .read_to_string(&mut workbook_rels)
+                .expect("read rels");
+            archive
+                .by_name("xl/externalLinks/externalLink1.xml")
+                .expect("external")
+                .read_to_string(&mut external)
+                .expect("read external");
+        }
+        assert!(
+            workbook.contains(
+                "<externalReferences><externalReference r:id=\"rIdExt1\"/></externalReferences>"
+            ),
+            "workbook: {workbook}"
+        );
+        assert!(
+            workbook_rels.contains("Target=\"externalLinks/externalLink1.xml\""),
+            "rels: {workbook_rels}"
+        );
+        assert!(
+            external.contains("<v>10</v>") && external.contains("<v>30</v>"),
+            "external: {external}"
+        );
+        let inner = archive.into_inner();
+        let back = xlsx_to_ir(inner.get_ref()).expect("re-read external xlsx");
+        let lines: Vec<&str> = back.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.contains(&"10	60	#REF!"), "rows: {lines:?}");
     }
 
     #[test]
@@ -4047,18 +4807,34 @@ mod formula_phase4_tests {
             "array loss: {:?}",
             ir.losses.records
         );
-        assert!(
-            has_loss("xlsx_external_reference_cached", "xl/worksheets/sheet1.xml"),
-            "external cached loss: {:?}",
+        let cached: Vec<_> = ir
+            .losses
+            .records
+            .iter()
+            .filter(|loss| loss.kind == "xlsx_external_reference_cached")
+            .collect();
+        let omitted: Vec<_> = ir
+            .losses
+            .records
+            .iter()
+            .filter(|loss| loss.kind == "xlsx_external_reference_omitted")
+            .collect();
+        assert_eq!(
+            cached.len(),
+            2,
+            "external cached losses: {:?}",
+            ir.losses.records
+        );
+        assert_eq!(
+            omitted.len(),
+            1,
+            "external omitted losses: {:?}",
             ir.losses.records
         );
         assert!(
-            !ir.losses
-                .records
-                .iter()
-                .any(|loss| loss.kind == "xlsx_external_reference_omitted"),
-            "cached external link must not be reported omitted: {:?}",
-            ir.losses.records
+            omitted[0].message.contains("C3"),
+            "omitted message: {}",
+            omitted[0].message
         );
     }
 }

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 pub(crate) const META_PREFIX: &str = "xlsx-meta:";
 pub(crate) const STYLES_ALT: &str = "xlsx-styles";
+pub(crate) const EXTERNAL_LINKS_ALT: &str = "xlsx-external-links";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RichRun {
@@ -62,6 +63,71 @@ impl RichRun {
             color,
             font_size: object.get("font_size").and_then(Value::as_f64),
         })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ExternalLinkPart {
+    pub(crate) path: String,
+    pub(crate) xml: String,
+    pub(crate) rels_path: Option<String>,
+    pub(crate) rels_xml: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ExternalLinks {
+    pub(crate) parts: Vec<ExternalLinkPart>,
+}
+
+impl ExternalLinks {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    pub(crate) fn to_json(&self) -> String {
+        let parts: Vec<serde_json::Value> = self
+            .parts
+            .iter()
+            .map(|part| {
+                let mut object = Map::new();
+                object.insert("path".to_owned(), json!(part.path));
+                object.insert("xml".to_owned(), json!(part.xml));
+                if let Some(rels_path) = &part.rels_path {
+                    object.insert("rels_path".to_owned(), json!(rels_path));
+                }
+                if let Some(rels_xml) = &part.rels_xml {
+                    object.insert("rels_xml".to_owned(), json!(rels_xml));
+                }
+                Value::Object(object)
+            })
+            .collect();
+        json!({"parts": parts}).to_string()
+    }
+
+    pub(crate) fn from_json(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let parts = value.get("parts")?.as_array()?;
+        let mut out = Vec::new();
+        for part in parts {
+            let object = part.as_object()?;
+            let path = object.get("path")?.as_str()?.to_owned();
+            let xml = object.get("xml")?.as_str()?.to_owned();
+            let rels_path = object
+                .get("rels_path")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let rels_xml = object
+                .get("rels_xml")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            out.push(ExternalLinkPart {
+                path,
+                xml,
+                rels_path,
+                rels_xml,
+            });
+        }
+        Some(Self { parts: out })
     }
 }
 
