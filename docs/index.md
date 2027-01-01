@@ -38,7 +38,7 @@
 ## 当前状态
 
 `1.0.0`（2026-12-31 发布）。核心能力可用：PDF/OFD/DOCX/XLSX/PPTX/EPUB/XLS/DOC/PPT/UOF/WPS/ET/DPS/CAJ/KDH/CEB/CEBX/SEP/TXT 读取与转换（自研 CAJ1/CEB1/CEBX/SEP1 容器与 UOF/WPS 最小包），PDF 渲染/写入/签章/PDF-UA 标注，公文版式与 clreq 排版，国密 SM2/SM3/SM4，电子发票/证照字段抽取；真扫描件 OCR、真实厂商 CAJ/CEB/SEP 全量解析与 CFF 大字符集子集仍在补齐。
-质量门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（66 块 / 955 tests）、`make check-wasm`、`scripts/cleanroom_check.sh`、`scripts/pagella_goal_gate.sh`、`scripts/verify_claims.sh`。
+质量门禁：`cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（66 块 / 957 tests）、`make check-wasm`、`scripts/cleanroom_check.sh`、`scripts/pagella_goal_gate.sh`、`scripts/verify_claims.sh`。
 
 ## 原则
 

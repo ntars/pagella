@@ -947,7 +947,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                 rows,
                 columns,
                 column_widths,
-                ..
+                row_spans,
             } = &block.kind
                 && let Some(styles) = cell_styles.get(&(page_index, block_index as u32))
             {
@@ -985,18 +985,24 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                     } else if total_width <= 0.0 {
                         widths = vec![column_width / *columns as f64; *columns];
                     }
+                    let row_heights: Vec<f64> = (0..*rows)
+                        .map(|row| {
+                            let row_styles = styles.get(row).and_then(|entry| entry.as_ref());
+                            let max_font_size = row_styles
+                                .map(|cells_style| {
+                                    cells_style
+                                        .values()
+                                        .filter_map(|style| style.font_size)
+                                        .filter(|size| size.is_finite() && *size > 0.0)
+                                        .fold(12.0f64, f64::max)
+                                })
+                                .unwrap_or(12.0);
+                            (max_font_size * 1.4 + 4.0).max(16.0)
+                        })
+                        .collect();
                     for row in 0..*rows {
                         let row_styles = styles.get(row).and_then(|entry| entry.as_ref());
-                        let max_font_size = row_styles
-                            .map(|cells_style| {
-                                cells_style
-                                    .values()
-                                    .filter_map(|style| style.font_size)
-                                    .filter(|size| size.is_finite() && *size > 0.0)
-                                    .fold(12.0f64, f64::max)
-                            })
-                            .unwrap_or(12.0);
-                        let row_height = (max_font_size * 1.4 + 4.0).max(16.0);
+                        let row_height = row_heights.get(row).copied().unwrap_or(20.0);
                         if cursor_y + row_height > height - margin.bottom && !current.is_empty() {
                             advance_column_or_page(
                                 &mut pages,
@@ -1017,16 +1023,54 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                 .get(cell_column)
                                 .copied()
                                 .unwrap_or(column_width / (*columns).max(1) as f64);
-                            let style =
-                                row_styles.and_then(|cells_style| cells_style.get(&cell_column));
+                            let span = row_spans
+                                .get(row * *columns + cell_column)
+                                .copied()
+                                .unwrap_or(1);
+                            if span == 0 {
+                                cell_x += cell_width;
+                                continue;
+                            }
+                            let mut hspan = 1usize;
+                            while cell_column + hspan < *columns
+                                && row_spans
+                                    .get(row * *columns + cell_column + hspan)
+                                    .copied()
+                                    .unwrap_or(1)
+                                    == 0
+                            {
+                                hspan += 1;
+                            }
+                            let vspan = span.max(1).min(*rows - row);
+                            let merged_width: f64 = widths
+                                .iter()
+                                .skip(cell_column)
+                                .take(hspan)
+                                .sum::<f64>()
+                                .max(cell_width);
+                            let merged_height: f64 = row_heights
+                                .iter()
+                                .skip(row)
+                                .take(vspan)
+                                .sum::<f64>()
+                                .max(row_height);
+                            let style = row_styles
+                                .and_then(|cells_style| cells_style.get(&cell_column))
+                                .or_else(|| {
+                                    (0..hspan).find_map(|offset| {
+                                        row_styles.and_then(|cells_style| {
+                                            cells_style.get(&(cell_column + offset))
+                                        })
+                                    })
+                                });
                             if let Some(style) = style
                                 && (style.fill.is_some() || style.border.is_some())
                             {
                                 current.rects.push(LayoutRect {
                                     x: cell_x,
                                     y: cursor_y,
-                                    width: cell_width,
-                                    height: row_height,
+                                    width: merged_width,
+                                    height: merged_height,
                                     fill: style.fill,
                                     stroke: style.border,
                                 });
@@ -1046,9 +1090,9 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                     .unwrap_or("left");
                                 let x = match align {
                                     "center" => {
-                                        cell_x + (cell_width - visible_width).max(0.0) / 2.0
+                                        cell_x + (merged_width - visible_width).max(0.0) / 2.0
                                     }
-                                    "right" => cell_x + (cell_width - visible_width).max(0.0),
+                                    "right" => cell_x + (merged_width - visible_width).max(0.0),
                                     _ => cell_x,
                                 };
                                 let mut line_style = Style {
@@ -2872,5 +2916,109 @@ mod tests {
             joined.contains("Styled") && joined.contains("Theme"),
             "cell text: {joined}"
         );
+    }
+    #[test]
+    fn renders_merged_styled_table_cells_in_pdf() {
+        let style_json = r#"{"rows":[{"0":{"font_size":12,"fill":[255,255,0],"border":[0,0,0]},"1":{"font_size":12,"fill":[255,255,0],"border":[0,0,0]}},{"0":{"font_size":12,"fill":[255,255,0],"border":[0,0,0]},"1":{"font_size":12,"fill":[255,255,0],"border":[0,0,0]}}]}"#;
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 40.0, 300.0, 14.0),
+                        kind: BlockKind::Text("Sheet: Merged".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 40.0, 300.0, 12.0),
+                            baseline: 50.0,
+                            glyphs: Vec::new(),
+                            text: "Sheet: Merged".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 42.0),
+                        kind: BlockKind::Table {
+                            rows: 2,
+                            columns: 2,
+                            row_spans: vec![2, 0, 0, 0],
+                            column_widths: vec![100.0, 100.0],
+                        },
+                        lines: Vec::new(),
+                        reading_order: 1,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 200.0, 12.0),
+                        kind: BlockKind::Text("Merged\t".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 72.0, 200.0, 12.0),
+                            baseline: 82.0,
+                            glyphs: Vec::new(),
+                            text: "Merged\t".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 2,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 84.0, 200.0, 12.0),
+                        kind: BlockKind::Text("\t".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 84.0, 200.0, 12.0),
+                            baseline: 94.0,
+                            glyphs: Vec::new(),
+                            text: "\t".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 3,
+                    },
+                ],
+                reading_order: vec![0, 1, 2, 3],
+            }],
+            resources: Vec::new(),
+            annotations: vec![Annotation {
+                page: 0,
+                kind: AnnotationKind::Other,
+                rect: Rect::default(),
+                contents: style_json.to_owned(),
+                alt: Some("xlsx-cell-styles:Merged".to_owned()),
+                block: Some(1),
+                resource: None,
+            }],
+            source_format: pagella_ir::source::SourceFormat::Xlsx,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let bytes = ir_to_pdf(&document).expect("write merged styled pdf");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert_eq!(
+            text.matches("1.000 1.000 0.000 rg").count(),
+            1,
+            "merged fill must be drawn once: {text}"
+        );
+        assert_eq!(
+            text.matches("0.000 0.000 0.000 RG").count(),
+            1,
+            "merged border must be drawn once: {text}"
+        );
+        assert!(
+            text.contains("200.000 41.600 re f"),
+            "merged fill rectangle missing: {text}"
+        );
+        assert!(
+            text.contains("200.000 41.600 re S"),
+            "merged border rectangle missing: {text}"
+        );
+        let parsed = pagella_pdf::Document::open(bytes).expect("parse pdf");
+        let pages = parsed.pages().expect("pages");
+        let extracted =
+            pagella_pdf::text_extract::extract_page_text_with_document(&parsed, &pages[0], 0)
+                .expect("extract text");
+        let joined: String = extracted
+            .spans
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
+        assert!(joined.contains("Merged"), "merged cell text: {joined}");
     }
 }

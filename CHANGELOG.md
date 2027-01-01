@@ -19,6 +19,20 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX chart series, merged styled tables and rich text (round 65): chart
+  placeholders now parse `c:ser` series names, `c:cat` categories and
+  `c:val`/`c:yVal` cached values and append `; Categories: ...;
+  Series: <name>: v1, v2` to the `Chart: <title> (<type>, N series)` text.
+  Chart sheets resolve their drawing/chart relationships and emit a
+  `Sheet: <name>` placeholder page with `xlsx_chart_placeholder` instead of
+  recording `xlsx_chart_omitted`. The PDF styled-table writer consumes
+  `row_spans` (skipping merged continuation cells and drawing one fill and
+  border rectangle across the merged span) and aligns column widths to the
+  print-area `col_start`. Inline and shared rich-text runs are concatenated
+  to full text with an `xlsx_rich_text_omitted` loss, number format color
+  tokens record `xlsx_number_format_color_omitted`, hyperlinks record
+  `xlsx_hyperlink_omitted`, and `xlsx_style_omitted` now also covers
+  non-default font families, non-solid patterns and diagonal borders.
 - XLSX formula phase 3 (round 64): the formula engine now supports array
   constants (`{1,2;3,4}`), 3D sheet ranges (`Sheet1:Sheet3!A1`,
   `Sheet1:Sheet3!A1:B1`, quoted `'Sheet1:Sheet3'!A1`), `TEXT` (numeric,

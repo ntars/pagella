@@ -484,17 +484,21 @@ fn collect_sheet_raw_data(xml: &str, shared_strings: &[String]) -> Option<formul
             let value = match cell_type {
                 "inlineStr" => cell
                     .descendants()
-                    .find(|node| node.is_element() && node.tag_name().name() == "t")
-                    .and_then(|node| node.text())
-                    .unwrap_or("")
-                    .to_owned(),
-                "str" => cell
-                    .descendants()
-                    .find(|node| node.is_element() && node.tag_name().name() == "t")
-                    .and_then(|node| node.text())
-                    .or(Some(raw_value_text))
-                    .unwrap_or("")
-                    .to_owned(),
+                    .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                    .filter_map(|node| node.text())
+                    .collect::<String>(),
+                "str" => {
+                    let collected = cell
+                        .descendants()
+                        .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                        .filter_map(|node| node.text())
+                        .collect::<String>();
+                    if collected.is_empty() {
+                        raw_value_text.to_owned()
+                    } else {
+                        collected
+                    }
+                }
                 "s" => raw_value_text
                     .trim()
                     .parse::<usize>()
@@ -642,6 +646,63 @@ fn anchor_bbox(
     ))
 }
 
+fn chart_point_values(holder: roxmltree::Node<'_, '_>) -> Vec<String> {
+    let mut points: Vec<(i64, String)> = holder
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "pt")
+        .filter_map(|point| {
+            let index = point
+                .attribute("idx")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(0);
+            let value = point
+                .children()
+                .find(|child| child.is_element() && child.tag_name().name() == "v")
+                .and_then(|node| node.text())
+                .map(|text| text.trim().to_owned())?;
+            Some((index, value))
+        })
+        .collect();
+    points.sort_by_key(|(index, _)| *index);
+    points.into_iter().map(|(_, value)| value).collect()
+}
+
+fn chart_series_name(series: roxmltree::Node<'_, '_>) -> Option<String> {
+    let tx = series
+        .children()
+        .find(|node| node.is_element() && node.tag_name().name() == "tx")?;
+    if let Some(value) = tx
+        .children()
+        .find(|node| node.is_element() && node.tag_name().name() == "v")
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Some(value.to_owned());
+    }
+    let cached: Vec<String> = tx
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "pt")
+        .filter_map(|point| {
+            point
+                .children()
+                .find(|child| child.is_element() && child.tag_name().name() == "v")
+                .and_then(|node| node.text())
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        })
+        .collect();
+    if !cached.is_empty() {
+        return Some(cached.join(" "));
+    }
+    tx.descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "f")
+        .and_then(|node| node.text())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 fn chart_placeholder_text(chart_xml: &str) -> Option<String> {
     let document = Document::parse(chart_xml).ok()?;
     let title = document
@@ -675,15 +736,46 @@ fn chart_placeholder_text(chart_xml: &str) -> Option<String> {
         };
         Some(kind)
     });
-    let series = document
+    let series_nodes: Vec<roxmltree::Node<'_, '_>> = document
         .descendants()
         .filter(|node| node.is_element() && node.tag_name().name() == "ser")
-        .count();
+        .collect();
+    let series = series_nodes.len();
+    let categories = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "cat")
+        .map(chart_point_values)
+        .unwrap_or_default();
+    let mut summaries = Vec::new();
+    for (index, series_node) in series_nodes.iter().enumerate() {
+        let name = chart_series_name(*series_node);
+        let values = series_node
+            .children()
+            .find(|node| node.is_element() && matches!(node.tag_name().name(), "val" | "yVal"))
+            .or_else(|| {
+                series_node.descendants().find(|node| {
+                    node.is_element() && matches!(node.tag_name().name(), "val" | "yVal")
+                })
+            })
+            .map(chart_point_values)
+            .unwrap_or_default();
+        if name.is_some() || !values.is_empty() {
+            let label = name.unwrap_or_else(|| format!("Series {}", index + 1));
+            summaries.push(format!("Series: {label}: {}", values.join(", ")));
+        }
+    }
     let kind = kind.unwrap_or("chart");
-    let text = match title {
+    let mut text = match title {
         Some(title) => format!("Chart: {title} ({kind}, {series} series)"),
         None => format!("Chart ({kind}, {series} series)"),
     };
+    if !categories.is_empty() {
+        text.push_str(&format!("; Categories: {}", categories.join(", ")));
+    }
+    for summary in summaries {
+        text.push_str("; ");
+        text.push_str(&summary);
+    }
     Some(text)
 }
 
@@ -825,6 +917,7 @@ pub fn xlsx_to_ir_with_images(
     let mut media_images: HashMap<String, Vec<u8>> = HashMap::new();
     let mut resources: Vec<ResourceRef> = Vec::new();
     let mut processed_drawings: HashSet<String> = HashSet::new();
+    let mut processed_chartsheets: HashSet<String> = HashSet::new();
     let preserved_styles_xml = read_part(&mut archive, "xl/styles.xml").ok();
     let theme_xml = read_part(&mut archive, "xl/theme/theme1.xml").ok();
     let style_table = preserved_styles_xml
@@ -835,7 +928,17 @@ pub fn xlsx_to_ir_with_images(
         losses.record(
             "xlsx_style_omitted",
             Some("xl/styles.xml"),
-            "XLSX style details (wrap text, vertical alignment, dxfs/conditional formats, gradients) are not rendered in flow formats",
+            "XLSX style details (wrap text, vertical alignment, non-default font families, pattern/diagonal borders, dxfs/conditional formats, gradients) are not rendered in flow formats",
+        );
+    }
+    if preserved_styles_xml
+        .as_deref()
+        .is_some_and(style::has_number_format_color)
+    {
+        losses.record(
+            "xlsx_number_format_color_omitted",
+            Some("xl/styles.xml"),
+            "XLSX number format color tokens (for example [Red]) are not rendered in flow formats",
         );
     }
     let workbook_xml = read_part(&mut archive, "xl/workbook.xml")?;
@@ -843,9 +946,13 @@ pub fn xlsx_to_ir_with_images(
         Document::parse(&workbook_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
 
     // Load shared strings if present.
+    let mut shared_rich_text = false;
     let shared_strings: Vec<String> = match read_part(&mut archive, "xl/sharedStrings.xml") {
         Ok(xml) => Document::parse(&xml)
             .map(|doc| {
+                shared_rich_text = doc
+                    .descendants()
+                    .any(|node| node.is_element() && node.tag_name().name() == "rPr");
                 doc.descendants()
                     .filter(|node| node.is_element() && node.tag_name().name() == "si")
                     .map(|si| {
@@ -859,6 +966,13 @@ pub fn xlsx_to_ir_with_images(
             .unwrap_or_default(),
         Err(_) => Vec::new(),
     };
+    if shared_rich_text {
+        losses.record(
+            "xlsx_rich_text_omitted",
+            Some("xl/sharedStrings.xml"),
+            "XLSX rich text run styling in shared strings is flattened to plain text",
+        );
+    }
 
     // Number formats per cell style index (cellXfs).
     let style_formats = load_style_formats(&mut archive);
@@ -1036,6 +1150,90 @@ pub fn xlsx_to_ir_with_images(
             Some(xml) => xml,
             None => continue,
         };
+        if sheet_path.starts_with("xl/chartsheets/") {
+            processed_chartsheets.insert(sheet_path.clone());
+            let (base_dir, file_name) = sheet_path
+                .rsplit_once('/')
+                .unwrap_or(("xl/chartsheets", sheet_path.as_str()));
+            let rels_path = format!("{base_dir}/_rels/{file_name}.rels");
+            let rels = read_part(&mut archive, &rels_path)
+                .ok()
+                .map(|xml| parse_relationships(&xml, base_dir))
+                .unwrap_or_default();
+            let mut chart_path = rels
+                .values()
+                .find(|target| target.contains("charts/chart"))
+                .cloned();
+            if chart_path.is_none()
+                && let Some(drawing_path) = rels
+                    .values()
+                    .find(|target| target.contains("drawings/"))
+                    .cloned()
+            {
+                let (drawing_dir, drawing_file) = drawing_path
+                    .rsplit_once('/')
+                    .unwrap_or(("xl/drawings", drawing_path.as_str()));
+                let drawing_rels_path = format!("{drawing_dir}/_rels/{drawing_file}.rels");
+                if let Ok(drawing_rels_xml) = read_part(&mut archive, &drawing_rels_path) {
+                    let drawing_rels = parse_relationships(&drawing_rels_xml, drawing_dir);
+                    chart_path = drawing_rels
+                        .values()
+                        .find(|target| target.contains("charts/chart"))
+                        .cloned();
+                }
+            }
+            let placeholder = chart_path.as_deref().and_then(|path| {
+                let mut xml = String::new();
+                archive.by_name(path).ok()?.read_to_string(&mut xml).ok()?;
+                chart_placeholder_text(&xml)
+            });
+            let title = format!("Sheet: {sheet_name}");
+            let mut blocks = vec![Block {
+                bbox: Rect::new(72.0, 72.0, 500.0, 14.0),
+                kind: BlockKind::Text(title.clone()),
+                lines: vec![Line {
+                    bbox: Rect::new(72.0, 72.0, 500.0, 14.0),
+                    baseline: 83.0,
+                    glyphs: Vec::new(),
+                    text: title,
+                    style: Style::default(),
+                }],
+                reading_order: 0,
+            }];
+            if let Some(text) = placeholder {
+                let bbox = Rect::new(72.0, 96.0, 500.0, 160.0);
+                blocks.push(Block {
+                    bbox,
+                    kind: BlockKind::Text(text.clone()),
+                    lines: vec![Line {
+                        bbox,
+                        baseline: 108.0,
+                        glyphs: Vec::new(),
+                        text,
+                        style: Style::default(),
+                    }],
+                    reading_order: 1,
+                });
+                losses.record(
+                    "xlsx_chart_placeholder",
+                    chart_path,
+                    "XLSX chart sheet is rendered as a text placeholder",
+                );
+            } else {
+                losses.record(
+                    "xlsx_chart_omitted",
+                    Some(sheet_path.clone()),
+                    "XLSX chart sheet is not converted to IR yet",
+                );
+            }
+            pages.push(Page {
+                width: 595.0,
+                height: 842.0,
+                blocks,
+                reading_order: (0..2).collect(),
+            });
+            continue;
+        }
         let sheet_doc =
             Document::parse(sheet_xml).map_err(|error| XlsxError::Xml(error.to_string()))?;
         let drawing_path = sheet_doc
@@ -1112,7 +1310,11 @@ pub fn xlsx_to_ir_with_images(
         let mut row_heights: BTreeMap<usize, String> = BTreeMap::new();
         let mut has_array_formula = false;
         let mut has_external_reference = false;
+        let mut has_rich_text = false;
         let mut array_formula_refs: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        let has_hyperlink = sheet_doc
+            .descendants()
+            .any(|node| node.is_element() && node.tag_name().name() == "hyperlink");
         let mut max_row = 0;
         let mut max_col = 0;
         for row in sheet_doc
@@ -1197,20 +1399,31 @@ pub fn xlsx_to_ir_with_images(
                         (style.code.clone(), style.parsed, raw_numeric),
                     );
                 }
+                if cell_type == "inlineStr"
+                    && cell
+                        .descendants()
+                        .any(|node| node.is_element() && node.tag_name().name() == "rPr")
+                {
+                    has_rich_text = true;
+                }
                 let value = match cell_type {
                     "inlineStr" => cell
                         .descendants()
-                        .find(|node| node.is_element() && node.tag_name().name() == "t")
-                        .and_then(|node| node.text())
-                        .unwrap_or("")
-                        .to_owned(),
-                    "str" => cell
-                        .descendants()
-                        .find(|node| node.is_element() && node.tag_name().name() == "t")
-                        .and_then(|node| node.text())
-                        .or(Some(raw_value_text))
-                        .unwrap_or("")
-                        .to_owned(),
+                        .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                        .filter_map(|node| node.text())
+                        .collect::<String>(),
+                    "str" => {
+                        let collected = cell
+                            .descendants()
+                            .filter(|node| node.is_element() && node.tag_name().name() == "t")
+                            .filter_map(|node| node.text())
+                            .collect::<String>();
+                        if collected.is_empty() {
+                            raw_value_text.to_owned()
+                        } else {
+                            collected
+                        }
+                    }
                     "s" => cell
                         .descendants()
                         .find(|node| node.is_element() && node.tag_name().name() == "v")
@@ -1258,6 +1471,20 @@ pub fn xlsx_to_ir_with_images(
                 "xlsx_external_reference_omitted",
                 Some(sheet_path.clone()),
                 "XLSX external workbook reference is evaluated as #REF!",
+            );
+        }
+        if has_rich_text {
+            losses.record(
+                "xlsx_rich_text_omitted",
+                Some(sheet_path.clone()),
+                "XLSX inline rich text run styling is flattened to plain text",
+            );
+        }
+        if has_hyperlink {
+            losses.record(
+                "xlsx_hyperlink_omitted",
+                Some(sheet_path.clone()),
+                "XLSX hyperlinks are not converted to IR links yet",
             );
         }
 
@@ -1499,7 +1726,13 @@ pub fn xlsx_to_ir_with_images(
                     rows: chunk_rows.len(),
                     columns,
                     row_spans: chunk_spans,
-                    column_widths: col_widths.values().cloned().collect(),
+                    column_widths: if col_widths.is_empty() {
+                        Vec::new()
+                    } else {
+                        (col_start..col_start + columns)
+                            .map(|column| col_widths.get(&column).copied().unwrap_or(8.43))
+                            .collect()
+                    },
                 },
                 lines: Vec::new(),
                 reading_order,
@@ -1634,7 +1867,10 @@ pub fn xlsx_to_ir_with_images(
                 Some(name.clone()),
                 "XLSX VBA macros are not converted to IR",
             );
-        } else if name.starts_with("xl/chartsheets/") && name.ends_with(".xml") {
+        } else if name.starts_with("xl/chartsheets/")
+            && name.ends_with(".xml")
+            && !processed_chartsheets.contains(name)
+        {
             losses.record(
                 "xlsx_chart_omitted",
                 Some(name.clone()),
@@ -2457,7 +2693,7 @@ mod visual_style_tests {
                 ),
                 (
                     "xl/charts/chart1.xml",
-                    r#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/></c:ser><c:ser><c:idx val="1"/></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+                    r#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:pt idx="0"><c:v>North</c:v></c:pt></c:strCache></c:strRef></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:ser><c:idx val="1"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:tx><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>30</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
                 ),
                 (
                     "xl/pivotTables/pivotTable1.xml",
@@ -2519,6 +2755,18 @@ mod visual_style_tests {
             text.contains("Chart: Sales (bar, 2 series)"),
             "chart placeholder: {text}"
         );
+        assert!(
+            text.contains("Categories: Q1, Q2"),
+            "chart categories missing: {text}"
+        );
+        assert!(
+            text.contains("Series: North: 10, 20"),
+            "north series missing: {text}"
+        );
+        assert!(
+            text.contains("Series: South: 30, 40"),
+            "south series missing: {text}"
+        );
         let styles = ir
             .annotations
             .iter()
@@ -2542,6 +2790,159 @@ mod visual_style_tests {
                 styles.contents.contains(needle),
                 "missing {needle}: {}",
                 styles.contents
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod chart_series_tests {
+    use super::*;
+
+    fn chart_series_rich_merge_xlsx() -> Vec<u8> {
+        use std::io::Write as _;
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, data) in [
+                (
+                    "xl/workbook.xml",
+                    r#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Report" sheetId="1" r:id="rId1"/><sheet name="Chart1" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Report!$B$1:$C$2</definedName></definedNames></workbook>"#,
+                ),
+                (
+                    "xl/_rels/workbook.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/sharedStrings.xml",
+                    r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><r><rPr><b/></rPr><t>Shared </t></r><r><t>Rich</t></r></si></sst>"#,
+                ),
+                (
+                    "xl/styles.xml",
+                    r#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="[Red]#,##0.00"/></numFmts><fonts count="1"><font><sz val="11"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#,
+                ),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="5"/><col min="2" max="2" width="20"/><col min="3" max="3" width="30"/></cols><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><b/></rPr><t>Hello </t></r><r><t>World</t></r></is></c><c r="B1" s="1"><v>1234.5</v></c><c r="C1"><v>2</v></c></row><row r="2"><c r="A2"><v>1</v></c><c r="B2" t="inlineStr"><is><r><rPr><i/></rPr><t>Inline </t></r><r><t>Rich</t></r></is></c><c r="C2" t="s"><v>0</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="B1:C1"/></mergeCells></worksheet>"#,
+                ),
+                (
+                    "xl/chartsheets/sheet1.xml",
+                    r#"<?xml version="1.0"?><chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><drawing r:id="rId1"/></chartsheet>"#,
+                ),
+                (
+                    "xl/chartsheets/_rels/sheet1.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing2.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/drawings/drawing2.xml",
+                    r#"<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1828800" cy="914400"/><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 2"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rIdChart2"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>"#,
+                ),
+                (
+                    "xl/drawings/_rels/drawing2.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdChart2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart2.xml"/></Relationships>"#,
+                ),
+                (
+                    "xl/charts/chart2.xml",
+                    r#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>SheetSales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>East</c:v></c:pt></c:strCache></c:strRef></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>M1</c:v></c:pt><c:pt idx="1"><c:v>M2</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="1"><c:v>6</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn resolves_chart_series_merged_print_area_rich_text_and_chartsheet() {
+        let source = chart_series_rich_merge_xlsx();
+        let ir = xlsx_to_ir(&source).expect("read chart series/merge xlsx");
+        let has_loss = |kind: &str, path: &str| {
+            ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == kind && loss.path.as_deref() == Some(path))
+        };
+        assert!(
+            has_loss("xlsx_rich_text_omitted", "xl/sharedStrings.xml"),
+            "shared rich text loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_rich_text_omitted", "xl/worksheets/sheet1.xml"),
+            "inline rich text loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_number_format_color_omitted", "xl/styles.xml"),
+            "number format color loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            has_loss("xlsx_chart_placeholder", "xl/charts/chart2.xml"),
+            "chartsheet placeholder loss: {:?}",
+            ir.losses.records
+        );
+        assert!(
+            !ir.losses
+                .records
+                .iter()
+                .any(|loss| loss.kind == "xlsx_chart_omitted"),
+            "chartsheet must not be omitted: {:?}",
+            ir.losses.records
+        );
+        assert_eq!(ir.pages.len(), 2, "worksheet + chartsheet pages");
+        let report_text: String = ir.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for needle in ["1,234.50", "Inline Rich", "Shared Rich"] {
+            assert!(
+                report_text.contains(needle),
+                "report text missing {needle}: {report_text}"
+            );
+        }
+        let (rows, columns, spans, widths) = ir.pages[0]
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Table {
+                    rows,
+                    columns,
+                    row_spans,
+                    column_widths,
+                } => Some((*rows, *columns, row_spans.clone(), column_widths.clone())),
+                _ => None,
+            })
+            .expect("table block");
+        assert_eq!((rows, columns), (2, 2));
+        assert_eq!(spans, vec![1, 0, 1, 1]);
+        assert_eq!(widths, vec![20.0, 30.0]);
+        let chart_text: String = ir.pages[1]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for needle in [
+            "Sheet: Chart1",
+            "Chart: SheetSales (bar, 1 series)",
+            "Categories: M1, M2",
+            "Series: East: 5, 6",
+        ] {
+            assert!(
+                chart_text.contains(needle),
+                "chart page missing {needle}: {chart_text}"
             );
         }
     }

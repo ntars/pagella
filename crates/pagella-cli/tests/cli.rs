@@ -5940,7 +5940,7 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         ),
         (
             "xl/worksheets/sheet1.xml",
-            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Theme</t></is></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c></row></sheetData><drawing r:id="rIdDraw1"/></worksheet>"#.as_slice(),
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Styled</t></is></c><c r="B1" s="2" t="inlineStr"><is><t>Theme</t></is></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c></row><row r="2"><c r="B2" s="1" t="inlineStr"><is><t>Merged</t></is></c><c r="C2" s="1" t="inlineStr"><is><t></t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="B2:C2"/></mergeCells><drawing r:id="rIdDraw1"/></worksheet>"#.as_slice(),
         ),
         (
             "xl/worksheets/_rels/sheet1.xml.rels",
@@ -5956,7 +5956,7 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         ),
         (
             "xl/charts/chart1.xml",
-            br#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/></c:ser><c:ser><c:idx val="1"/></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.as_slice(),
+            br#"<?xml version="1.0"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:tx><c:strRef><c:f>Sheet1!$B$1</c:f><c:strCache><c:pt idx="0"><c:v>North</c:v></c:pt></c:strCache></c:strRef></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f><c:numCache><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:ser><c:idx val="1"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:tx><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>30</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.as_slice(),
         ),
         (
             "xl/pivotTables/pivotTable1.xml",
@@ -5989,12 +5989,26 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         pdf_text.contains("1.000 1.000 0.000 rg"),
         "yellow cell fill missing in PDF"
     );
+    assert_eq!(
+        pdf_text.matches("1.000 1.000 0.000 rg").count(),
+        2,
+        "merged styled cells must draw one fill rectangle for B2:C2 plus A1"
+    );
     let text = pagella(&["text", pdf.to_str().expect("pdf")]);
     let plain: String = stdout(&text)
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect();
-    for needle in ["Chart:Sales(bar,2series)", "Styled", "Theme", "Plain"] {
+    for needle in [
+        "Chart:Sales(bar,2series)",
+        "Categories:Q1,Q2",
+        "Series:North:10,20",
+        "Series:South:30,40",
+        "Styled",
+        "Theme",
+        "Plain",
+        "Merged",
+    ] {
         assert!(plain.contains(needle), "PDF text missing {needle}: {plain}");
     }
     let pptx = dir.join("styled.pptx");
@@ -6020,6 +6034,8 @@ fn convert_xlsx_chart_pivot_vba_and_visual_styles_to_pdf_pptx() {
         .expect("read slide");
     for needle in [
         "Chart: Sales (bar, 2 series)",
+        "Series: North: 10, 20",
+        "Series: South: 30, 40",
         "b=\"1\"",
         "i=\"1\"",
         "val=\"FF0000\"",

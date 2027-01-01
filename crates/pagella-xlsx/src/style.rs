@@ -260,6 +260,37 @@ fn parse_borders(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<
         .collect()
 }
 
+/// Returns `true` when any custom number format uses a color token such as
+/// `[Red]`, which flow formats do not render yet.
+pub(crate) fn has_number_format_color(styles_xml: &str) -> bool {
+    let Ok(document) = Document::parse(styles_xml) else {
+        return false;
+    };
+    document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "numFmt")
+        .filter_map(|node| node.attribute("formatCode"))
+        .any(|code| {
+            let mut rest = code;
+            while let Some(start) = rest.find('[') {
+                let after = &rest[start + 1..];
+                let Some(end) = after.find(']') else {
+                    break;
+                };
+                let token = after[..end].trim().to_ascii_lowercase();
+                if matches!(
+                    token.as_str(),
+                    "red" | "blue" | "green" | "black" | "white" | "yellow" | "cyan" | "magenta"
+                ) || token.starts_with("color")
+                {
+                    return true;
+                }
+                rest = &after[end + 1..];
+            }
+            false
+        })
+}
+
 /// Loads resolved cell styles from `xl/styles.xml` and an optional theme part.
 pub(crate) fn load(styles_xml: &str, theme_xml: Option<&str>) -> StyleTable {
     let theme = theme_xml.map(parse_theme).unwrap_or([None; 12]);
@@ -317,6 +348,30 @@ pub(crate) fn load(styles_xml: &str, theme_xml: Option<&str>) -> StyleTable {
     for node in document.descendants().filter(|node| node.is_element()) {
         match node.tag_name().name() {
             "dxf" | "gradientFill" => unrendered_features = true,
+            "patternFill"
+                if !matches!(
+                    node.attribute("patternType"),
+                    None | Some("none") | Some("solid")
+                ) =>
+            {
+                unrendered_features = true;
+            }
+            "diagonal"
+                if node
+                    .attribute("style")
+                    .is_some_and(|style| !style.is_empty() && style != "none") =>
+            {
+                unrendered_features = true;
+            }
+            "name"
+                if node.parent().is_some_and(|parent| {
+                    parent.is_element() && parent.tag_name().name() == "font"
+                }) && node.attribute("val").is_some_and(|value| {
+                    !value.is_empty() && !value.eq_ignore_ascii_case("Calibri")
+                }) =>
+            {
+                unrendered_features = true;
+            }
             "alignment"
                 if node
                     .attribute("wrapText")
