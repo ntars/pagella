@@ -321,7 +321,7 @@ else
 fi
 rm -rf "$XLSX_TMP"
 DOC_TEST_COUNT=$(grep -oE '[0-9]+ tests' docs/testing.md | head -1 | grep -oE '[0-9]+')
-INDEX_TEST_COUNT=$(grep -oE '66 块 / [0-9]+ tests' docs/index.md | head -1 | sed -E 's/.*\/ ([0-9]+) tests/\1/')
+INDEX_TEST_COUNT=$(grep -oE '[0-9]+ 块 / [0-9]+ tests' docs/index.md | head -1 | sed -E 's/.*\/ ([0-9]+) tests/\1/')
 ACTUAL_TEST_COUNT=$(cargo test --workspace -- --list 2>/dev/null | grep -c ': test$' || true)
 if [[ -n "$DOC_TEST_COUNT" && "$DOC_TEST_COUNT" == "$INDEX_TEST_COUNT" && "$DOC_TEST_COUNT" == "$ACTUAL_TEST_COUNT" ]]; then
     ok "documented test count matches cargo test --list ($ACTUAL_TEST_COUNT)"

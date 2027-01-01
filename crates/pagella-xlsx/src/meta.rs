@@ -21,6 +21,12 @@ pub(crate) struct RichRun {
     pub(crate) italic: bool,
     pub(crate) color: Option<[u8; 3]>,
     pub(crate) font_size: Option<f64>,
+    pub(crate) underline: bool,
+    pub(crate) strike: bool,
+    pub(crate) vert_align: Option<String>,
+    pub(crate) font_family: Option<String>,
+    pub(crate) highlight: Option<[u8; 3]>,
+    pub(crate) shading: Option<[u8; 3]>,
 }
 
 impl RichRun {
@@ -39,6 +45,24 @@ impl RichRun {
         if let Some(size) = self.font_size {
             object.insert("font_size".to_owned(), json!(size));
         }
+        if self.underline {
+            object.insert("underline".to_owned(), json!(true));
+        }
+        if self.strike {
+            object.insert("strike".to_owned(), json!(true));
+        }
+        if let Some(vert_align) = &self.vert_align {
+            object.insert("vert_align".to_owned(), json!(vert_align));
+        }
+        if let Some(font_family) = &self.font_family {
+            object.insert("font_family".to_owned(), json!(font_family));
+        }
+        if let Some([red, green, blue]) = self.highlight {
+            object.insert("highlight".to_owned(), json!([red, green, blue]));
+        }
+        if let Some([red, green, blue]) = self.shading {
+            object.insert("shading".to_owned(), json!([red, green, blue]));
+        }
         Value::Object(object)
     }
 
@@ -53,6 +77,14 @@ impl RichRun {
                 u8::try_from(array.get(2)?.as_u64()?).ok()?,
             ])
         });
+        let parse_rgb = |value: &Value| -> Option<[u8; 3]> {
+            let array = value.as_array()?;
+            Some([
+                u8::try_from(array.first()?.as_u64()?).ok()?,
+                u8::try_from(array.get(1)?.as_u64()?).ok()?,
+                u8::try_from(array.get(2)?.as_u64()?).ok()?,
+            ])
+        };
         Some(Self {
             text,
             bold: object.get("bold").and_then(Value::as_bool).unwrap_or(false),
@@ -62,6 +94,24 @@ impl RichRun {
                 .unwrap_or(false),
             color,
             font_size: object.get("font_size").and_then(Value::as_f64),
+            underline: object
+                .get("underline")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            strike: object
+                .get("strike")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            vert_align: object
+                .get("vert_align")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            font_family: object
+                .get("font_family")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            highlight: object.get("highlight").and_then(parse_rgb),
+            shading: object.get("shading").and_then(parse_rgb),
         })
     }
 }

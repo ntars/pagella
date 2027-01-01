@@ -21,9 +21,19 @@ struct LayoutPage {
     formulas: Vec<FormulaDrawOp>,
     rects: Vec<LayoutRect>,
     styled_lines: HashMap<usize, (bool, bool)>,
+    line_decorations: HashMap<usize, LineDecoration>,
+    links: Vec<LayoutLink>,
     source_page: usize,
     first_in_section: bool,
     note_refs: Vec<(String, String)>,
+}
+
+struct LayoutLink {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    url: String,
 }
 
 struct LayoutRect {
@@ -33,6 +43,13 @@ struct LayoutRect {
     height: f64,
     fill: Option<[u8; 3]>,
     stroke: Option<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct LineDecoration {
+    underline: bool,
+    strike: bool,
+    color: [u8; 3],
 }
 
 impl LayoutPage {
@@ -45,6 +62,8 @@ impl LayoutPage {
             formulas: Vec::new(),
             rects: Vec::new(),
             styled_lines: HashMap::new(),
+            line_decorations: HashMap::new(),
+            links: Vec::new(),
             source_page,
             first_in_section,
             note_refs: Vec::new(),
@@ -75,6 +94,7 @@ struct CellStyle {
     border_sides: Option<BorderSides>,
     align: Option<String>,
     vertical: Option<String>,
+    link: Option<String>,
 }
 
 type CellStyleRow = Option<HashMap<usize, CellStyle>>;
@@ -92,6 +112,11 @@ struct CellRun {
     italic: bool,
     color: Option<[u8; 3]>,
     font_size: Option<f64>,
+    underline: bool,
+    strike: bool,
+    vert_align: Option<String>,
+    highlight: Option<[u8; 3]>,
+    shading: Option<[u8; 3]>,
 }
 
 type RichRunRow = Option<HashMap<usize, Vec<CellRun>>>;
@@ -141,7 +166,35 @@ fn parse_cell_style(value: &serde_json::Value) -> CellStyle {
         .get("vertical")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
+    style.link = object
+        .get("link")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     style
+}
+
+fn run_font_size(run: &CellRun, base: f64) -> f64 {
+    let size = run
+        .font_size
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .unwrap_or(base);
+    if run.vert_align.is_some() {
+        size * 0.65
+    } else {
+        size
+    }
+}
+
+fn run_y_shift(run: &CellRun, base: f64) -> f64 {
+    let size = run
+        .font_size
+        .filter(|size| size.is_finite() && *size > 0.0)
+        .unwrap_or(base);
+    match run.vert_align.as_deref() {
+        Some("superscript") => -size * 0.35,
+        Some("subscript") => size * 0.15,
+        _ => 0.0,
+    }
 }
 
 fn parse_rich_runs_value(value: &serde_json::Value) -> Vec<CellRun> {
@@ -164,6 +217,20 @@ fn parse_rich_runs_value(value: &serde_json::Value) -> Vec<CellRun> {
                             .unwrap_or(false),
                         color: object.get("color").and_then(parse_color_value),
                         font_size: object.get("font_size").and_then(serde_json::Value::as_f64),
+                        underline: object
+                            .get("underline")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        strike: object
+                            .get("strike")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        vert_align: object
+                            .get("vert_align")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned),
+                        highlight: object.get("highlight").and_then(parse_color_value),
+                        shading: object.get("shading").and_then(parse_color_value),
                     })
                 })
                 .collect()
@@ -372,6 +439,15 @@ pub fn ir_to_pdf_with_cff_font(
 fn build_pdf_with_cff(document: &IrDocument, font: &EmbeddedFont) -> Result<Vec<u8>, WriteError> {
     let layout_pages = layout_pages(document, &HashMap::new());
     let page_count = layout_pages.len().max(1);
+    let page_start_links = 8usize + page_count * 2;
+    let mut link_base = page_start_links;
+    let mut page_link_numbers: Vec<Vec<usize>> = Vec::with_capacity(page_count);
+    for index in 0..page_count {
+        let count = layout_pages.get(index).map_or(0, |page| page.links.len());
+        let numbers = (0..count).map(|offset| link_base + offset).collect();
+        link_base += count;
+        page_link_numbers.push(numbers);
+    }
     let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(8 + page_count * 2);
     bodies.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     let page_start = 8usize;
@@ -430,8 +506,9 @@ fn build_pdf_with_cff(document: &IrDocument, font: &EmbeddedFont) -> Result<Vec<
             .unwrap_or((595.0, 842.0));
         let content = build_content(page, height, Some(font), None);
         let content_number = page_start + index * 2 + 1;
+        let annots = link_annots(page_link_numbers.get(index).map_or(&[], Vec::as_slice));
         let page_body = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_number} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >> >> /Contents {content_number} 0 R{annots} >>"
         );
         bodies.push(page_body.into_bytes());
         let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
@@ -439,7 +516,41 @@ fn build_pdf_with_cff(document: &IrDocument, font: &EmbeddedFont) -> Result<Vec<
         stream.extend_from_slice(b"\nendstream");
         bodies.push(stream);
     }
+    for page in &layout_pages {
+        let height = page.height;
+        for link in &page.links {
+            bodies.push(link_annotation_body(link, height));
+        }
+    }
     assemble_pdf(bodies)
+}
+
+fn link_annotation_body(link: &LayoutLink, page_height: f64) -> Vec<u8> {
+    let x1 = link.x;
+    let x2 = link.x + link.width.max(1.0);
+    let top = page_height - link.y;
+    let bottom = page_height - (link.y + link.height.max(1.0));
+    let (y1, y2) = (bottom.min(top), bottom.max(top));
+    format!(
+        "<< /Type /Annot /Subtype /Link /Rect [{x1:.3} {y1:.3} {x2:.3} {y2:.3}] /Border [0 0 0] /A << /S /URI /URI ({}) >> >>",
+        escape_text(&link.url)
+    )
+    .into_bytes()
+}
+
+fn link_annots(numbers: &[usize]) -> String {
+    if numbers.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " /Annots [{}]",
+            numbers
+                .iter()
+                .map(|number| format!("{number} 0 R"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    }
 }
 
 fn assemble_pdf(bodies: Vec<Vec<u8>>) -> Result<Vec<u8>, WriteError> {
@@ -462,6 +573,15 @@ fn build_pdf(
     let mut bodies: Vec<Vec<u8>> = Vec::with_capacity(8 + page_count * 2);
     bodies.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     let page_start = if embedded.is_some() { 8usize } else { 4usize };
+    let image_count = images.map_or(0, |images| images.len());
+    let mut link_base = page_start + page_count * 2 + image_count;
+    let mut page_link_numbers: Vec<Vec<usize>> = Vec::with_capacity(page_count);
+    for index in 0..page_count {
+        let count = layout_pages.get(index).map_or(0, |page| page.links.len());
+        let numbers = (0..count).map(|offset| link_base + offset).collect();
+        link_base += count;
+        page_link_numbers.push(numbers);
+    }
     let kids = (0..page_count)
         .map(|index| format!("{} 0 R", page_start + index * 2))
         .collect::<Vec<_>>()
@@ -539,8 +659,9 @@ fn build_pdf(
                 format!(" /XObject << {entries} >>")
             }
         });
+        let annots = link_annots(page_link_numbers.get(index).map_or(&[], Vec::as_slice));
         let page_body = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >>{xobjects} >> /Contents {content_number} 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width:.3} {height:.3}] /Resources << /Font << /F1 3 0 R >>{xobjects} >> /Contents {content_number} 0 R{annots} >>"
         );
         bodies.push(page_body.into_bytes());
         let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
@@ -562,6 +683,12 @@ fn build_pdf(
             image_body.extend_from_slice(&image.data);
             image_body.extend_from_slice(b"\nendstream");
             bodies.push(image_body);
+        }
+    }
+    for page in &layout_pages {
+        let height = page.height;
+        for link in &page.links {
+            bodies.push(link_annotation_body(link, height));
         }
     }
 
@@ -1392,6 +1519,15 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                     })
                                 });
                             if let Some(style) = style {
+                                if let Some(link) = &style.link {
+                                    current.links.push(LayoutLink {
+                                        x: cell_x,
+                                        y: cursor_y,
+                                        width: merged_width,
+                                        height: merged_height,
+                                        url: link.clone(),
+                                    });
+                                }
                                 if let Some(fill) = style.fill {
                                     current.rects.push(LayoutRect {
                                         x: cell_x,
@@ -1464,12 +1600,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                 let total_width: f64 = runs
                                     .iter()
                                     .map(|run| {
-                                        text_width(
-                                            &run.text,
-                                            run.font_size
-                                                .filter(|size| size.is_finite() && *size > 0.0)
-                                                .unwrap_or(base_font_size),
-                                        )
+                                        text_width(&run.text, run_font_size(run, base_font_size))
                                     })
                                     .sum();
                                 let align = style
@@ -1486,11 +1617,20 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                     if run.text.is_empty() {
                                         continue;
                                     }
-                                    let font_size = run
-                                        .font_size
-                                        .filter(|size| size.is_finite() && *size > 0.0)
-                                        .unwrap_or(base_font_size);
+                                    let font_size = run_font_size(run, base_font_size);
+                                    let y_shift = run_y_shift(run, base_font_size);
                                     let visible_width = text_width(&run.text, font_size);
+                                    if let Some([red, green, blue]) = run.highlight.or(run.shading)
+                                    {
+                                        current.rects.push(LayoutRect {
+                                            x: run_x,
+                                            y: cursor_y + vertical_offset + 1.0,
+                                            width: visible_width,
+                                            height: font_size * 1.25,
+                                            fill: Some([red, green, blue]),
+                                            stroke: None,
+                                        });
+                                    }
                                     let mut line_style = Style {
                                         font_size,
                                         ..Style::default()
@@ -1508,7 +1648,7 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                         &run.text,
                                         &line_style,
                                         run_x,
-                                        cursor_y + vertical_offset + 2.0,
+                                        cursor_y + vertical_offset + 2.0 + y_shift,
                                         visible_width,
                                     );
                                     let line_index = current.lines.len();
@@ -1517,6 +1657,19 @@ fn layout_pages(document: &IrDocument, image_indices: &HashMap<String, usize>) -
                                         run.italic || style.is_some_and(|style| style.italic);
                                     if bold || italic {
                                         current.styled_lines.insert(line_index, (bold, italic));
+                                    }
+                                    if run.underline || run.strike {
+                                        current.line_decorations.insert(
+                                            line_index,
+                                            LineDecoration {
+                                                underline: run.underline,
+                                                strike: run.strike,
+                                                color: run
+                                                    .color
+                                                    .or(style.and_then(|style| style.color))
+                                                    .unwrap_or([0, 0, 0]),
+                                            },
+                                        );
                                     }
                                     current.lines.push(line);
                                     run_x += visible_width;
@@ -1993,6 +2146,9 @@ fn build_content(
         } else {
             write_line(&mut content, line, page_height, embedded);
         }
+        if let Some(decoration) = page.line_decorations.get(&line_index) {
+            write_line_decoration(&mut content, line, page_height, decoration);
+        }
     }
     content.into_bytes()
 }
@@ -2199,6 +2355,52 @@ fn write_formula_op(
                 page_height - y1
             );
         }
+    }
+}
+
+fn write_line_decoration(
+    content: &mut String,
+    line: &Line,
+    page_height: f64,
+    decoration: &LineDecoration,
+) {
+    if line.text.is_empty() || (!decoration.underline && !decoration.strike) {
+        return;
+    }
+    let size = sanitize_dimension(line.style.font_size, 12.0);
+    let baseline = if line.baseline.is_finite() {
+        line.baseline
+    } else {
+        line.bbox.y + size * 0.8
+    };
+    let x0 = if line.bbox.x.is_finite() {
+        line.bbox.x
+    } else {
+        0.0
+    };
+    let x1 = x0
+        + if line.bbox.width.is_finite() {
+            line.bbox.width.max(1.0)
+        } else {
+            1.0
+        };
+    let [red, green, blue] = decoration.color;
+    let red = clamp_color(f64::from(red) / 255.0);
+    let green = clamp_color(f64::from(green) / 255.0);
+    let blue = clamp_color(f64::from(blue) / 255.0);
+    if decoration.underline {
+        let y = page_height - (baseline + size * 0.12);
+        let _ = writeln!(
+            content,
+            "q {red:.3} {green:.3} {blue:.3} RG 0.600 w {x0:.3} {y:.3} m {x1:.3} {y:.3} l S Q"
+        );
+    }
+    if decoration.strike {
+        let y = page_height - (baseline - size * 0.30);
+        let _ = writeln!(
+            content,
+            "q {red:.3} {green:.3} {blue:.3} RG 0.600 w {x0:.3} {y:.3} m {x1:.3} {y:.3} l S Q"
+        );
     }
 }
 

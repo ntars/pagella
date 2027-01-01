@@ -19,6 +19,23 @@ Version rules for this repository:
 
 ### Added
 
+- XLSX charts, rich text decorations, conditional formats and hyperlinks
+  (round 70): chart PNGs now draw titles, axes, grid lines, category/value
+  labels, data labels and a legend with series swatches (ASCII labels; non-ASCII
+  falls back to indices/series numbers), read per-series solid colors from
+  `c:spPr`, and render stacked/percentStacked bars plus area, radar and
+  doughnut geometries. Rich text runs carry underline, strike-through,
+  superscript/subscript, font family, highlight and shading through the
+  `xlsx-rich-text` annotation, render them in PDF (underline/strike lines,
+  smaller shifted runs, highlight rectangles) and PPTX (`u`, `strike`,
+  `baseline`, `<a:highlight>`, `<a:latin>`), and round-trip them on XLSX
+  writeback. Conditional formatting now supports `colorScale` interpolation,
+  `dataBar` (approximated as solid fill with
+  `xlsx_conditional_format_approximated`) and `containsText`/`beginsWith`/
+  `endsWith` dxf rules. Gradient and pattern fills are approximated by their
+  average/foreground color while keeping style losses. External hyperlinks
+  become cell-style `link` entries and PDF `/Subtype /Link` URI annotations;
+  unresolved hyperlinks still record `xlsx_hyperlink_omitted`.
 - XLSX formula phase 5, dynamic arrays and external link round-trip (round
   69): the formula engine now supports `SEQUENCE`, `FILTER`, `SORT` and
   `UNIQUE` with element-wise range comparisons, dynamic array spills

@@ -676,6 +676,28 @@ fn rich_flag_enabled(node: roxmltree::Node<'_, '_>) -> bool {
     }
 }
 
+fn parse_highlight_color(name: &str) -> Option<[u8; 3]> {
+    Some(match name {
+        "black" => [0, 0, 0],
+        "blue" => [0, 0, 255],
+        "cyan" => [0, 255, 255],
+        "green" => [0, 255, 0],
+        "magenta" => [255, 0, 255],
+        "red" => [255, 0, 0],
+        "white" => [255, 255, 255],
+        "yellow" => [255, 255, 0],
+        "darkBlue" => [0, 0, 128],
+        "darkCyan" => [0, 128, 128],
+        "darkGreen" => [0, 128, 0],
+        "darkMagenta" => [128, 0, 128],
+        "darkRed" => [128, 0, 0],
+        "darkYellow" => [128, 128, 0],
+        "darkGray" => [169, 169, 169],
+        "lightGray" => [211, 211, 211],
+        _ => return None,
+    })
+}
+
 fn parse_rich_runs(
     container: roxmltree::Node<'_, '_>,
     theme: &[Option<[u8; 3]>; 12],
@@ -715,8 +737,37 @@ fn parse_rich_runs(
                             .and_then(|value| value.parse::<f64>().ok())
                             .map(|value| value / 2.0);
                     }
-                    "u" | "strike" | "rFonts" | "vertAlign" | "highlight" | "shd" => {
+                    "u" => {
+                        rich.underline = match child.attribute("val") {
+                            Some("none") => false,
+                            _ => rich_flag_enabled(child),
+                        };
+                    }
+                    "strike" => {
+                        rich.strike = match child.attribute("val") {
+                            Some("noStrike") => false,
+                            _ => rich_flag_enabled(child),
+                        };
+                    }
+                    "rFonts" => {
+                        rich.font_family = child
+                            .attribute("val")
+                            .or_else(|| child.attribute("ascii"))
+                            .or_else(|| child.attribute("rFont"))
+                            .map(str::to_owned);
                         unsupported = true;
+                    }
+                    "vertAlign" => {
+                        rich.vert_align = child
+                            .attribute("val")
+                            .filter(|value| matches!(*value, "superscript" | "subscript"))
+                            .map(str::to_owned);
+                    }
+                    "highlight" => {
+                        rich.highlight = child.attribute("val").and_then(parse_highlight_color);
+                    }
+                    "shd" => {
+                        rich.shading = child.attribute("fill").and_then(style::parse_hex_rgb);
                     }
                     _ => {}
                 }
@@ -727,9 +778,18 @@ fn parse_rich_runs(
     if !saw_run || runs.is_empty() {
         return (None, unsupported);
     }
-    let has_style = runs
-        .iter()
-        .any(|run| run.bold || run.italic || run.color.is_some() || run.font_size.is_some());
+    let has_style = runs.iter().any(|run| {
+        run.bold
+            || run.italic
+            || run.color.is_some()
+            || run.font_size.is_some()
+            || run.underline
+            || run.strike
+            || run.vert_align.is_some()
+            || run.font_family.is_some()
+            || run.highlight.is_some()
+            || run.shading.is_some()
+    });
     if has_style || runs.len() > 1 {
         (Some(runs), unsupported)
     } else {
@@ -772,6 +832,62 @@ fn cell_matches_condition(value: &str, operator: &str, formula: &str) -> Option<
         "notEqual" => (actual - expected).abs() >= 1e-9,
         _ => return None,
     })
+}
+
+fn parse_cfvo(node: roxmltree::Node<'_, '_>) -> (String, Option<f64>) {
+    let kind = node.attribute("type").unwrap_or("num").to_owned();
+    let value = node
+        .attribute("val")
+        .and_then(|value| value.trim().parse::<f64>().ok());
+    (kind, value)
+}
+
+fn cf_threshold(kind: &str, value: Option<f64>, min: f64, max: f64) -> f64 {
+    match kind {
+        "min" => min,
+        "max" => max,
+        "percent" | "percentile" => min + (max - min) * value.unwrap_or(0.0) / 100.0,
+        _ => value.unwrap_or(min),
+    }
+}
+
+fn interpolate_rgb(left: [u8; 3], right: [u8; 3], t: f64) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let mix =
+        |a: u8, b: u8| -> u8 { (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8 };
+    [
+        mix(left[0], right[0]),
+        mix(left[1], right[1]),
+        mix(left[2], right[2]),
+    ]
+}
+
+fn color_for_scale(value: f64, thresholds: &[f64], colors: &[[u8; 3]]) -> [u8; 3] {
+    if colors.is_empty() {
+        return [255, 255, 255];
+    }
+    if thresholds.len() < 2 || colors.len() < 2 {
+        return colors[0];
+    }
+    if value <= thresholds[0] {
+        return colors[0];
+    }
+    for index in 0..thresholds.len() - 1 {
+        let left = thresholds[index];
+        let right = thresholds[index + 1];
+        if value <= right || index + 2 == thresholds.len() {
+            let span = (right - left).abs();
+            let t = if span < 1e-9 {
+                0.0
+            } else {
+                (value - left) / span
+            };
+            let left_color = colors[index.min(colors.len() - 1)];
+            let right_color = colors[(index + 1).min(colors.len() - 1)];
+            return interpolate_rgb(left_color, right_color, t);
+        }
+    }
+    *colors.last().unwrap_or(&[255, 255, 255])
 }
 
 fn attr_value(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
@@ -1066,12 +1182,14 @@ struct ChartSeriesData {
     name: Option<String>,
     raw_values: Vec<String>,
     values: Vec<f64>,
+    color: Option<[u8; 3]>,
 }
 
 #[derive(Default)]
 struct ChartData {
     title: Option<String>,
     kind: String,
+    grouping: String,
     categories: Vec<String>,
     series_count: usize,
     series: Vec<ChartSeriesData>,
@@ -1142,16 +1260,29 @@ fn parse_chart_data(chart_xml: &str) -> Option<ChartData> {
                 .filter_map(|value| value.parse::<f64>().ok())
                 .filter(|value| value.is_finite())
                 .collect();
+            let color = series_node
+                .descendants()
+                .find(|node| node.is_element() && node.tag_name().name() == "srgbClr")
+                .and_then(|node| node.attribute("val"))
+                .and_then(style::parse_hex_rgb);
             ChartSeriesData {
                 name,
                 raw_values,
                 values,
+                color,
             }
         })
         .collect();
+    let grouping = document
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "grouping")
+        .and_then(|node| node.attribute("val"))
+        .unwrap_or("clustered")
+        .to_owned();
     Some(ChartData {
         title,
         kind,
+        grouping,
         categories,
         series_count: series_nodes.len(),
         series,
@@ -1321,12 +1452,126 @@ fn chart_draw_line(
     }
 }
 
+fn chart_glyph(ch: char) -> [u8; 5] {
+    match ch.to_ascii_uppercase() {
+        '0' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b010, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
+        'B' => [0b110, 0b101, 0b110, 0b101, 0b110],
+        'C' => [0b111, 0b100, 0b100, 0b100, 0b111],
+        'D' => [0b110, 0b101, 0b101, 0b101, 0b110],
+        'E' => [0b111, 0b100, 0b110, 0b100, 0b111],
+        'F' => [0b111, 0b100, 0b110, 0b100, 0b100],
+        'G' => [0b111, 0b100, 0b101, 0b101, 0b111],
+        'H' => [0b101, 0b101, 0b111, 0b101, 0b101],
+        'I' => [0b111, 0b010, 0b010, 0b010, 0b111],
+        'J' => [0b001, 0b001, 0b001, 0b101, 0b111],
+        'K' => [0b101, 0b101, 0b110, 0b101, 0b101],
+        'L' => [0b100, 0b100, 0b100, 0b100, 0b111],
+        'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
+        'N' => [0b101, 0b111, 0b111, 0b111, 0b101],
+        'O' => [0b111, 0b101, 0b101, 0b101, 0b111],
+        'P' => [0b111, 0b101, 0b111, 0b100, 0b100],
+        'Q' => [0b111, 0b101, 0b101, 0b111, 0b001],
+        'R' => [0b111, 0b101, 0b110, 0b101, 0b101],
+        'S' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        'T' => [0b111, 0b010, 0b010, 0b010, 0b010],
+        'U' => [0b101, 0b101, 0b101, 0b101, 0b111],
+        'V' => [0b101, 0b101, 0b101, 0b101, 0b010],
+        'W' => [0b101, 0b101, 0b111, 0b111, 0b101],
+        'X' => [0b101, 0b101, 0b010, 0b101, 0b101],
+        'Y' => [0b101, 0b101, 0b010, 0b010, 0b010],
+        'Z' => [0b111, 0b001, 0b010, 0b100, 0b111],
+        '-' => [0b000, 0b000, 0b111, 0b000, 0b000],
+        '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        '%' => [0b101, 0b001, 0b010, 0b100, 0b101],
+        _ => [0b000, 0b000, 0b000, 0b000, 0b000],
+    }
+}
+
+fn chart_text_width(text: &str, scale: usize) -> usize {
+    text.chars().count() * 4 * scale
+}
+
+#[expect(clippy::too_many_arguments)]
+fn chart_draw_text(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x: isize,
+    y: isize,
+    text: &str,
+    color: [u8; 3],
+    scale: usize,
+) {
+    let mut cursor = x;
+    for ch in text.chars() {
+        let glyph = chart_glyph(ch);
+        for (row, bits) in glyph.iter().enumerate() {
+            for col in 0..3 {
+                if bits & (1 << (2 - col)) != 0 {
+                    let px = cursor + (col * scale) as isize;
+                    let py = y + (row * scale) as isize;
+                    if px >= 0 && py >= 0 {
+                        chart_draw_rect(
+                            rgb,
+                            width,
+                            height,
+                            px as usize,
+                            py as usize,
+                            (px + scale as isize - 1) as usize,
+                            (py + scale as isize - 1) as usize,
+                            color,
+                        );
+                    }
+                }
+            }
+        }
+        cursor += (4 * scale) as isize;
+    }
+}
+
+fn chart_ascii_label(text: &str, fallback: &str) -> String {
+    if !text.is_empty() && text.is_ascii() {
+        text.chars().take(12).collect()
+    } else {
+        fallback.to_owned()
+    }
+}
+
+fn chart_format_value(value: f64) -> String {
+    if (value - value.round()).abs() < 1e-6 {
+        format!("{}", value.round() as i64)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+fn chart_blend(left: [u8; 3], right: [u8; 3], t: f64) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let mix =
+        |a: u8, b: u8| -> u8 { (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8 };
+    [
+        mix(left[0], right[0]),
+        mix(left[1], right[1]),
+        mix(left[2], right[2]),
+    ]
+}
+
 fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
     if data.series.iter().all(|series| series.values.is_empty()) {
         return None;
     }
     let width = 480usize;
-    let height = 280usize;
+    let height = 320usize;
     let mut rgb = vec![255u8; width * height * 3];
     let palette: [[u8; 3]; 8] = [
         [68, 114, 196],
@@ -1338,12 +1583,47 @@ fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
         [112, 48, 160],
         [0, 176, 240],
     ];
-    let left = 34usize;
-    let right = width - 14;
-    let top = 18usize;
-    let bottom = height - 26;
+    let series_color = |index: usize| -> [u8; 3] {
+        data.series
+            .get(index)
+            .and_then(|series| series.color)
+            .unwrap_or(palette[index % palette.len()])
+    };
+    let left = 42usize;
+    let right = width - 16;
+    let top = 32usize;
+    let bottom = height - 58;
     let plot_width = right - left;
     let plot_height = bottom - top;
+    if let Some(title) = &data.title
+        && title.is_ascii()
+    {
+        let label = title.chars().take(40).collect::<String>();
+        let text_width = chart_text_width(&label, 2);
+        chart_draw_text(
+            &mut rgb,
+            width,
+            height,
+            ((width.saturating_sub(text_width)) / 2) as isize,
+            8,
+            &label,
+            [40, 40, 40],
+            2,
+        );
+    }
+    for level in 0..=4 {
+        let y = bottom - plot_height * level / 4;
+        chart_draw_line(
+            &mut rgb,
+            width,
+            height,
+            left as isize,
+            y as isize,
+            right as isize,
+            y as isize,
+            [225, 225, 225],
+        );
+    }
     chart_draw_line(
         &mut rgb,
         width,
@@ -1375,6 +1655,66 @@ fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
                 .unwrap_or(0),
         )
         .max(1);
+    let category_label = |index: usize| -> String {
+        data.categories
+            .get(index)
+            .map(|value| chart_ascii_label(value, &format!("{}", index + 1)))
+            .unwrap_or_else(|| format!("{}", index + 1))
+    };
+    let max_value = data
+        .series
+        .iter()
+        .flat_map(|series| series.values.iter().copied())
+        .fold(0.0f64, f64::max)
+        .max(1.0);
+    let min_value = data
+        .series
+        .iter()
+        .flat_map(|series| series.values.iter().copied())
+        .fold(0.0f64, f64::min)
+        .min(0.0);
+    let value_range = (max_value - min_value).max(1.0);
+    let value_to_y = |value: f64| -> usize {
+        let ratio = (value - min_value) / value_range;
+        bottom.saturating_sub((ratio.clamp(0.0, 1.0) * plot_height as f64).round() as usize)
+    };
+    let zero_y = value_to_y(0.0);
+    let group_width = plot_width as f64 / category_count as f64;
+    for index in 0..category_count {
+        let label = category_label(index);
+        let label_width = chart_text_width(&label, 1);
+        let center = left as f64 + (index as f64 + 0.5) * group_width;
+        chart_draw_text(
+            &mut rgb,
+            width,
+            height,
+            (center - label_width as f64 / 2.0).round() as isize,
+            (bottom + 8) as isize,
+            &label,
+            [70, 70, 70],
+            1,
+        );
+    }
+    chart_draw_text(
+        &mut rgb,
+        width,
+        height,
+        4,
+        (top.saturating_sub(6)) as isize,
+        &chart_format_value(max_value),
+        [70, 70, 70],
+        1,
+    );
+    chart_draw_text(
+        &mut rgb,
+        width,
+        height,
+        4,
+        (bottom.saturating_sub(4)) as isize,
+        &chart_format_value(min_value),
+        [70, 70, 70],
+        1,
+    );
     match data.kind.as_str() {
         "pie" | "doughnut" => {
             let values: Vec<f64> = data
@@ -1394,11 +1734,17 @@ fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
                     accumulated += fraction;
                     bounds.push(accumulated * std::f64::consts::TAU);
                 }
+                let hole = if data.kind == "doughnut" {
+                    radius * 0.45
+                } else {
+                    0.0
+                };
                 for y in top..=bottom {
                     for x in left..=right {
                         let dx = x as f64 - cx;
                         let dy = y as f64 - cy;
-                        if dx * dx + dy * dy > radius * radius {
+                        let distance = dx * dx + dy * dy;
+                        if distance > radius * radius || distance < hole * hole {
                             continue;
                         }
                         let mut angle = dy.atan2(dx);
@@ -1421,23 +1767,43 @@ fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
                 }
             }
         }
-        "line" | "scatter" => {
-            let max_value = data
-                .series
-                .iter()
-                .flat_map(|series| series.values.iter().copied())
-                .fold(0.0f64, f64::max)
-                .max(1.0);
+        "line" | "scatter" | "area" => {
             for (series_index, series) in data.series.iter().enumerate() {
-                let color = palette[series_index % palette.len()];
+                let color = series_color(series_index);
                 let mut previous: Option<(isize, isize)> = None;
                 for (index, value) in series.values.iter().enumerate() {
                     let x = left
                         + ((index as f64 + 0.5) / category_count as f64 * plot_width as f64).round()
                             as usize;
-                    let y = bottom
-                        - ((value.max(0.0) / max_value) * plot_height as f64).round() as usize;
-                    if data.kind == "line"
+                    let y = value_to_y(*value);
+                    if data.kind == "area" {
+                        let fill = chart_blend(color, [255, 255, 255], 0.55);
+                        chart_draw_rect(&mut rgb, width, height, x, y, x, zero_y.max(y), fill);
+                        if let Some((px_signed, py_signed)) = previous {
+                            let px = px_signed.max(0) as usize;
+                            let py = py_signed.max(0) as usize;
+                            for step in px..=x {
+                                let t = if x == px {
+                                    0.0
+                                } else {
+                                    (step - px) as f64 / (x - px) as f64
+                                };
+                                let line_y =
+                                    (py as f64 + (y as f64 - py as f64) * t).round() as usize;
+                                chart_draw_rect(
+                                    &mut rgb,
+                                    width,
+                                    height,
+                                    step,
+                                    line_y,
+                                    step,
+                                    zero_y.max(line_y),
+                                    fill,
+                                );
+                            }
+                        }
+                    }
+                    if (data.kind == "line" || data.kind == "area")
                         && let Some((px, py)) = previous
                     {
                         chart_draw_line(
@@ -1454,34 +1820,207 @@ fn chart_png(data: &ChartData) -> Option<Vec<u8>> {
                         y + 2,
                         color,
                     );
+                    if category_count <= 8 {
+                        let label = chart_format_value(*value);
+                        chart_draw_text(
+                            &mut rgb,
+                            width,
+                            height,
+                            x as isize - (chart_text_width(&label, 1) / 2) as isize,
+                            y as isize - 12,
+                            &label,
+                            [60, 60, 60],
+                            1,
+                        );
+                    }
                     previous = Some((x as isize, y as isize));
                 }
             }
         }
-        _ => {
-            let max_value = data
-                .series
-                .iter()
-                .flat_map(|series| series.values.iter().copied())
-                .fold(0.0f64, f64::max)
-                .max(1.0);
-            let group_width = plot_width as f64 / category_count as f64;
-            let series_count = data.series.len().max(1) as f64;
-            let bar_width = (group_width * 0.72 / series_count).max(1.0);
+        "radar" => {
+            let cx = (left + right) as f64 / 2.0;
+            let cy = (top + bottom) as f64 / 2.0;
+            let radius = (plot_width.min(plot_height) as f64) * 0.42;
+            for index in 0..category_count {
+                let angle = -std::f64::consts::FRAC_PI_2
+                    + index as f64 * std::f64::consts::TAU / category_count as f64;
+                let x = cx + angle.cos() * radius;
+                let y = cy + angle.sin() * radius;
+                chart_draw_line(
+                    &mut rgb,
+                    width,
+                    height,
+                    cx as isize,
+                    cy as isize,
+                    x as isize,
+                    y as isize,
+                    [210, 210, 210],
+                );
+            }
             for (series_index, series) in data.series.iter().enumerate() {
-                let color = palette[series_index % palette.len()];
+                let color = series_color(series_index);
+                let mut previous: Option<(isize, isize)> = None;
+                let mut first: Option<(isize, isize)> = None;
                 for (index, value) in series.values.iter().enumerate() {
-                    let group_x = left as f64 + index as f64 * group_width;
-                    let x0 = (group_x + group_width * 0.14 + bar_width * series_index as f64)
-                        .round() as usize;
-                    let bar_height =
-                        ((value.max(0.0) / max_value) * plot_height as f64).round() as usize;
-                    let x1 = (x0 as f64 + bar_width - 1.0).round() as usize;
-                    let y0 = bottom.saturating_sub(bar_height);
-                    chart_draw_rect(&mut rgb, width, height, x0, y0, x1, bottom - 1, color);
+                    let angle = -std::f64::consts::FRAC_PI_2
+                        + index as f64 * std::f64::consts::TAU / category_count as f64;
+                    let ratio = (value.max(0.0) / max_value).clamp(0.0, 1.0);
+                    let x = cx + angle.cos() * radius * ratio;
+                    let y = cy + angle.sin() * radius * ratio;
+                    if let Some((px, py)) = previous {
+                        chart_draw_line(
+                            &mut rgb, width, height, px, py, x as isize, y as isize, color,
+                        );
+                    } else {
+                        first = Some((x as isize, y as isize));
+                    }
+                    chart_draw_rect(
+                        &mut rgb,
+                        width,
+                        height,
+                        (x as isize - 2).max(0) as usize,
+                        (y as isize - 2).max(0) as usize,
+                        (x as isize + 2).max(0) as usize,
+                        (y as isize + 2).max(0) as usize,
+                        color,
+                    );
+                    previous = Some((x as isize, y as isize));
+                }
+                if let (Some((px, py)), Some((fx, fy))) = (previous, first) {
+                    chart_draw_line(&mut rgb, width, height, px, py, fx, fy, color);
                 }
             }
         }
+        _ => {
+            let stacked = matches!(data.grouping.as_str(), "stacked" | "percentStacked");
+            let percent = data.grouping == "percentStacked";
+            let stacked_max = if stacked {
+                (0..category_count)
+                    .map(|index| {
+                        let sum: f64 = data
+                            .series
+                            .iter()
+                            .filter_map(|series| series.values.get(index).copied())
+                            .filter(|value| *value > 0.0)
+                            .sum();
+                        if percent { 1.0 } else { sum }
+                    })
+                    .fold(0.0f64, f64::max)
+                    .max(1.0)
+            } else {
+                max_value
+            };
+            let series_count = data.series.len().max(1) as f64;
+            let bar_width = (group_width * 0.72 / series_count).max(1.0);
+            for (series_index, series) in data.series.iter().enumerate() {
+                let color = series_color(series_index);
+                for (index, value) in series.values.iter().enumerate() {
+                    let group_x = left as f64 + index as f64 * group_width;
+                    let (x0, x1) = if stacked {
+                        let x0 = (group_x + group_width * 0.14).round() as usize;
+                        let x1 = (group_x + group_width * 0.86).round() as usize;
+                        (x0, x1)
+                    } else {
+                        let x0 = (group_x + group_width * 0.14 + bar_width * series_index as f64)
+                            .round() as usize;
+                        (x0, (x0 as f64 + bar_width - 1.0).round() as usize)
+                    };
+                    let value = if percent {
+                        let total: f64 = data
+                            .series
+                            .iter()
+                            .filter_map(|series| series.values.get(index).copied())
+                            .filter(|value| *value > 0.0)
+                            .sum();
+                        if total > 0.0 {
+                            value.max(0.0) / total
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        value.max(0.0)
+                    };
+                    let bar_height = ((value / stacked_max) * plot_height as f64).round() as usize;
+                    let base_y = if stacked {
+                        let prior: f64 = data.series[..series_index]
+                            .iter()
+                            .filter_map(|series| series.values.get(index).copied())
+                            .filter(|value| *value > 0.0)
+                            .map(|value| {
+                                if percent {
+                                    let total: f64 = data
+                                        .series
+                                        .iter()
+                                        .filter_map(|series| series.values.get(index).copied())
+                                        .filter(|value| *value > 0.0)
+                                        .sum();
+                                    if total > 0.0 { value / total } else { 0.0 }
+                                } else {
+                                    value
+                                }
+                            })
+                            .sum();
+                        let prior_height =
+                            ((prior / stacked_max) * plot_height as f64).round() as usize;
+                        bottom.saturating_sub(prior_height)
+                    } else {
+                        bottom
+                    };
+                    let y0 = base_y.saturating_sub(bar_height);
+                    let y1 = base_y.saturating_sub(1);
+                    chart_draw_rect(&mut rgb, width, height, x0, y0, x1, y1, color);
+                    if !stacked && x1.saturating_sub(x0) >= 8 && category_count <= 8 {
+                        let label = chart_format_value(value);
+                        chart_draw_text(
+                            &mut rgb,
+                            width,
+                            height,
+                            x0 as isize
+                                + ((x1 - x0) as isize - chart_text_width(&label, 1) as isize) / 2,
+                            y0 as isize - 10,
+                            &label,
+                            [60, 60, 60],
+                            1,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let legend_y = height - 20;
+    let mut legend_x = left as isize;
+    for (index, series) in data.series.iter().enumerate().take(6) {
+        if legend_x > (right as isize - 30) {
+            break;
+        }
+        let color = series_color(index);
+        chart_draw_rect(
+            &mut rgb,
+            width,
+            height,
+            legend_x as usize,
+            legend_y,
+            legend_x as usize + 8,
+            legend_y + 8,
+            color,
+        );
+        let label = series
+            .name
+            .as_deref()
+            .map(|name| chart_ascii_label(name, &format!("S{}", index + 1)))
+            .unwrap_or_else(|| format!("S{}", index + 1));
+        let label = label.chars().take(10).collect::<String>();
+        chart_draw_text(
+            &mut rgb,
+            width,
+            height,
+            legend_x + 11,
+            legend_y as isize + 2,
+            &label,
+            [50, 50, 50],
+            1,
+        );
+        legend_x += 11 + chart_text_width(&label, 1) as isize + 10;
     }
     Some(encode_chart_png(width as u32, height as u32, &rgb))
 }
@@ -1642,6 +2181,69 @@ fn parse_drawing_images(
         });
     }
     blocks
+}
+
+fn parse_external_relationships(xml: &str) -> HashMap<String, String> {
+    let mut relationships = HashMap::new();
+    let Ok(document) = Document::parse(xml) else {
+        return relationships;
+    };
+    for relationship in document
+        .descendants()
+        .filter(|node| node.is_element() && node.tag_name().name() == "Relationship")
+    {
+        if relationship.attribute("TargetMode") != Some("External") {
+            continue;
+        }
+        let Some(id) = attr_value(relationship, "Id") else {
+            continue;
+        };
+        let Some(target) = attr_value(relationship, "Target") else {
+            continue;
+        };
+        relationships.insert(id, target);
+    }
+    relationships
+}
+
+fn load_sheet_hyperlinks(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    sheet_path: &str,
+    sheet_xml: &str,
+) -> (BTreeMap<(usize, usize), String>, bool) {
+    let fragments = find_element_fragments(sheet_xml, "hyperlink");
+    if fragments.is_empty() {
+        return (BTreeMap::new(), false);
+    }
+    let (base_dir, file_name) = sheet_path
+        .rsplit_once('/')
+        .unwrap_or(("xl/worksheets", sheet_path));
+    let rels_path = format!("{base_dir}/_rels/{file_name}.rels");
+    let external = read_part(archive, &rels_path)
+        .ok()
+        .map(|xml| parse_external_relationships(&xml))
+        .unwrap_or_default();
+    let mut links = BTreeMap::new();
+    let mut unresolved = false;
+    for fragment in fragments {
+        let Some(reference) = fragment_attribute(fragment, "ref") else {
+            unresolved = true;
+            continue;
+        };
+        let Some((col, row)) = parse_cell_ref(&reference) else {
+            unresolved = true;
+            continue;
+        };
+        let rid = fragment_attribute(fragment, "id");
+        if let Some(rid) = rid
+            && let Some(url) = external.get(&rid)
+        {
+            links.insert((row, col), url.clone());
+            continue;
+        }
+        unresolved = true;
+    }
+    (links, unresolved)
 }
 
 #[derive(Debug, Clone)]
@@ -1910,7 +2512,7 @@ pub fn xlsx_to_ir_with_images(
         losses.record(
             "xlsx_rich_text_omitted",
             Some("xl/sharedStrings.xml"),
-            "XLSX rich text run properties (underline/strike/font/vertical) are flattened to plain text",
+            "XLSX rich text font family is not rendered in PDF flow output",
         );
     }
 
@@ -2299,7 +2901,8 @@ pub fn xlsx_to_ir_with_images(
         let mut has_rich_text_unsupported = false;
         let mut rich_cells: BTreeMap<(usize, usize), Vec<meta::RichRun>> = BTreeMap::new();
         let mut array_formula_refs: BTreeMap<(usize, usize), String> = BTreeMap::new();
-        let has_hyperlink = !find_element_fragments(&sheet_xml, "hyperlink").is_empty();
+        let (hyperlinks, has_unresolved_hyperlink) =
+            load_sheet_hyperlinks(&mut archive, &sheet_path, &sheet_xml);
         let mut max_row = 0;
         let mut max_col = 0;
         for row_fragment in find_element_fragments(&sheet_xml, "row") {
@@ -2455,6 +3058,7 @@ pub fn xlsx_to_ir_with_images(
 
         let mut conditional_overrides: BTreeMap<(usize, usize), style::DxfStyle> = BTreeMap::new();
         let mut conditional_loss = false;
+        let mut data_bar_approximated = false;
         for formatting_xml in &conditional_formats {
             let Ok(formatting_doc) = Document::parse(formatting_xml) else {
                 continue;
@@ -2465,6 +3069,78 @@ pub fn xlsx_to_ir_with_images(
                 .children()
                 .filter(|node| node.is_element() && node.tag_name().name() == "cfRule")
             {
+                let rule_type = rule.attribute("type").unwrap_or("");
+                if matches!(rule_type, "colorScale" | "dataBar") {
+                    let container = rule.children().find(|node| {
+                        node.is_element()
+                            && node.tag_name().name()
+                                == if rule_type == "colorScale" {
+                                    "colorScale"
+                                } else {
+                                    "dataBar"
+                                }
+                    });
+                    let Some(container) = container else {
+                        conditional_loss = true;
+                        continue;
+                    };
+                    let cfvos: Vec<(String, Option<f64>)> = container
+                        .children()
+                        .filter(|node| node.is_element() && node.tag_name().name() == "cfvo")
+                        .map(parse_cfvo)
+                        .collect();
+                    let colors: Vec<[u8; 3]> = container
+                        .children()
+                        .filter(|node| node.is_element() && node.tag_name().name() == "color")
+                        .filter_map(|node| style::resolve_color_node(node, &theme_colors))
+                        .collect();
+                    let numeric: Vec<((usize, usize), f64)> = cells
+                        .iter()
+                        .filter_map(|pos| {
+                            raw_numbers
+                                .get(pos)
+                                .or_else(|| grid.get(pos))
+                                .and_then(|value| value.trim().parse::<f64>().ok())
+                                .map(|value| (*pos, value))
+                        })
+                        .collect();
+                    if numeric.is_empty() {
+                        continue;
+                    }
+                    let min = numeric
+                        .iter()
+                        .map(|(_, value)| *value)
+                        .fold(f64::INFINITY, f64::min);
+                    let max = numeric
+                        .iter()
+                        .map(|(_, value)| *value)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    if rule_type == "colorScale" {
+                        if cfvos.len() < 2 || colors.len() < 2 {
+                            conditional_loss = true;
+                            continue;
+                        }
+                        let thresholds: Vec<f64> = cfvos
+                            .iter()
+                            .map(|(kind, value)| cf_threshold(kind, *value, min, max))
+                            .collect();
+                        for (pos, value) in numeric {
+                            let color = color_for_scale(value, &thresholds, &colors);
+                            conditional_overrides.entry(pos).or_default().fill = Some(color);
+                        }
+                    } else {
+                        let color = colors.first().copied().unwrap_or([99, 142, 198]);
+                        for (pos, _) in numeric {
+                            conditional_overrides.entry(pos).or_default().fill = Some(color);
+                        }
+                        data_bar_approximated = true;
+                    }
+                    continue;
+                }
+                if rule_type == "iconSet" {
+                    conditional_loss = true;
+                    continue;
+                }
                 let Some(dxf_id) = rule
                     .attribute("dxfId")
                     .and_then(|value| value.parse::<usize>().ok())
@@ -2476,28 +3152,56 @@ pub fn xlsx_to_ir_with_images(
                     conditional_loss = true;
                     continue;
                 };
-                if rule.attribute("type") != Some("cellIs") {
-                    conditional_loss = true;
-                    continue;
-                }
-                let operator = rule.attribute("operator").unwrap_or("equal");
-                let formula = rule
-                    .children()
-                    .find(|node| node.is_element() && node.tag_name().name() == "formula")
-                    .and_then(|node| node.text())
-                    .unwrap_or("")
-                    .trim();
-                for (row, col) in &cells {
-                    let value = raw_numbers
-                        .get(&(*row, *col))
-                        .or_else(|| grid.get(&(*row, *col)))
-                        .cloned()
-                        .unwrap_or_default();
-                    if cell_matches_condition(&value, operator, formula) == Some(true) {
-                        conditional_overrides.insert((*row, *col), dxf.clone());
+                if rule_type == "cellIs" {
+                    let operator = rule.attribute("operator").unwrap_or("equal");
+                    let formula = rule
+                        .children()
+                        .find(|node| node.is_element() && node.tag_name().name() == "formula")
+                        .and_then(|node| node.text())
+                        .unwrap_or("")
+                        .trim();
+                    for (row, col) in &cells {
+                        let value = raw_numbers
+                            .get(&(*row, *col))
+                            .or_else(|| grid.get(&(*row, *col)))
+                            .cloned()
+                            .unwrap_or_default();
+                        if cell_matches_condition(&value, operator, formula) == Some(true) {
+                            conditional_overrides.insert((*row, *col), dxf.clone());
+                        }
                     }
+                } else if matches!(
+                    rule_type,
+                    "containsText" | "notContainsText" | "beginsWith" | "endsWith"
+                ) {
+                    let needle = rule.attribute("text").unwrap_or("").to_lowercase();
+                    for (row, col) in &cells {
+                        let value = grid
+                            .get(&(*row, *col))
+                            .cloned()
+                            .unwrap_or_default()
+                            .to_lowercase();
+                        let matched = match rule_type {
+                            "containsText" => value.contains(&needle),
+                            "notContainsText" => !value.contains(&needle),
+                            "beginsWith" => value.starts_with(&needle),
+                            _ => value.ends_with(&needle),
+                        };
+                        if matched {
+                            conditional_overrides.insert((*row, *col), dxf.clone());
+                        }
+                    }
+                } else {
+                    conditional_loss = true;
                 }
             }
+        }
+        if data_bar_approximated {
+            losses.record(
+                "xlsx_conditional_format_approximated",
+                Some(sheet_path.clone()),
+                "XLSX data bars are approximated as solid cell fills in flow formats",
+            );
         }
         if conditional_loss {
             losses.record(
@@ -2557,14 +3261,14 @@ pub fn xlsx_to_ir_with_images(
             losses.record(
                 "xlsx_rich_text_omitted",
                 Some(sheet_path.clone()),
-                "XLSX inline rich text run properties (underline/strike/font/vertical) are flattened to plain text",
+                "XLSX inline rich text font family is not rendered in PDF flow output",
             );
         }
-        if has_hyperlink {
+        if has_unresolved_hyperlink {
             losses.record(
                 "xlsx_hyperlink_omitted",
                 Some(sheet_path.clone()),
-                "XLSX hyperlinks are not converted to IR links yet",
+                "XLSX hyperlink without an external target is not converted to a PDF link",
             );
         }
 
@@ -3041,6 +3745,10 @@ pub fn xlsx_to_ir_with_images(
                         if dxf.italic {
                             entry.italic = true;
                         }
+                    }
+                    if let Some(link) = hyperlinks.get(&(origin, original_column)) {
+                        let entry = resolved.get_or_insert_with(Default::default);
+                        entry.link = Some(link.clone());
                     }
                     if let Some(resolved) = resolved
                         && resolved.is_visual()

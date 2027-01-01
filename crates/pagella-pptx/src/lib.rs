@@ -251,6 +251,12 @@ struct CellRun {
     italic: bool,
     color: Option<[u8; 3]>,
     font_size: Option<f64>,
+    underline: bool,
+    strike: bool,
+    vert_align: Option<String>,
+    font_family: Option<String>,
+    highlight: Option<[u8; 3]>,
+    shading: Option<[u8; 3]>,
 }
 
 type RichRunRow = Option<HashMap<usize, Vec<CellRun>>>;
@@ -331,6 +337,24 @@ fn parse_rich_runs_value(value: &serde_json::Value) -> Vec<CellRun> {
                             .unwrap_or(false),
                         color: object.get("color").and_then(parse_color_value),
                         font_size: object.get("font_size").and_then(serde_json::Value::as_f64),
+                        underline: object
+                            .get("underline")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        strike: object
+                            .get("strike")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        vert_align: object
+                            .get("vert_align")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned),
+                        font_family: object
+                            .get("font_family")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned),
+                        highlight: object.get("highlight").and_then(parse_color_value),
+                        shading: object.get("shading").and_then(parse_color_value),
                     })
                 })
                 .collect()
@@ -475,6 +499,17 @@ fn cell_paragraphs_styled(
             if italic {
                 rpr_attrs.push_str(" i=\"1\"");
             }
+            if run.underline {
+                rpr_attrs.push_str(" u=\"sng\"");
+            }
+            if run.strike {
+                rpr_attrs.push_str(" strike=\"sngStrike\"");
+            }
+            match run.vert_align.as_deref() {
+                Some("superscript") => rpr_attrs.push_str(" baseline=\"30000\""),
+                Some("subscript") => rpr_attrs.push_str(" baseline=\"-25000\""),
+                _ => {}
+            }
             if let Some(size) = run
                 .font_size
                 .or_else(|| style.and_then(|style| style.font_size))
@@ -491,8 +526,22 @@ fn cell_paragraphs_styled(
                     )
                 })
                 .unwrap_or_default();
+            let highlight = run
+                .highlight
+                .or(run.shading)
+                .map(|[red, green, blue]| {
+                    format!(
+                        "<a:highlight><a:srgbClr val=\"{red:02X}{green:02X}{blue:02X}\"/></a:highlight>"
+                    )
+                })
+                .unwrap_or_default();
+            let latin = run
+                .font_family
+                .as_deref()
+                .map(|family| format!("<a:latin typeface=\"{}\"/>", escape_xml(family)))
+                .unwrap_or_default();
             paragraph.push_str(&format!(
-                "<a:r><a:rPr lang=\"zh-CN\"{rpr_attrs} dirty=\"0\">{fill}</a:rPr><a:t>{}</a:t></a:r>",
+                "<a:r><a:rPr lang=\"zh-CN\"{rpr_attrs} dirty=\"0\">{fill}{highlight}{latin}</a:rPr><a:t>{}</a:t></a:r>",
                 escape_xml(&run.text)
             ));
         }

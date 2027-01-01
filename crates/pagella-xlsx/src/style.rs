@@ -42,6 +42,7 @@ pub(crate) struct ResolvedStyle {
     pub(crate) border_sides: Option<BorderSides>,
     pub(crate) align: Option<&'static str>,
     pub(crate) vertical: Option<&'static str>,
+    pub(crate) link: Option<String>,
 }
 
 impl ResolvedStyle {
@@ -56,6 +57,7 @@ impl ResolvedStyle {
             || self.border_sides.is_some()
             || self.align.is_some()
             || self.vertical.is_some()
+            || self.link.is_some()
     }
 
     /// Encodes the non-default attributes as a JSON object.
@@ -101,6 +103,9 @@ impl ResolvedStyle {
         if let Some(vertical) = self.vertical {
             map.insert("vertical".to_owned(), serde_json::json!(vertical));
         }
+        if let Some(link) = &self.link {
+            map.insert("link".to_owned(), serde_json::json!(link));
+        }
         serde_json::Value::Object(map)
     }
 }
@@ -131,7 +136,7 @@ struct FontStyle {
     size: Option<f64>,
 }
 
-fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
+pub(crate) fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
     let hex = value.trim();
     let hex = if hex.len() == 8 {
         &hex[2..]
@@ -263,16 +268,51 @@ fn parse_fills(document: &Document<'_>, theme: &[Option<[u8; 3]>; 12]) -> Vec<Op
         .children()
         .filter(|node| node.is_element() && node.tag_name().name() == "fill")
         .map(|fill| -> Option<[u8; 3]> {
-            let pattern = fill
+            if let Some(pattern) = fill
                 .children()
-                .find(|node| node.is_element() && node.tag_name().name() == "patternFill")?;
-            if pattern.attribute("patternType") != Some("solid") {
-                return None;
+                .find(|node| node.is_element() && node.tag_name().name() == "patternFill")
+            {
+                let solid = pattern.attribute("patternType") == Some("solid");
+                let foreground = pattern
+                    .children()
+                    .find(|node| node.is_element() && node.tag_name().name() == "fgColor")
+                    .and_then(|node| resolve_color(node, theme));
+                let background = pattern
+                    .children()
+                    .find(|node| node.is_element() && node.tag_name().name() == "bgColor")
+                    .and_then(|node| resolve_color(node, theme));
+                return if solid {
+                    foreground
+                } else {
+                    foreground.or(background)
+                };
             }
-            pattern
+            if let Some(gradient) = fill
                 .children()
-                .find(|node| node.is_element() && node.tag_name().name() == "fgColor")
-                .and_then(|node| resolve_color(node, theme))
+                .find(|node| node.is_element() && node.tag_name().name() == "gradientFill")
+            {
+                let colors: Vec<[u8; 3]> = gradient
+                    .children()
+                    .filter(|node| node.is_element() && node.tag_name().name() == "stop")
+                    .filter_map(|stop| {
+                        stop.children()
+                            .find(|node| node.is_element())
+                            .and_then(|node| resolve_color(node, theme))
+                    })
+                    .collect();
+                if colors.is_empty() {
+                    return None;
+                }
+                let count = colors.len() as f64;
+                let red = (colors.iter().map(|color| f64::from(color[0])).sum::<f64>() / count)
+                    .round() as u8;
+                let green = (colors.iter().map(|color| f64::from(color[1])).sum::<f64>() / count)
+                    .round() as u8;
+                let blue = (colors.iter().map(|color| f64::from(color[2])).sum::<f64>() / count)
+                    .round() as u8;
+                return Some([red, green, blue]);
+            }
+            None
         })
         .collect()
 }

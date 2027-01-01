@@ -6291,6 +6291,104 @@ fn convert_xlsx_dynamic_arrays_external_parts_and_text_formats() {
 }
 
 #[test]
+fn convert_xlsx_rich_decorations_and_conditional_scale_to_pdf_pptx() {
+    use std::io::Read;
+    let dir = std::env::temp_dir().join(format!("pagella-xlsx-r70-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let input = dir.join("decor.xlsx");
+    let xlsx = zip_bytes(&[
+        (
+            "xl/workbook.xml",
+            br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>"#.as_slice(),
+        ),
+        (
+            "xl/styles.xml",
+            br#"<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>"#.as_slice(),
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/doc" TargetMode="External"/></Relationships>"#.as_slice(),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><u/><strike/><rFonts ascii="Arial"/><vertAlign val="superscript"/><highlight val="yellow"/></rPr><t>Decor</t></r><r><rPr><shd fill="FF00FF00"/></rPr><t> Shade</t></r></is></c><c r="B1"><v>0</v></c><c r="C1"><v>10</v></c><c r="D1" t="inlineStr"><is><t>Link</t></is></c></row><row r="2"><c r="B2"><v>50</v></c><c r="C2"><v>20</v></c></row><row r="3"><c r="B3"><v>100</v></c></row></sheetData><conditionalFormatting sqref="B1:B3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale></cfRule></conditionalFormatting><conditionalFormatting sqref="C1:C2"><cfRule type="dataBar" priority="2"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting><hyperlinks><hyperlink ref="D1" r:id="rId1"/></hyperlinks></worksheet>"#.as_slice(),
+        ),
+    ]);
+    std::fs::write(&input, xlsx).expect("write input");
+    let pdf = dir.join("out.pdf");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pdf.to_str().expect("pdf"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let pdf_bytes = std::fs::read(&pdf).expect("read pdf");
+    let pdf_text = String::from_utf8_lossy(&pdf_bytes);
+    for needle in [
+        "0.600 w",
+        "1.000 1.000 0.000 rg",
+        "1.000 0.000 0.000 rg",
+        "0.502 0.502 0.000 rg",
+        "0.000 1.000 0.000 rg",
+        "0.388 0.557 0.776 rg",
+        "/Subtype /Link",
+        "/URI (https://example.com/doc)",
+    ] {
+        assert!(pdf_text.contains(needle), "PDF missing {needle}");
+    }
+    let text = pagella(&["text", pdf.to_str().expect("pdf")]);
+    let plain: String = stdout(&text)
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert!(
+        plain.contains("Decor") && plain.contains("Shade"),
+        "PDF text: {plain}"
+    );
+    let pptx = dir.join("out.pptx");
+    let result = pagella(&[
+        "convert",
+        input.to_str().expect("input"),
+        "-o",
+        pptx.to_str().expect("pptx"),
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(&pptx).expect("read pptx");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("open pptx");
+    let mut slide = String::new();
+    archive
+        .by_name("ppt/slides/slide1.xml")
+        .expect("slide1")
+        .read_to_string(&mut slide)
+        .expect("read slide");
+    for needle in [
+        "u=\"sng\"",
+        "strike=\"sngStrike\"",
+        "baseline=\"30000\"",
+        "<a:highlight><a:srgbClr val=\"FFFF00\"/></a:highlight>",
+        "<a:latin typeface=\"Arial\"/>",
+        "val=\"FF0000\"",
+        "val=\"00FF00\"",
+        "val=\"638EC6\"",
+    ] {
+        assert!(slide.contains(needle), "PPTX missing {needle}: {slide}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn convert_xlsx_dynamic_array_external_cache_and_text_time() {
     use std::io::Read;
     let dir = std::env::temp_dir().join(format!("pagella-xlsx-f4-{}", std::process::id()));

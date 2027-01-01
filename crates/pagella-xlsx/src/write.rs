@@ -193,6 +193,28 @@ fn styles_xml(format_codes: &[String]) -> String {
     )
 }
 
+fn highlight_name(color: [u8; 3]) -> Option<&'static str> {
+    Some(match color {
+        [0, 0, 0] => "black",
+        [0, 0, 255] => "blue",
+        [0, 255, 255] => "cyan",
+        [0, 255, 0] => "green",
+        [255, 0, 255] => "magenta",
+        [255, 0, 0] => "red",
+        [255, 255, 255] => "white",
+        [255, 255, 0] => "yellow",
+        [0, 0, 128] => "darkBlue",
+        [0, 128, 128] => "darkCyan",
+        [0, 128, 0] => "darkGreen",
+        [128, 0, 128] => "darkMagenta",
+        [128, 0, 0] => "darkRed",
+        [128, 128, 0] => "darkYellow",
+        [169, 169, 169] => "darkGray",
+        [211, 211, 211] => "lightGray",
+        _ => return None,
+    })
+}
+
 fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">",
@@ -303,6 +325,12 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
                         if run.italic {
                             rpr.push_str("<i/>");
                         }
+                        if run.underline {
+                            rpr.push_str("<u/>");
+                        }
+                        if run.strike {
+                            rpr.push_str("<strike/>");
+                        }
                         if let Some([red, green, blue]) = run.color {
                             rpr.push_str(&format!(
                                 "<color rgb=\"FF{red:02X}{green:02X}{blue:02X}\"/>"
@@ -313,6 +341,32 @@ fn worksheet_xml(sheet: &Sheet, style_map: &BTreeMap<String, usize>) -> String {
                             && size > 0.0
                         {
                             rpr.push_str(&format!("<sz val=\"{}\"/>", (size * 2.0).round() as i64));
+                        }
+                        if let Some(font_family) = &run.font_family {
+                            rpr.push_str(&format!(
+                                "<rFonts ascii=\"{}\"/>",
+                                escape_xml(font_family)
+                            ));
+                        }
+                        if let Some(vert_align) = &run.vert_align {
+                            rpr.push_str(&format!(
+                                "<vertAlign val=\"{}\"/>",
+                                escape_xml(vert_align)
+                            ));
+                        }
+                        if let Some([red, green, blue]) = run.highlight {
+                            if let Some(name) = highlight_name([red, green, blue]) {
+                                rpr.push_str(&format!("<highlight val=\"{name}\"/>"));
+                            } else {
+                                rpr.push_str(&format!(
+                                    "<shd fill=\"FF{red:02X}{green:02X}{blue:02X}\"/>"
+                                ));
+                            }
+                        }
+                        if let Some([red, green, blue]) = run.shading {
+                            rpr.push_str(&format!(
+                                "<shd fill=\"FF{red:02X}{green:02X}{blue:02X}\"/>"
+                            ));
                         }
                         let rpr = if rpr.is_empty() {
                             String::new()
