@@ -127,6 +127,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pagella-cli
       - run: bash scripts/verify_claims.sh
+      # Language-binding smoke gate (MB-06): re-runs the C ABI / Go / Node /
+      # WASM npm smokes that can run in this environment; a binding whose
+      # toolchain is absent is skipped with a reason, never silently dropped.
+      - uses: actions/setup-node@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - name: Build native artifacts for the smokes
+        run: |
+          cargo build -p pagella-cli
+          cargo build -p pagella-wasm --target wasm32-unknown-unknown --release
+          bash scripts/build_wasm.sh
+      - run: bash scripts/verify_bindings.sh --smoke
 
   deny:
     runs-on: ubuntu-latest

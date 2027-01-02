@@ -268,6 +268,15 @@ else
     ok "C ABI + Python binding files present"
 fi
 
+# 16b. Binding smokes are part of the routine gate (第 75 轮, MB-06).
+if [[ -x "$ROOT/scripts/verify_bindings.sh" ]] \
+    && grep -q 'verify_bindings' "$ROOT/Makefile" \
+    && grep -q 'verify_bindings.sh --smoke' "$ROOT/.github/workflows/ci.yml"; then
+    ok "binding smokes gated: verify_bindings.sh wired into make ci + GitHub CI"
+else
+    fail "binding smokes not wired into make ci / GitHub CI (verify_bindings.sh / ci.yml)"
+fi
+
 # 17. MB-10 corpus: ocr-hard >= 100 cases; license kinds >= 6.
 OH_COUNT=$(python3 -c "import json; print(len(json.load(open('corpus/cn/ocr-hard/golden.json'))))" 2>/dev/null || echo 0)
 if [[ "$OH_COUNT" -ge 100 ]]; then

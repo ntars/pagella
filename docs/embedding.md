@@ -79,7 +79,15 @@ bash scripts/capi_smoke.sh            # 或 make capi-smoke
 
 # Python
 PYTHONPATH=python python3 -c "import pagella; print(pagella.version())"
+
+# 绑定门禁（全部）
+bash scripts/verify_bindings.sh --smoke   # 或 make verify-bindings
 ```
+
+`scripts/verify_bindings.sh` 是绑定声明的门禁：静态检查全部入口文件存在；
+`--smoke` 额外复跑 C ABI / Go / Node / WASM npm 冒烟，工具链缺失时按绑定
+SKIP（打印原因）而非失败。`make ci` 与 GitHub CI `claims` job 均运行该脚本，
+避免"已声明完成"漂移出常规门禁（第 75 轮）。
 
 C ABI 示例（`examples/embed/capi_smoke.c`）：`pagella_text(pdf, err, sizeof err)` 返回需 `pagella_free` 的字符串；
 `pagella_render(pdf, page, dpi, out_png, err, n)`、`pagella_convert(in, out, "pdf", err, n)` 返回 0 / -1，错误写 `err_buf`。

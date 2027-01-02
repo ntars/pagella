@@ -65,6 +65,7 @@ make check-wasm
 make cleanroom
 make goal-gate
 make verify-claims
+make verify-bindings
 ```
 
 - `bash scripts/test_install.sh`：`install.sh` 的安装流 / `--verify` / `--verify-sig`（openssl 签名）/ SHA256SUMS 与 .sig 篡改 / 缺失条目 / 未知选项 共 9 条断言（R-01 + MB-07，file:// mock release）。
@@ -73,6 +74,7 @@ make verify-claims
 - `bash scripts/go_smoke.sh`（`make go-smoke`）：`go test ./...`（cgo 绑定 version/text/render/convert）。
 - `bash scripts/node_smoke.sh`（`make node-smoke`）：cc 构建 N-API addon 并跑 `node/smoke.js`。
 - `bash scripts/wasm_npm_smoke.sh`（`make wasm-npm-smoke`）：`build_wasm.sh` → `npm pack` → 临时目录 `npm install` → Node ESM 调 `version()` / `text_extract()`。
+- `bash scripts/verify_bindings.sh`（`make verify-bindings`，在 `make ci` 与 GitHub CI `claims` job 内）：绑定声明门禁（第 75 轮）——静态检查 `docs/embedding.md` 声明的全部绑定入口文件；`--smoke` 额外复跑 C ABI / Go / Node / WASM npm 冒烟，工具链缺失按绑定 SKIP（打印原因），不静默跳过。
 - `bash scripts/lint_packaging.sh`：packaging 元数据（homebrew/scoop/debian/rpm/aur）+ Dockerfile + docs/install.md 版本/资产名/sha256 格式校验。
 - `bash scripts/test_packaging.sh`：lint + offline tarball 解包运行 + pagella-up（mock list-remote/install/current/list）共 6 断言。
 - `python3 scripts/verify_examples.py`：跑 `examples/workflows/*.sh`（≥20 个，当前 25 个），全过退出 0。

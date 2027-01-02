@@ -60,4 +60,7 @@ node-smoke:
 wasm-npm-smoke:
 	bash scripts/wasm_npm_smoke.sh
 
-ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims
+ci: fmt lint test bench deny check-wasm cleanroom goal-gate verify-claims verify-bindings
+
+verify-bindings:
+	bash scripts/verify_bindings.sh
