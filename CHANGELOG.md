@@ -19,14 +19,14 @@ Version rules for this repository:
 
 ### Added
 
-- Language-binding smoke gate (round 75, MB-06): `scripts/verify_bindings.sh`
-  checks that every binding entry point declared in `docs/embedding.md`
-  (C ABI, Python, Go cgo, Node N-API, WASM npm) is present, and in `--smoke`
-  mode re-runs the C ABI / Go / Node / WASM npm smokes (toolchains absent in
-  the environment are skipped with a reason, never silently dropped). Wired
-  into `make ci` and the GitHub CI `claims` job, so the "已完成" binding
-  claims stay covered by the routine gate; `verify_claims.sh` now asserts the
-  wiring.
+- Language-binding smoke gate (round 75): `scripts/verify_bindings.sh` checks
+  that every binding entry point declared in `docs/embedding.md` (C ABI,
+  Python, Go cgo, Node N-API, WASM npm) is present, and in `--smoke` mode
+  re-runs the C ABI / Go / Node / WASM npm smokes (absent toolchains skip
+  with a reason, never silently dropped). New `make verify-bindings` target
+  is part of `make ci`, and the GitHub CI `claims` job runs it with
+  `--smoke`; `verify_claims.sh` asserts the wiring so the "已完成" binding
+  claims cannot drift back out of the routine gate.
 - XLSX charts, rich text decorations, conditional formats and hyperlinks
   (round 70): chart PNGs now draw titles, axes, grid lines, category/value
   labels, data labels and a legend with series swatches (ASCII labels; non-ASCII
