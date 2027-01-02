@@ -1199,6 +1199,38 @@ fn pt_to_mm(value: f64) -> f64 {
     value * 25.4 / 72.0
 }
 
+/// Detects the `Format` attribute for an OFD `MultiMedia` entry from image
+/// bytes. Returns `Some("PNG")` or `Some("JPEG")` for recognized magic
+/// numbers; `None` for anything else (those resources are not embedded).
+fn image_format(bytes: &[u8]) -> Option<&'static str> {
+    const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if bytes.starts_with(PNG_SIGNATURE) {
+        Some("PNG")
+    } else if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        Some("JPEG")
+    } else {
+        None
+    }
+}
+
+/// Sanitizes a resource name for use as a package file name under `Doc_0/Res/`.
+///
+/// Non-ASCII and path-separator characters are mapped to `_`, and the result
+/// is guaranteed to be a single safe path segment.
+fn safe_res_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_owned()
+}
+
 /// Writes an IR document to a minimal OFD package.
 ///
 /// Produces `OFD.xml`, `Doc_0/Document.xml`, and one `Content.xml` per IR
@@ -1209,6 +1241,52 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
     let running = pagella_ir::docx_running_aux(document);
     let output_pages = pagella_ir::docx_output_pages(document);
     let total_pages = output_pages.len().max(1);
+
+    // Collect embeddable image resources (PNG/JPEG, non-empty bytes),
+    // deduplicated by resource name.
+    let mut image_resources: Vec<(String, String, Vec<u8>)> = Vec::new();
+    for resource in &document.resources {
+        if resource.kind != ResourceKind::Image || resource.bytes.is_empty() {
+            continue;
+        }
+        if image_format(&resource.bytes).is_none() {
+            continue;
+        };
+        let file_name = safe_res_name(&resource.name);
+        if file_name.is_empty() {
+            continue;
+        }
+        if image_resources
+            .iter()
+            .any(|(name, _, _)| name == &resource.name)
+        {
+            continue;
+        }
+        image_resources.push((resource.name.clone(), file_name, resource.bytes.clone()));
+    }
+
+    // Maps a resource name to its OFD resource ID.
+    let image_id = |name: &str| -> usize {
+        100 + image_resources
+            .iter()
+            .position(|(resource_name, _, _)| resource_name == name)
+            .unwrap_or(0)
+    };
+
+    let mut multimediad_xml = String::new();
+    for (index, (_, file_name, bytes)) in image_resources.iter().enumerate() {
+        let format = image_format(bytes).unwrap_or("PNG");
+        multimediad_xml.push_str(&format!(
+            "      <ofd:MultiMedia ID=\"{id}\" Type=\"Image\" Format=\"{format}\" BaseLoc=\"Res/{file_name}\"/>\n",
+            id = 100 + index
+        ));
+    }
+
+    let mut res_parts: Vec<(String, Vec<u8>)> = Vec::new();
+    for (_, file_name, bytes) in &image_resources {
+        res_parts.push((format!("Doc_0/Res/{file_name}"), bytes.clone()));
+    }
+
     let mut page_parts: Vec<(String, String)> = Vec::new();
     let mut page_entries = String::new();
     for (index, output_page) in output_pages.iter().enumerate() {
@@ -1216,6 +1294,7 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
         let page_width = output_page.width;
         let page_height = output_page.height;
         let mut text_objects = String::new();
+        let mut image_objects = String::new();
         let mut next_id = 1usize;
         let header = running.headers.get(index).cloned().unwrap_or_default();
         if !header.trim().is_empty() {
@@ -1244,6 +1323,27 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
                     .skip_blocks
                     .contains(&(*source_index, block_index as u32))
                 {
+                    continue;
+                }
+                if let BlockKind::Image { resource, .. } = &block.kind {
+                    if let Some(resource) = resource {
+                        if image_format(&resource.bytes).is_some() {
+                            let id = image_id(&resource.name);
+                            let boundary = format!(
+                                "{:.2} {:.2} {:.2} {:.2}",
+                                pt_to_mm(block.bbox.x),
+                                pt_to_mm(block.bbox.y),
+                                pt_to_mm(block.bbox.width),
+                                pt_to_mm(block.bbox.height)
+                            );
+                            image_objects.push_str(&format!(
+                                "    <ofd:ImageObject ID=\"{id}\" Boundary=\"{boundary}\" ResourceID=\"{resource_id}\"/>\n",
+                                id = next_id,
+                                resource_id = id
+                            ));
+                            next_id += 1;
+                        }
+                    }
                     continue;
                 }
                 let text = match &block.kind {
@@ -1336,7 +1436,7 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
             ));
         }
         let content = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">\n{text_objects}</ofd:Page>"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:Page xmlns:ofd=\"http://www.ofdspec.org/2016\">\n<ofd:Content><ofd:Layer>\n{text_objects}{image_objects}</ofd:Layer></ofd:Content>\n</ofd:Page>"
         );
         page_parts.push((format!("Doc_0/Pages/Page_{index}/Content.xml"), content));
         page_entries.push_str(&format!(
@@ -1349,8 +1449,15 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
     let height_mm = first_page
         .map(|page| pt_to_mm(page.height))
         .unwrap_or(297.0);
+    let resources_xml = if multimediad_xml.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  <ofd:Resources>\n    <ofd:MultiMedias>\n{multimediad_xml}    </ofd:MultiMedias>\n  </ofd:Resources>\n"
+        )
+    };
     let document_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:Document xmlns:ofd=\"http://www.ofdspec.org/2016\">\n  <ofd:CommonData>\n    <ofd:PageArea>\n      <ofd:PhysicalBox>0 0 {width_mm:.2} {height_mm:.2}</ofd:PhysicalBox>\n    </ofd:PageArea>\n    <ofd:Font ID=\"1\" FontName=\"SimSun\"/>\n  </ofd:CommonData>\n  <ofd:Pages>\n{page_entries}  </ofd:Pages>\n</ofd:Document>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:Document xmlns:ofd=\"http://www.ofdspec.org/2016\">\n  <ofd:CommonData>\n    <ofd:PageArea>\n      <ofd:PhysicalBox>0 0 {width_mm:.2} {height_mm:.2}</ofd:PhysicalBox>\n    </ofd:PageArea>\n    <ofd:Font ID=\"1\" FontName=\"SimSun\"/>\n  </ofd:CommonData>\n  <ofd:Pages>\n{page_entries}  </ofd:Pages>\n{resources_xml}</ofd:Document>"
     );
     let ofd_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ofd:OFD xmlns:ofd=\"http://www.ofdspec.org/2016\" Version=\"1.1\">\n  <ofd:DocBody>\n    <ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>\n  </ofd:DocBody>\n</ofd:OFD>";
 
@@ -1373,6 +1480,12 @@ pub fn ir_to_ofd(document: &IrDocument) -> Result<Vec<u8>, OfdError> {
             zip.start_file(name.as_str(), deflated)
                 .map_err(|error| OfdError::Zip(error.to_string()))?;
             zip.write_all(content.as_bytes())
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+        }
+        for (name, data) in &res_parts {
+            zip.start_file(name.as_str(), stored)
+                .map_err(|error| OfdError::Zip(error.to_string()))?;
+            zip.write_all(data)
                 .map_err(|error| OfdError::Zip(error.to_string()))?;
         }
         zip.finish()
@@ -1421,6 +1534,176 @@ mod writer_tests {
                 reading_order: vec![0],
             }],
             resources: Vec::new(),
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Ofd,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    #[test]
+    fn writes_image_resource_into_ofd_package_and_reads_back() {
+        // 1x1 PNG (signature + IHDR + IEND, all deflate-friendly).
+        let png_1x1 = build_png_1x1();
+        let document = image_sample_ir(&png_1x1);
+        let bytes = ir_to_ofd(&document).expect("write ofd");
+
+        // The package ZIP must carry the raw image under Doc_0/Res/.
+        fn zip_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip open");
+            let mut entry = archive
+                .by_name(name)
+                .unwrap_or_else(|_| panic!("entry {name} missing in zip"));
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).expect("read entry");
+            data
+        }
+        let data = {
+            let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).expect("zip open");
+            let found = (0..archive.len()).find(|i| {
+                archive
+                    .by_index(*i)
+                    .map(|e| e.name() == "Doc_0/Res/img1.png")
+                    .unwrap_or(false)
+            });
+            match found {
+                Some(index) => {
+                    let mut entry = archive.by_index(index).expect("entry");
+                    let mut data = Vec::new();
+                    entry.read_to_end(&mut data).expect("read entry");
+                    data
+                }
+                None => {
+                    let mut names: Vec<String> = Vec::new();
+                    for index in 0..archive.len() {
+                        let entry = archive.by_index(index).expect("entry");
+                        names.push(entry.name().to_owned());
+                    }
+                    panic!("Doc_0/Res/img1.png missing; zip entries: {names:?}")
+                }
+            }
+        };
+        assert_eq!(data, png_1x1, "image bytes must roundtrip byte-for-byte");
+
+        // Document.xml must declare a MultiMedia entry (PNG format).
+        fn has_substring(haystack: &[u8], needle: &[u8]) -> bool {
+            haystack
+                .windows(needle.len())
+                .any(|window| window == needle)
+        }
+        let document_xml = zip_entry(&bytes, "Doc_0/Document.xml");
+        assert!(
+            has_substring(&document_xml, b"<ofd:MultiMedia"),
+            "Document.xml must declare <ofd:MultiMedia> for image resources: {document_xml:?}"
+        );
+        assert!(
+            has_substring(&document_xml, b"Format=\"PNG\""),
+            "MultiMedia must carry Format=PNG: {document_xml:?}"
+        );
+        assert!(
+            has_substring(&document_xml, b"BaseLoc=\"Res/img1.png\""),
+            "MultiMedia BaseLoc must point at Res/img1.png: {document_xml:?}"
+        );
+
+        // Page content must reference the resource through an ImageObject.
+        let content = zip_entry(&bytes, "Doc_0/Pages/Page_0/Content.xml");
+        assert!(
+            has_substring(&content, b"<ofd:ImageObject"),
+            "page content must contain <ofd:ImageObject>: {content:?}"
+        );
+        assert!(
+            has_substring(&content, b"<ofd:Layer>"),
+            "page content must wrap objects in <ofd:Layer>: {content:?}"
+        );
+
+        // Read back through ofd_to_ir: the image block must survive with its bytes.
+        let back = ofd_to_ir(&bytes).expect("read ofd");
+        assert_eq!(back.pages.len(), 1);
+        let image_blocks: Vec<_> = back.pages[0]
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                pagella_ir::BlockKind::Image { resource, .. } => resource.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(image_blocks.len(), 1, "image block lost on OFD roundtrip");
+        let resource = &image_blocks[0];
+        assert_eq!(resource.kind, pagella_ir::ResourceKind::Image);
+        assert_eq!(
+            resource.bytes, png_1x1,
+            "image bytes must survive OFD roundtrip"
+        );
+        // Boundary roundtrip: input bbox 72pt → 25.4mm wide (x=72, y=72, w=200, h=20 pt).
+        let rect = &back.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(&block.kind, pagella_ir::BlockKind::Image { .. }))
+            .unwrap()
+            .bbox;
+        let expect = pagella_ir::Rect::new(25.4, 35.28, 70.56, 7.06);
+        assert!(
+            (rect.x - expect.x).abs() < 0.1
+                && (rect.y - expect.y).abs() < 0.1
+                && (rect.width - expect.width).abs() < 0.1
+                && (rect.height - expect.height).abs() < 0.1,
+            "image bbox must roundtrip in mm, got {rect:?}"
+        );
+    }
+
+    fn build_png_1x1() -> Vec<u8> {
+        let mut data = vec![
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', // signature
+            0x00, 0x00, 0x00, 0x0D, // IHDR length
+            b'I', b'H', b'D', b'R', 0x00, 0x00, 0x00, 0x01, // width = 1
+            0x00, 0x00, 0x00, 0x01, // height = 1
+            0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB, no interlace
+            0x90, 0x77, 0x53, 0xDE, // (valid CRC for these fields)
+            0x00, 0x00, 0x00, 0x04, // IDAT length
+            b'I', b'D', b'A', b'T', 0x01, 0x00, 0x00,
+            0xFF, // 1-byte filter + 3-byte deflate (0xff.. valid)
+            0xFF, b'A', 0xA2, 0x30, 0x00, 0x00, 0x00, 0x00, // IEND length
+            b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+        ];
+        data.shrink_to_fit();
+        data
+    }
+
+    fn image_sample_ir(png: &[u8]) -> pagella_ir::Document {
+        let resource = pagella_ir::ResourceRef {
+            kind: pagella_ir::ResourceKind::Image,
+            name: "img1.png".to_owned(),
+            bytes: png.to_vec(),
+        };
+        pagella_ir::Document {
+            pages: vec![pagella_ir::Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    pagella_ir::Block {
+                        bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 20.0),
+                        kind: pagella_ir::BlockKind::Text("含图测试".to_owned()),
+                        lines: vec![pagella_ir::Line {
+                            bbox: pagella_ir::Rect::new(72.0, 72.0, 200.0, 20.0),
+                            baseline: 88.0,
+                            glyphs: Vec::new(),
+                            text: "含图测试".to_owned(),
+                            style: pagella_ir::Style::default(),
+                        }],
+                        reading_order: 0,
+                    },
+                    pagella_ir::Block {
+                        bbox: pagella_ir::Rect::new(72.0, 100.0, 200.0, 20.0),
+                        kind: pagella_ir::BlockKind::Image {
+                            resource: Some(resource.clone()),
+                            alt: None,
+                        },
+                        lines: Vec::new(),
+                        reading_order: 1,
+                    },
+                ],
+                reading_order: vec![0, 1],
+            }],
+            resources: vec![resource],
             annotations: Vec::new(),
             source_format: pagella_ir::source::SourceFormat::Ofd,
             losses: pagella_ir::source::ConversionLoss::default(),
@@ -1574,7 +1857,7 @@ mod signing_tests {
 #[cfg(test)]
 mod ofd_coverage_tests {
     use super::*;
-    use std::io::Write;
+    use std::io::Write as _;
 
     #[test]
     fn error_display_and_debug() {
