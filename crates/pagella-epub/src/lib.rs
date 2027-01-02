@@ -1177,6 +1177,46 @@ fn xml_escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Picks `(extension, media_type)` for an image payload by magic number first
+/// and the resource name's extension second; unknown formats fall back to
+/// `bin`/`application/octet-stream`.
+fn image_kind(name: &str, data: &[u8]) -> (&'static str, &'static str) {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        ("png", "image/png")
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        ("jpeg", "image/jpeg")
+    } else if data.starts_with(b"GIF8") {
+        ("gif", "image/gif")
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        ("webp", "image/webp")
+    } else if data.starts_with(b"<svg") || data.starts_with(b"<?xml") {
+        ("svg", "image/svg+xml")
+    } else {
+        let extension = name
+            .rsplit('.')
+            .next()
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        let extension: &'static str = match extension.as_str() {
+            "png" => "png",
+            "jpg" | "jpeg" => "jpeg",
+            "gif" => "gif",
+            "webp" => "webp",
+            "svg" => "svg",
+            _ => "bin",
+        };
+        let media_type: &'static str = match extension {
+            "png" => "image/png",
+            "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            _ => "application/octet-stream",
+        };
+        (extension, media_type)
+    }
+}
+
 /// Writes an IR document to an EPUB 3 package.
 pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
     use std::io::Write as _;
@@ -1184,6 +1224,33 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
     let running = pagella_ir::docx_running_aux(document);
     let output_pages = pagella_ir::docx_output_pages(document);
     let total_pages = output_pages.len().max(1);
+
+    // Pre-resolve the document's image resources: same-named non-empty
+    // `document.resources` entries take priority, then the block's own bytes.
+    let resource_bytes: HashMap<&str, &[u8]> = document
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == ResourceKind::Image && !resource.bytes.is_empty())
+        .map(|resource| (resource.name.as_str(), resource.bytes.as_slice()))
+        .collect();
+    let mut image_parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut image_names: HashMap<String, String> = HashMap::new();
+    let mut next_image = 1usize;
+    let mut resolve_image = |name: &str, block_bytes: &[u8]| -> Option<String> {
+        let data = resource_bytes.get(name).copied().unwrap_or(block_bytes);
+        if data.is_empty() {
+            return None;
+        }
+        let image_name = image_names.get(name).cloned().or_else(|| {
+            let (extension, _media_type) = image_kind(name, data);
+            let part = format!("image{next_image}.{extension}");
+            next_image += 1;
+            image_names.insert(name.to_owned(), part.clone());
+            Some(part)
+        })?;
+        Some(format!("images/{image_name}"))
+    };
+
     let mut chapters = Vec::new();
     for (index, output_page) in output_pages.iter().enumerate() {
         let page_number = index + 1;
@@ -1223,6 +1290,24 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
                     index,
                 );
                 if text.trim().is_empty() {
+                    if let BlockKind::Image { resource, alt } = &block.kind {
+                        let Some(resource) = resource else {
+                            continue;
+                        };
+                        let Some(src) = resolve_image(&resource.name, resource.bytes.as_slice())
+                        else {
+                            continue;
+                        };
+                        body.push_str("<img src=\"");
+                        body.push_str(&src);
+                        body.push('"');
+                        if let Some(alt) = alt.clone().filter(|alt| !alt.is_empty()) {
+                            body.push_str(" alt=\"");
+                            body.push_str(&xml_escape(alt.as_str()));
+                            body.push('"');
+                        }
+                        body.push_str("/>\n");
+                    }
                     continue;
                 }
                 body.push_str("<p>");
@@ -1257,6 +1342,27 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
         chapters.push((format!("chapter{}.xhtml", page_number), xhtml));
     }
 
+    // Collect the unique image payloads emitted by the chapters above.
+    for (name, image_name) in &image_names {
+        if image_parts.iter().any(|(part, _)| part == image_name) {
+            continue;
+        }
+        let data = resource_bytes
+            .get(name.as_str())
+            .copied()
+            .unwrap_or_else(|| {
+                document
+                    .resources
+                    .iter()
+                    .find(|resource| resource.kind == ResourceKind::Image && resource.name == *name)
+                    .map(|resource| resource.bytes.as_slice())
+                    .unwrap_or(&[])
+            });
+        if !data.is_empty() {
+            image_parts.push((image_name.clone(), data.to_vec()));
+        }
+    }
+
     let nav_items: String = chapters
         .iter()
         .enumerate()
@@ -1266,17 +1372,25 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nav xmlns=\"http://www.w3.org/1999/xhtml\" epub:type=\"toc\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><ol>{nav_items}</ol></nav>"
     );
 
-    let manifest_items: String = chapters
-        .iter()
-        .enumerate()
-        .map(|(index, (name, _))| {
-            format!(
-                "<item id=\"chapter{id}\" href=\"{name}\" media-type=\"application/xhtml+xml\"/>",
-                id = index + 1
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n    ");
+    let mut manifest_items = vec![
+        "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>".to_string(),
+    ];
+    for (index, (name, _)) in chapters.iter().enumerate() {
+        manifest_items.push(format!(
+            "<item id=\"chapter{}\" href=\"{name}\" media-type=\"application/xhtml+xml\"/>",
+            index + 1
+        ));
+    }
+    for (image_name, data) in &image_parts {
+        let (_, media_type) = image_kind(image_name, data);
+        manifest_items.push(format!(
+            "<item id=\"{}\" href=\"images/{image_name}\" media-type=\"{media_type}\"/>",
+            image_name
+                .rsplit_once('.')
+                .map_or("image", |(stem, _)| stem)
+        ));
+    }
+    let manifest_items = manifest_items.join("\n    ");
     let spine_items: String = (1..=chapters.len())
         .map(|index| format!("<itemref idref=\"chapter{index}\"/>"))
         .collect::<Vec<_>>()
@@ -1314,6 +1428,14 @@ pub fn ir_to_epub(document: &IrDocument) -> Result<Vec<u8>, EpubError> {
             zip.start_file(format!("OEBPS/{name}"), deflated)
                 .map_err(|error| EpubError::Zip(error.to_string()))?;
             zip.write_all(content.as_bytes())
+                .map_err(|error| EpubError::Zip(error.to_string()))?;
+        }
+        for (image_name, data) in &image_parts {
+            let mut name = "OEBPS/images/".to_owned();
+            name.push_str(image_name);
+            zip.start_file(&name, stored)
+                .map_err(|error| EpubError::Zip(error.to_string()))?;
+            zip.write_all(data)
                 .map_err(|error| EpubError::Zip(error.to_string()))?;
         }
         zip.finish()
@@ -1391,6 +1513,123 @@ mod writer_tests {
             })
             .collect();
         assert!(texts.iter().any(|t| t.contains("Hello EPUB")), "{texts:?}");
+    }
+
+    const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    fn image_ir() -> IrDocument {
+        let image = Block {
+            bbox: Rect::new(72.0, 100.0, 120.0, 80.0),
+            kind: BlockKind::Image {
+                resource: Some(ResourceRef {
+                    kind: ResourceKind::Image,
+                    name: "word/media/pic.png".to_owned(),
+                    bytes: TINY_PNG.to_vec(),
+                }),
+                alt: Some("Cover".to_owned()),
+            },
+            lines: Vec::new(),
+            reading_order: 1,
+        };
+        IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 72.0, 400.0, 20.0),
+                        kind: BlockKind::Text("Cover page".to_owned()),
+                        lines: Vec::new(),
+                        reading_order: 0,
+                    },
+                    image,
+                ],
+                reading_order: vec![0, 1],
+            }],
+            resources: vec![ResourceRef {
+                kind: ResourceKind::Image,
+                name: "word/media/pic.png".to_owned(),
+                bytes: TINY_PNG.to_vec(),
+            }],
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Epub,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        }
+    }
+
+    fn read_part_bytes<B: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<B>,
+        name: &str,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        archive
+            .by_name(name)
+            .expect(name)
+            .read_to_end(&mut bytes)
+            .expect("read part");
+        bytes
+    }
+
+    #[test]
+    fn writes_image_resource_into_epub_and_reads_back() {
+        let document = image_ir();
+        let bytes = ir_to_epub(&document).expect("write epub");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).expect("open zip");
+        let names: Vec<String> = (0..archive.len())
+            .filter_map(|index| {
+                archive
+                    .by_index(index)
+                    .ok()
+                    .map(|entry| entry.name().to_owned())
+            })
+            .collect();
+        assert!(
+            names.contains(&"OEBPS/images/image1.png".to_owned()),
+            "missing image part: {names:?}"
+        );
+        assert_eq!(
+            read_part_bytes(&mut archive, "OEBPS/images/image1.png"),
+            TINY_PNG,
+            "image bytes must round-trip"
+        );
+        let opf =
+            String::from_utf8(read_part_bytes(&mut archive, "OEBPS/content.opf")).expect("utf8");
+        assert!(
+            opf.contains("id=\"image1\"")
+                && opf.contains("images/image1.png")
+                && opf.contains("media-type=\"image/png\""),
+            "manifest missing image item: {opf}"
+        );
+        drop(archive);
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).expect("open zip");
+        let xhtml =
+            String::from_utf8(read_part_bytes(&mut archive, "OEBPS/chapter1.xhtml")).expect("utf8");
+        assert!(
+            xhtml.contains(r#"<img src="images/image1.png" alt="Cover"/>"#),
+            "chapter missing img tag: {xhtml}"
+        );
+        let back = epub_to_ir(&bytes).expect("read epub");
+        let image_block = back
+            .pages
+            .iter()
+            .flat_map(|page| &page.blocks)
+            .find(|block| matches!(&block.kind, BlockKind::Image { .. }))
+            .expect("image block lost");
+        match &image_block.kind {
+            BlockKind::Image { resource, alt } => {
+                assert_eq!(
+                    resource.as_ref().map(|r| r.bytes.as_slice()),
+                    Some(TINY_PNG),
+                    "image bytes must survive round trip"
+                );
+                assert_eq!(alt.as_deref(), Some("Cover"));
+            }
+            other => panic!("unexpected block kind: {other:?}"),
+        }
     }
 
     #[test]
