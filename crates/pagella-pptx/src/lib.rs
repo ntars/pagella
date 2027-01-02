@@ -922,8 +922,12 @@ pub fn ir_to_pptx(document: &IrDocument) -> Result<Vec<u8>, PptxError> {
     ir_to_pptx_with_images(document, &HashMap::new()).map(|(bytes, _losses)| bytes)
 }
 
-/// Writes an IR document as a PPTX presentation and embeds supplied image
-/// resources; missing resources are reported as conversion losses.
+/// Writes an IR document as a PPTX presentation and embeds image resources.
+///
+/// Image bytes resolve from two sources: `document.resources` entries of kind
+/// `Image` with non-empty bytes, plus the explicit `images` map, where the
+/// explicit map takes precedence when both name the same resource. Resources
+/// that resolve to no bytes are reported as conversion losses.
 pub fn ir_to_pptx_with_images(
     document: &IrDocument,
     images: &HashMap<String, Vec<u8>>,
@@ -931,6 +935,18 @@ pub fn ir_to_pptx_with_images(
     let mut losses = Vec::new();
     let mut resource_media: HashMap<String, (usize, String, String)> = HashMap::new();
     let mut media: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut known_images: HashMap<String, Vec<u8>> = document
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == pagella_ir::ResourceKind::Image)
+        .filter(|resource| !resource.name.is_empty())
+        .map(|resource| (resource.name.clone(), resource.bytes.clone()))
+        .collect();
+    known_images.extend(
+        images
+            .iter()
+            .map(|(name, bytes)| (name.clone(), bytes.clone())),
+    );
     let mut extensions: BTreeSet<(&'static str, &'static str)> = BTreeSet::new();
     let mut next_image = 1usize;
     for page in &document.pages {
@@ -947,7 +963,7 @@ pub fn ir_to_pptx_with_images(
                 if resource_media.contains_key(&resource.name) {
                     continue;
                 }
-                let Some(data) = images.get(&resource.name) else {
+                let Some(data) = known_images.get(&resource.name) else {
                     losses.push(LossRecord {
                         kind: "image_missing".to_owned(),
                         path: Some(format!("image:{}", resource.name)),
@@ -1407,6 +1423,81 @@ mod tests {
                 .iter()
                 .any(|loss| loss.kind == "image_missing" && loss.path.is_some()),
             "missing image should record a loss: {losses:?}"
+        );
+    }
+    #[test]
+    fn embeds_image_resource_bytes_from_document_resources() {
+        use std::io::Read as _;
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let mut doc = document();
+        let resource = pagella_ir::ResourceRef::intern(
+            &mut doc.resources,
+            pagella_ir::ResourceKind::Image,
+            "word/media/pic1.png",
+            TINY_PNG.to_vec(),
+        );
+        doc.pages[0].blocks.push(Block {
+            bbox: Rect::new(72.0, 200.0, 120.0, 80.0),
+            kind: BlockKind::Image {
+                resource: Some(resource.clone()),
+                alt: None,
+            },
+            lines: Vec::new(),
+            reading_order: 2,
+        });
+        let (bytes, losses) = ir_to_pptx_with_images(&doc, &HashMap::new()).expect("write pptx");
+        assert!(
+            losses.iter().all(|loss| loss.kind != "image_missing"),
+            "document resources should supply image bytes, got {losses:?}"
+        );
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).expect("open pptx");
+        let mut media = Vec::new();
+        archive
+            .by_name("ppt/media/image1.png")
+            .expect("media part present")
+            .read_to_end(&mut media)
+            .expect("read media");
+        assert_eq!(media, TINY_PNG);
+        let mut rels = String::new();
+        archive
+            .by_name("ppt/slides/_rels/slide1.xml.rels")
+            .expect("slide rels")
+            .read_to_string(&mut rels)
+            .expect("read rels");
+        assert!(rels.contains("Target=\"../media/image1.png\""), "{rels}");
+        let back = crate::pptx_to_ir(&bytes).expect("read pptx");
+        let image = back.pages[0]
+            .blocks
+            .iter()
+            .find(|block| matches!(&block.kind, BlockKind::Image { .. }))
+            .expect("image block reads back");
+        let BlockKind::Image { resource, .. } = &image.kind else {
+            unreachable!()
+        };
+        let resource = resource.as_ref().expect("resource survives");
+        assert_eq!(resource.bytes, TINY_PNG);
+        // Explicit map still takes priority over document resources.
+        let other = vec![9u8; TINY_PNG.len()];
+        let mut images = HashMap::new();
+        images.insert("word/media/pic1.png".to_owned(), other.clone());
+        let (bytes, losses) =
+            ir_to_pptx_with_images(&doc, &images).expect("write with explicit map");
+        assert!(losses.is_empty(), "{losses:?}");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open pptx");
+        let mut media = Vec::new();
+        archive
+            .by_name("ppt/media/image1.png")
+            .expect("media part")
+            .read_to_end(&mut media)
+            .expect("read media");
+        assert_eq!(
+            media, other,
+            "explicit map should win over document resources"
         );
     }
     #[test]

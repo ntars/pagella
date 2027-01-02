@@ -127,6 +127,13 @@ fn read_optional_text(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Op
     Some(buf)
 }
 
+fn read_media_bytes(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Option<Vec<u8>> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut buf = Vec::new();
+    entry.read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
 fn resolve_target(base_dir: &str, target: &str) -> String {
     if let Some(stripped) = target.strip_prefix('/') {
         return stripped.to_owned();
@@ -289,15 +296,21 @@ pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
                 if !target.starts_with("ppt/media/") {
                     continue;
                 }
-                let resource = if let Some(existing) = resources.iter().find(|resource| {
+                let bytes = read_media_bytes(&mut archive, &target);
+                let resource = if let Some(existing) = resources.iter_mut().find(|resource| {
                     resource.kind == ResourceKind::Image && resource.name == target
                 }) {
+                    if let Some(bytes) = &bytes {
+                        if existing.bytes.is_empty() {
+                            existing.bytes = bytes.clone();
+                        }
+                    }
                     existing.clone()
                 } else {
                     let resource = ResourceRef {
                         kind: ResourceKind::Image,
                         name: target,
-                        ..Default::default()
+                        bytes: bytes.unwrap_or_default(),
                     };
                     resources.push(resource.clone());
                     resource
