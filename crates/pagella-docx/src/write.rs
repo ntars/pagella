@@ -1220,6 +1220,7 @@ mod tests {
                 resource: Some(pagella_ir::ResourceRef {
                     kind: pagella_ir::ResourceKind::Image,
                     name: "word/media/pic.png".to_owned(),
+                    bytes: TINY_PNG.to_vec(),
                 }),
                 alt: Some("Tiny".to_owned()),
             },

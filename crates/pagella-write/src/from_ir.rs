@@ -370,7 +370,16 @@ struct EmbeddedImage {
 /// text, with non-ASCII replaced by `?`). Font subset embedding, images, and
 /// richer layout are future work.
 pub fn ir_to_pdf(document: &IrDocument) -> Result<Vec<u8>, WriteError> {
-    build_pdf(document, None, None)
+    let prepared = prepare_images_from_resources(document)?;
+    build_pdf(
+        document,
+        None,
+        if prepared.is_empty() {
+            None
+        } else {
+            Some(&prepared)
+        },
+    )
 }
 
 /// Writes a PDF from document IR with embedded JPEG or 8-bit RGB/gray PNG images.
@@ -382,7 +391,19 @@ pub fn ir_to_pdf_with_images(
     document: &IrDocument,
     images: &HashMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, WriteError> {
-    let prepared = prepare_images(images)?;
+    let mut merged = HashMap::new();
+    for resource in &document.resources {
+        if resource.kind == pagella_ir::ResourceKind::Image && !resource.bytes.is_empty() {
+            merged.insert(resource.name.clone(), resource.bytes.clone());
+        }
+    }
+    for (name, data) in images {
+        merged.insert(name.clone(), data.clone());
+    }
+    if merged.is_empty() {
+        return build_pdf(document, None, None);
+    }
+    let prepared = prepare_images(&merged)?;
     build_pdf(document, None, Some(&prepared))
 }
 
@@ -394,8 +415,42 @@ pub fn ir_to_pdf_with_font_and_images(
     images: &HashMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, WriteError> {
     let embedded = prepare_embedded_font(document, font_data)?;
-    let prepared = prepare_images(images)?;
-    build_pdf(document, Some(&embedded), Some(&prepared))
+    let mut merged = HashMap::new();
+    for resource in &document.resources {
+        if resource.kind == pagella_ir::ResourceKind::Image && !resource.bytes.is_empty() {
+            merged.insert(resource.name.clone(), resource.bytes.clone());
+        }
+    }
+    for (name, data) in images {
+        merged.insert(name.clone(), data.clone());
+    }
+    let prepared = if merged.is_empty() {
+        Vec::new()
+    } else {
+        prepare_images(&merged)?
+    };
+    build_pdf(
+        document,
+        Some(&embedded),
+        if prepared.is_empty() {
+            None
+        } else {
+            Some(&prepared)
+        },
+    )
+}
+
+fn prepare_images_from_resources(document: &IrDocument) -> Result<Vec<EmbeddedImage>, WriteError> {
+    let mut images = HashMap::new();
+    for resource in &document.resources {
+        if resource.kind == pagella_ir::ResourceKind::Image && !resource.bytes.is_empty() {
+            images.insert(resource.name.clone(), resource.bytes.clone());
+        }
+    }
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    prepare_images(&images)
 }
 
 fn prepare_images(images: &HashMap<String, Vec<u8>>) -> Result<Vec<EmbeddedImage>, WriteError> {
@@ -3215,6 +3270,7 @@ mod tests {
                             resource: Some(pagella_ir::ResourceRef {
                                 kind: pagella_ir::ResourceKind::Image,
                                 name: "word/media/pic.png".to_owned(),
+                                bytes: Vec::new(),
                             }),
                             alt: Some("Pic".to_owned()),
                         },
@@ -3227,6 +3283,7 @@ mod tests {
             resources: vec![pagella_ir::ResourceRef {
                 kind: pagella_ir::ResourceKind::Image,
                 name: "word/media/pic.png".to_owned(),
+                bytes: Vec::new(),
             }],
             annotations: Vec::new(),
             source_format: pagella_ir::source::SourceFormat::Unknown,
@@ -3262,6 +3319,7 @@ mod tests {
                 resource: Some(pagella_ir::ResourceRef {
                     kind: pagella_ir::ResourceKind::Image,
                     name: "pic.png".to_owned(),
+                    bytes: Vec::new(),
                 }),
                 alt: None,
             },
@@ -4476,6 +4534,7 @@ mod tests {
                 resource: Some(pagella_ir::ResourceRef {
                     kind: pagella_ir::ResourceKind::Image,
                     name: "word/media/pic.png".to_owned(),
+                    bytes: Vec::new(),
                 }),
                 alt: Some("Tiny".to_owned()),
             },
@@ -4548,6 +4607,68 @@ mod tests {
             "image must move with balanced right column: x={} y={}",
             image.x,
             image.y
+        );
+    }
+
+    #[test]
+    fn resource_bytes_flow_into_pdf_via_ir_to_pdf() {
+        const TINY_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 0, 0, 3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        let document = IrDocument {
+            pages: vec![Page {
+                width: 595.0,
+                height: 842.0,
+                blocks: vec![
+                    Block {
+                        bbox: Rect::new(72.0, 700.0, 200.0, 12.0),
+                        kind: BlockKind::Text("With image".to_owned()),
+                        lines: vec![Line {
+                            bbox: Rect::new(72.0, 700.0, 200.0, 12.0),
+                            baseline: 710.0,
+                            glyphs: Vec::new(),
+                            text: "With image".to_owned(),
+                            style: Style::default(),
+                        }],
+                        reading_order: 0,
+                    },
+                    Block {
+                        bbox: Rect::new(72.0, 600.0, 100.0, 100.0),
+                        kind: BlockKind::Image {
+                            resource: Some(pagella_ir::ResourceRef {
+                                kind: pagella_ir::ResourceKind::Image,
+                                name: "pic.png".to_owned(),
+                                bytes: TINY_PNG.to_vec(),
+                            }),
+                            alt: Some("probe".to_owned()),
+                        },
+                        lines: Vec::new(),
+                        reading_order: 1,
+                    },
+                ],
+                reading_order: vec![0, 1],
+            }],
+            resources: vec![pagella_ir::ResourceRef {
+                kind: pagella_ir::ResourceKind::Image,
+                name: "pic.png".to_owned(),
+                bytes: TINY_PNG.to_vec(),
+            }],
+            annotations: Vec::new(),
+            source_format: pagella_ir::source::SourceFormat::Unknown,
+            losses: pagella_ir::source::ConversionLoss::default(),
+        };
+        let bytes = ir_to_pdf(&document).expect("write pdf from resource bytes");
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            text.contains("/Subtype /Image"),
+            "PDF must contain an embedded image stream"
+        );
+        assert!(
+            text.contains("/Im1 Do"),
+            "PDF content stream must draw the image"
         );
     }
 }

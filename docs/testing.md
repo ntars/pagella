@@ -2,7 +2,7 @@
 
 ## 测试分布（2027-01-01）
 
-`cargo test --workspace`：**67 个 `test result: ok` 块，994 tests，0 失败**（2027-01-01 第 73 轮实测）。
+`cargo test --workspace`：**67 个 `test result: ok` 块，995 tests，0 失败**（2027-01-01 第 73 轮实测）。
 
 | crate | `#[test]` 数 | 备注 |
 |-------|-------------|------|

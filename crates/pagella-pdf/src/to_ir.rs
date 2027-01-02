@@ -220,7 +220,11 @@ fn intern_resource(
     {
         return existing.clone();
     }
-    let resource = ResourceRef { kind, name };
+    let resource = ResourceRef {
+        kind,
+        name,
+        ..Default::default()
+    };
     resources.push(resource.clone());
     resource
 }
@@ -373,7 +377,8 @@ mod tests {
             line.style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "F1".to_owned()
+                name: "F1".to_owned(),
+                ..Default::default()
             })
         );
         assert!(block.bbox.y > 60.0 && block.bbox.y < 80.0);

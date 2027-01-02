@@ -263,12 +263,49 @@ pub enum ResourceKind {
 }
 
 /// Reference to a resource by stable name and category.
+///
+/// `bytes` carries the resource payload when known (for example the raw
+/// image stream behind an `Image` resource). It defaults to empty so that
+/// references created before the payload was attached, or by producers that
+/// do not read binary parts, remain lightweight.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResourceRef {
     /// Resource category.
     pub kind: ResourceKind,
     /// Resource name within the document resource table.
     pub name: String,
+    /// Raw resource payload bytes (empty when the payload is unknown).
+    pub bytes: Vec<u8>,
+}
+
+impl ResourceRef {
+    /// Interns `name`/`bytes` into the document's resource table, reusing an
+    /// existing same-named resource of the same kind and refreshing its
+    /// payload when the caller supplies bytes.
+    pub fn intern(
+        resources: &mut Vec<ResourceRef>,
+        kind: ResourceKind,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> ResourceRef {
+        let existing = resources
+            .iter_mut()
+            .find(|resource| resource.kind == kind && resource.name == name);
+        if let Some(existing) = existing {
+            if !bytes.is_empty() {
+                existing.bytes = bytes;
+            }
+            existing.clone()
+        } else {
+            let resource = ResourceRef {
+                kind,
+                name: name.to_owned(),
+                bytes,
+            };
+            resources.push(resource.clone());
+            resource
+        }
+    }
 }
 
 /// A structured formula payload.
@@ -1886,6 +1923,7 @@ mod tests {
         let font = ResourceRef {
             kind: ResourceKind::Font,
             name: "F1".to_owned(),
+            ..Default::default()
         };
         let glyph = Glyph {
             bbox: Rect::new(10.0, 20.0, 7.0, 12.0),

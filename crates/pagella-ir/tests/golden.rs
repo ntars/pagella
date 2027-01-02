@@ -136,6 +136,7 @@ fn text_document() -> Document {
     let font = ResourceRef {
         kind: ResourceKind::Font,
         name: "F1".to_owned(),
+        ..Default::default()
     };
     Document {
         pages: vec![Page {
@@ -186,6 +187,7 @@ fn text_document() -> Document {
         resources: vec![ResourceRef {
             kind: ResourceKind::Font,
             name: "F1".to_owned(),
+            ..Default::default()
         }],
         annotations: Vec::new(),
         source_format: SourceFormat::Unknown,
@@ -212,6 +214,7 @@ fn multi_page_document() -> Document {
                     resource: Some(ResourceRef {
                         kind: ResourceKind::Image,
                         name: "Im1".to_owned(),
+                        ..Default::default()
                     }),
                     alt: Some("Logo".to_owned()),
                 },
@@ -223,6 +226,7 @@ fn multi_page_document() -> Document {
     document.resources.push(ResourceRef {
         kind: ResourceKind::Image,
         name: "Im1".to_owned(),
+        ..Default::default()
     });
     document
 }
@@ -278,6 +282,7 @@ fn annotated_document() -> Document {
     let font = ResourceRef {
         kind: ResourceKind::Font,
         name: "F1".to_owned(),
+        ..Default::default()
     };
     Document {
         pages: vec![Page {

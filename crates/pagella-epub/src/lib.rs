@@ -228,6 +228,7 @@ fn intern_font(resources: &mut Vec<ResourceRef>, family: String) -> ResourceRef 
     let resource = ResourceRef {
         kind: ResourceKind::Font,
         name: family,
+        ..Default::default()
     };
     resources.push(resource.clone());
     resource
@@ -615,6 +616,8 @@ pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
                 };
                 let src = src.split(['#', '?']).next().unwrap_or(&src);
                 let path = resolve_path(&spine_dir, src);
+                let path_owned = path.to_owned();
+                let path = path.as_str();
                 let resource = if let Some(existing) =
                     resources.iter().find(|resource: &&ResourceRef| {
                         resource.kind == ResourceKind::Image && resource.name == path
@@ -623,7 +626,12 @@ pub fn epub_to_ir(bytes: &[u8]) -> Result<IrDocument, EpubError> {
                 } else {
                     let resource = ResourceRef {
                         kind: ResourceKind::Image,
-                        name: path,
+                        name: path_owned,
+                        bytes: package
+                            .images
+                            .get(path)
+                            .map(|data| data.to_vec())
+                            .unwrap_or_default(),
                     };
                     resources.push(resource.clone());
                     resource
@@ -926,7 +934,8 @@ mod tests {
             paragraph_style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "Georgia".to_owned()
+                name: "Georgia".to_owned(),
+                ..Default::default()
             })
         );
         assert_eq!(ir.resources.len(), 1);
@@ -1000,7 +1009,8 @@ mod tests {
                     resource,
                     &Some(ResourceRef {
                         kind: ResourceKind::Image,
-                        name: "OEBPS/images/pic.png".to_owned()
+                        name: "OEBPS/images/pic.png".to_owned(),
+                        bytes: b"PNGDATA".to_vec(),
                     })
                 );
                 assert_eq!(alt.as_deref(), Some("Cover"));

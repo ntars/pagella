@@ -302,6 +302,7 @@ fn intern_resource(
     let resource = ResourceRef {
         kind,
         name: name.to_owned(),
+        ..Default::default()
     };
     resources.push(resource.clone());
     resource
@@ -397,7 +398,8 @@ mod tests {
             page.blocks[0].lines[0].style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "OCR Sans".to_owned()
+                name: "OCR Sans".to_owned(),
+                ..Default::default()
             })
         );
         match &page.blocks[1].kind {
@@ -406,7 +408,8 @@ mod tests {
                     resource,
                     &Some(ResourceRef {
                         kind: ResourceKind::Image,
-                        name: "scan-image-1".to_owned()
+                        name: "scan-image-1".to_owned(),
+                        ..Default::default()
                     })
                 );
                 assert_eq!(alt.as_deref(), Some("seal"));

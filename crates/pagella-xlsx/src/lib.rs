@@ -2073,7 +2073,11 @@ fn parse_drawing_images(
                     media_images.insert(resource_name.clone(), data);
                     let resource = ResourceRef {
                         kind: ResourceKind::Image,
-                        name: resource_name,
+                        name: resource_name.clone(),
+                        bytes: media_images
+                            .get(&resource_name)
+                            .map(|data| data.to_vec())
+                            .unwrap_or_default(),
                     };
                     resources.push(resource.clone());
                     blocks.push(Block {
@@ -2165,7 +2169,8 @@ fn parse_drawing_images(
         } else {
             let resource = ResourceRef {
                 kind: ResourceKind::Image,
-                name: media_path,
+                name: media_path.clone(),
+                bytes: media_images.get(&media_path).cloned().unwrap_or_default(),
             };
             resources.push(resource.clone());
             resource
@@ -2770,6 +2775,7 @@ pub fn xlsx_to_ir_with_images(
                     let resource = ResourceRef {
                         kind: ResourceKind::Image,
                         name: resource_name,
+                        ..Default::default()
                     };
                     resources.push(resource.clone());
                     let bbox = Rect::new(72.0, 96.0, 500.0, 240.0);

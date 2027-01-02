@@ -548,6 +548,7 @@ fn intern_font(resources: &mut Vec<ResourceRef>, name: &str) -> ResourceRef {
     let resource = ResourceRef {
         kind: ResourceKind::Font,
         name: name.to_owned(),
+        ..Default::default()
     };
     resources.push(resource.clone());
     resource
@@ -669,6 +670,11 @@ pub fn ofd_to_ir(bytes: &[u8]) -> Result<IrDocument, OfdError> {
                         }
                         let resource = ResourceRef {
                             kind: ResourceKind::Image,
+                            bytes: package
+                                .images
+                                .get(&id)
+                                .map(|data| data.to_vec())
+                                .unwrap_or_default(),
                             name: id,
                         };
                         resources.push(resource.clone());
@@ -795,7 +801,8 @@ mod tests {
             text.lines[0].style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "SimSun".to_owned()
+                name: "SimSun".to_owned(),
+                ..Default::default()
             })
         );
         assert_eq!(text.lines[0].style.color.red, 1.0);
@@ -807,7 +814,8 @@ mod tests {
                     resource,
                     &Some(ResourceRef {
                         kind: ResourceKind::Image,
-                        name: "4".to_owned()
+                        name: "4".to_owned(),
+                        bytes: b"PNGDATA".to_vec(),
                     })
                 );
             }

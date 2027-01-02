@@ -297,6 +297,7 @@ pub fn pptx_to_ir(bytes: &[u8]) -> Result<IrDocument, PptxError> {
                     let resource = ResourceRef {
                         kind: ResourceKind::Image,
                         name: target,
+                        ..Default::default()
                     };
                     resources.push(resource.clone());
                     resource

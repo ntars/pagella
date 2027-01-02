@@ -1134,6 +1134,7 @@ fn collect_drawing_resource(
         let resource = ResourceRef {
             kind: ResourceKind::Image,
             name,
+            ..Default::default()
         };
         resources.push(resource.clone());
         resource
@@ -1215,6 +1216,7 @@ fn intern_font(resources: &mut Vec<ResourceRef>, family: String) -> ResourceRef 
     let resource = ResourceRef {
         kind: ResourceKind::Font,
         name: family,
+        ..Default::default()
     };
     resources.push(resource.clone());
     resource
@@ -3580,7 +3582,8 @@ mod tests {
             styled.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "Calibri".to_owned()
+                name: "Calibri".to_owned(),
+                ..Default::default()
             })
         );
         assert_eq!(ir.resources.len(), 1);
@@ -3619,7 +3622,8 @@ mod tests {
             block.lines[1].style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "Arial".to_owned()
+                name: "Arial".to_owned(),
+                ..Default::default()
             })
         );
         assert_eq!(block.lines[1].bbox.x, block.lines[0].bbox.x + 24.0);
@@ -3655,14 +3659,16 @@ mod tests {
             ir.pages[0].blocks[0].lines[0].style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "ThemeMinor".to_owned()
+                name: "ThemeMinor".to_owned(),
+                ..Default::default()
             })
         );
         assert_eq!(
             ir.pages[0].blocks[1].lines[0].style.font,
             Some(ResourceRef {
                 kind: ResourceKind::Font,
-                name: "ThemeMajor".to_owned()
+                name: "ThemeMajor".to_owned(),
+                ..Default::default()
             })
         );
         assert_eq!(ir.resources.len(), 2);
@@ -3703,7 +3709,8 @@ mod tests {
                     resource,
                     &Some(ResourceRef {
                         kind: ResourceKind::Image,
-                        name: "word/media/pic.png".to_owned()
+                        name: "word/media/pic.png".to_owned(),
+                        ..Default::default()
                     })
                 );
                 assert_eq!(alt.as_deref(), Some("Alt text"));
